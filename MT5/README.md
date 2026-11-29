@@ -286,3 +286,16 @@ Strategy Tester: *Every tick based on real ticks*, 2–3 saal, phir demo.
 
 **Install:** `MQL5/Experts/` → F7 → XAUUSD ya BTCUSD chart par lagayein (har symbol par alag magic).
 Tester: *Every tick based on real ticks* – tight trailing ka asli test isi se hota hai.
+
+---
+
+# TrendMAEA – MA Breakout (Once / Non-Stop) + Top-ups (XAUUSD / BTCUSD)
+
+- **Entry:** MA (type/period/TF input, default H1 EMA50) – sirf candle close par
+  - **Once:** fresh breakout par ek trade, phir opposite breakout ka wait
+  - **Non-Stop:** har candle close par MA ke upar BUY / neeche SELL
+- **Risk:** Fixed lot, SL/TP **$ price distance** me (gold 5.0 = $5, BTC 400 = $400), Close on opposite, Hedging ON/OFF
+- **Top-ups:** last trade se distance against → naya trade (lot × multiplier), max legs
+- **Close at floating loss $** (default $200) – top-ups bina SL ke ho to ye zaroori, warna EA start nahi hoga
+- **Basket profit $** (optional), Alerts / Push / Email / Screenshot, chart panel
+- Koi license, email ya DLL nahi.
