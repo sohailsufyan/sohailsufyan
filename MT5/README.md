@@ -272,3 +272,17 @@ Strategy Tester: *Every tick based on real ticks*, 2–3 saal, phir demo.
 - **Protection:** Equity stop, Max DCA, Max lots – sab **default OFF** (aap manually dekhoge)
 
 > ⚠️ NO STOP LOSS + unlimited DCA = account poora ja sakta hai. Hedging account zaroori. Pehle demo.
+
+---
+
+# TurtleScalperEA – Donchian Breakout Scalper (XAUUSD / BTCUSD)
+
+- **Entry:** Donchian Channel (default M5, 20 bars, sirf closed bars) – Ask upper band ke upar → BUY, Bid lower band ke neeche → SELL
+- **Signal check:** Har tick / har M1 bar / har Donchian bar (input)
+- **Exit (sab % of price me – gold aur BTC dono par same kaam):** SL 0.20% (hamesha), TP optional, trailing 0.05% profit ke baad 0.03% distance
+- **Lot:** Fixed lot ya fixed $ risk per trade
+- **Filters:** Max spread %, SL ≥ 3× spread, session hours, Friday cut-off, max trades/day, daily loss 3%
+- Opposite breakout par position close (ON/OFF). Koi DCA / grid / hedge nahi.
+
+**Install:** `MQL5/Experts/` → F7 → XAUUSD ya BTCUSD chart par lagayein (har symbol par alag magic).
+Tester: *Every tick based on real ticks* – tight trailing ka asli test isi se hota hai.
