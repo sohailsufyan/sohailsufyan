@@ -1,0 +1,22 @@
+; TurtleScalperEA - AGGRESSIVE - BTCUSD. Every trade has SL. Risk $150 per trade.
+InpVolumeMode=1
+InpVolume=150.0
+InpTPPct=0.0
+InpSLPct=0.30
+InpTSLTriggerPct=0.08
+InpTSLPct=0.05
+InpTSLStepPct=0.01
+InpCloseOpposite=true
+InpTrigger=0
+InpDCTF=1
+InpDCPeriod=15
+InpAllowBuy=true
+InpAllowSell=true
+InpOnePosition=false
+InpMaxSpreadPct=0.05
+InpMinSLSpreadX=3.0
+InpUseSession=false
+InpFridayStopHour=-1
+InpMaxTradesDay=60
+InpMaxDailyLossPct=6.0
+InpMagic=880201

@@ -1,0 +1,22 @@
+; TurtleScalperEA - AGGRESSIVE - XAUUSD. Every trade has SL. Risk $150 per trade.
+InpVolumeMode=1
+InpVolume=150.0
+InpTPPct=0.0
+InpSLPct=0.15
+InpTSLTriggerPct=0.04
+InpTSLPct=0.025
+InpTSLStepPct=0.005
+InpCloseOpposite=true
+InpTrigger=0
+InpDCTF=1
+InpDCPeriod=15
+InpAllowBuy=true
+InpAllowSell=true
+InpOnePosition=false
+InpMaxSpreadPct=0.03
+InpMinSLSpreadX=3.0
+InpUseSession=false
+InpFridayStopHour=20
+InpMaxTradesDay=60
+InpMaxDailyLossPct=6.0
+InpMagic=880101

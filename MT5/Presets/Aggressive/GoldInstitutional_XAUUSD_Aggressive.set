@@ -1,0 +1,36 @@
+; GoldInstitutionalEA - AGGRESSIVE - XAUUSD (for ~$10k-20k account)
+; NO STOP LOSS + DCA. One strong trend can wipe the account. Demo first.
+InpTradeSymbol=0
+InpEntryTF=1
+InpSwingTF=16385
+InpMagic=7701
+InpFixedLot=0.05
+InpUseScalp=true
+InpScalpMinScore=2
+InpUseSwing=true
+InpSwingMinScore=1
+InpATRMinRatio=0.6
+InpATRMaxRatio=3.0
+InpMTFMinAgree=5
+InpAutoEntries=true
+InpAllowBothSides=true
+InpDCAStepGold=3.0
+InpDCAMinSeconds=30
+InpMaxDCALegs=0
+InpDCAWhileHedged=false
+InpBasketTargetUSD=30.0
+InpCombinedTargetUSD=15.0
+InpUseHedge=true
+InpHedgeTriggerMode=0
+InpHedgeTriggerUSD=250.0
+InpHedgeBaseRatio=0.6
+InpHedgeRatioStep=0.1
+InpHedgeMaxRatio=1.0
+InpHedgeTopUp=true
+InpHedgeTrailStartUSD=30.0
+InpHedgeTrailGiveUSD=10.0
+InpHedgeCooldownMin=10
+InpManualManagement=true
+InpMaxSpreadGold=0.80
+InpEquityStopPct=0.0
+InpMaxTotalLots=0.0
