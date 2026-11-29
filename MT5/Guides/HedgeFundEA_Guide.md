@@ -121,6 +121,7 @@ Fib **0.618, 0.786, 0.886** par, turant (entry se kam se kam $1 / BTC $50 gehra 
 | `*_2_Fixed_Lot` | FIXED: entry 0.10, DCA 0.05 |
 | `*_3_Checklist` | Checklist mode (tulna ke liye) |
 | `*_4_Safe` | 5% margin, Max DD 20% |
+| `*_5_Aggressive` | 15% margin, grade aur haar wala size-cut OFF, filter dheele (RSI 55/45, ADX 18, CHOP 65, range 1.5 ATR, whipsaw 4, chhota leg 0.7 ATR, TP1 jagah 0.6R, volume 1.3x, Stoch 25/75), Max DD 60% |
 
 ## 12. Test kaise karein
 

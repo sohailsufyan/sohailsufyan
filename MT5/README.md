@@ -198,7 +198,7 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 - Size AUTO (balance ka 10% margin, 50% entry + DCA) ya FIXED lot; grade / ATR / haar ke daur se size
 - DCA Fib 0.618 / 0.786 / 0.886; TP1 Fib 0 (50% + breakeven), TP2 1.272 (25%), runner trailing (M15 swing, EMA 21 close + sustain), TP3 1.618; SL H1 close + sustain Fib 1.0 ke paar + emergency SL; trend group ulta = aadhi band
 - Max DD % (default 60%, panel se) par din band, PAUSE button, mobile alert, journal CSV, agent scorecard
-- Guide: `Guides/HedgeFundEA_Guide.md`, set files: `Presets/HedgeFund/` (Default, Fixed lot, Checklist, Safe)
+- Guide: `Guides/HedgeFundEA_Guide.md`, set files: `Presets/HedgeFund/` (Default, Fixed lot, Checklist, Safe, Aggressive)
 
 # GoldM1Scalper_25Nov / BTCM1Scalper_25Nov (`Experts/`) – M1 scalper, H1 Fib + SMC, 25 Nov 2026
 - **Trend sirf H1 candle close par** (price action): HH + HL = UP, LH + LL = DOWN, warna SIDE; H1 close pichhle swing ke paar = BOS
