@@ -251,3 +251,24 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 **Install:** `Experts/GoldBreakoutEA.mq5` → `MQL5/Experts/`, MetaEditor me F7, XAUUSD **M15** chart par lagayein.
 Apne broker ka server time check karke range/session hours adjust karein (defaults GMT+2/+3 broker ke liye).
 Strategy Tester: *Every tick based on real ticks*, 2–3 saal, phir demo.
+
+---
+
+# GoldInstitutionalEA – Scalp + Swing, DCA basket, Smart Hedge (XAUUSD / BTCUSD)
+
+- **Symbol:** XAUUSD ya BTCUSD (input), broker suffix/override support
+- **Scalp (M1):** EMA9/21 cross + EMA200 side + RSI band + MACD histogram + ATR filter + momentum candle
+- **Swing (H1):** EMA50/200 trend, last impulse ka **Golden zone (0.5–0.618) rejection**
+- **Confluence score (har ek ON/OFF):** EMA ribbon 9/21/34/50, Stoch RSI, Volume spike, 10-TF trend
+  (M1…MN1 + 3D), Daily pivot, SMC/ICT (Sweep, BOS, FVG, OB), CRT (H4), Order book (agar broker de)
+- **DCA:** Fixed lot, last leg se step ($5 gold / $400 BTC) against → naya leg, **unlimited, NO SL**
+- **Exit:** Side basket profit ≥ $50 → poora basket close
+- **Hedge:** Basket loss ≥ $100 (ya % balance) → opposite hedge, lots = main × ratio (loss ke saath badhta, 0.3–1.0).
+  Hedge active: main+hedge ≥ $20 par dono close; price reverse ho to hedge profit lock karke band, main recover kare
+- **ManualManagement ON:** Aapke manual trades bhi basket me manage
+- **Alerts + Push:** DCA, Hedge, Basket close
+- **Chart:** Panel (lot, DCA levels, avg, lots, P/L, MODE) + H/L/O/C levels: D, 3D, W, M, 3M, 6M, Y, last 3 H4 candles,
+  Pivots, Fibo, Support/Resistance
+- **Protection:** Equity stop, Max DCA, Max lots – sab **default OFF** (aap manually dekhoge)
+
+> ⚠️ NO STOP LOSS + unlimited DCA = account poora ja sakta hai. Hedging account zaroori. Pehle demo.
