@@ -191,6 +191,15 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 - Assistant v1.21: breakeven trigger **+$1**, lock +$0.20, side ki sab positions par
 - Assistant v1.22: fix – breakeven ke baad nayi position judne par purana SL hata kar naye average se breakeven; panel me struct copy hataya (compile safe)
 
+# GoldHedgeFundEA / BTCHedgeFundEA (`Experts/`) – hedge fund style, 29 Nov 2026
+- Trend H4 (EMA 50/200 ya structure) + H1 (structure close + sustain BOS) + RSI 14 H1 (60/40, 50 tak zinda); side-ways veto: ADX < 20, CHOP > 61.8, range box, M15 EMA whipsaw
+- Fibonacci main: H1 leg ke 0.5 / 0.618 / 0.786 (+0.886) reaction ilaake, M15 / H4 / D Fib confluence
+- Entry M15 close + sustain, 10 agent / 4 group voting (Trend + Jagah zaroori + Momentum ya Flow), ya Checklist mode; grade A / A+ / A++
+- Size AUTO (balance ka 10% margin, 50% entry + DCA) ya FIXED lot; grade / ATR / haar ke daur se size
+- DCA Fib 0.618 / 0.786 / 0.886; TP1 Fib 0 (50% + breakeven), TP2 1.272 (25%), runner trailing (M15 swing, EMA 21 close + sustain), TP3 1.618; SL H1 close + sustain Fib 1.0 ke paar + emergency SL; trend group ulta = aadhi band
+- Max DD % (default 60%, panel se) par din band, PAUSE button, mobile alert, journal CSV, agent scorecard
+- Guide: `Guides/HedgeFundEA_Guide.md`, set files: `Presets/HedgeFund/` (Default, Fixed lot, Checklist, Safe)
+
 # GoldM1Scalper_25Nov / BTCM1Scalper_25Nov (`Experts/`) – M1 scalper, H1 Fib + SMC, 25 Nov 2026
 - **Trend sirf H1 candle close par** (price action): HH + HL = UP, LH + LL = DOWN, warna SIDE; H1 close pichhle swing ke paar = BOS
 - **Fibonacci (main):** H1 leg (BUY: swing low → high, SELL: high → low), levels 0 / 0.382 / 0.5 / 0.618 / 0.65 / 0.786 / 1 / 1.27 chart par, entry zone 0.5 – 0.65
