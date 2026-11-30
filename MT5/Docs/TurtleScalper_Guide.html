@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<title>TurtleScalperEA Guide</title>
+<style>
+  @page { size: A4; margin: 14mm 13mm; }
+  :root { --ink:#1b1f24; --muted:#5b6470; --line:#d9dee5; --gold:#b8860b; --gold-bg:#fdf6e3; --btc:#d97706; --btc-bg:#fff4e6; --red:#b42318; --red-bg:#fef3f2; --green:#067647; --green-bg:#ecfdf3; --head:#f3f5f8; }
+  * { box-sizing: border-box; }
+  body { font-family: "DejaVu Sans", Arial, sans-serif; color: var(--ink); font-size: 10.2pt; line-height: 1.45; margin: 0; background: #fff; }
+  h1 { font-size: 22pt; margin: 0 0 2mm; letter-spacing: -0.3px; }
+  h2 { font-size: 13.5pt; margin: 7mm 0 2.5mm; padding-bottom: 1.5mm; border-bottom: 2px solid var(--ink); break-after: avoid; }
+  h3 { font-size: 11pt; margin: 4.5mm 0 2mm; break-after: avoid; }
+  p { margin: 0 0 2mm; }
+  .sub { color: var(--muted); font-size: 10.5pt; margin-bottom: 5mm; }
+  .cover { border: 1px solid var(--line); border-radius: 6px; padding: 6mm; margin-bottom: 4mm; }
+  .pill { display: inline-block; padding: 0.6mm 2.5mm; border-radius: 10px; font-size: 8.5pt; font-weight: bold; margin-right: 1.5mm; }
+  .pill.gold { background: var(--gold-bg); color: var(--gold); border: 1px solid #ecd9a6; }
+  .pill.btc { background: var(--btc-bg); color: var(--btc); border: 1px solid #f7d2a8; }
+  table { width: 100%; border-collapse: collapse; margin: 1.5mm 0 3mm; font-size: 9.3pt; break-inside: auto; }
+  tr { break-inside: avoid; }
+  th, td { border: 1px solid var(--line); padding: 1.4mm 2mm; text-align: left; vertical-align: top; }
+  th { background: var(--head); font-weight: bold; }
+  td.num, th.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  td.k { font-weight: bold; white-space: nowrap; }
+  .gold-t th { background: var(--gold-bg); }
+  .btc-t th { background: var(--btc-bg); }
+  .box { border-radius: 5px; padding: 3mm 4mm; margin: 2.5mm 0 3.5mm; break-inside: avoid; }
+  .box.warn { background: var(--red-bg); border: 1px solid #fecdca; }
+  .box.ok { background: var(--green-bg); border: 1px solid #abefc6; }
+  .box.note { background: var(--head); border: 1px solid var(--line); }
+  .box b.t { display: block; margin-bottom: 1mm; }
+  ol, ul { margin: 0 0 2mm 5mm; padding-left: 3mm; }
+  li { margin-bottom: 1mm; }
+  code { font-family: "DejaVu Sans Mono", monospace; font-size: 8.8pt; background: var(--head); padding: 0.2mm 1.2mm; border-radius: 3px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4mm; }
+  .card { border: 1px solid var(--line); border-radius: 5px; padding: 3mm 3.5mm; break-inside: avoid; }
+  .card h3 { margin-top: 0; }
+  .steps li { margin-bottom: 1.6mm; }
+  .pb { break-before: page; }
+  .stack .card { margin-bottom: 3mm; }
+  .stack td:first-child { width: 46%; }
+  .muted { color: var(--muted); }
+  .flow { display: flex; gap: 2mm; align-items: stretch; margin: 2mm 0 3mm; }
+  .flow div { flex: 1; border: 1px solid var(--line); border-radius: 4px; padding: 2mm; font-size: 8.8pt; text-align: center; background: #fafbfc; }
+  .flow div b { display: block; font-size: 9.5pt; margin-bottom: 0.8mm; }
+  footer { margin-top: 6mm; color: var(--muted); font-size: 8.5pt; border-top: 1px solid var(--line); padding-top: 2mm; }
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <h1>TurtleScalperEA – Setup Guide</h1>
+  <div class="sub">Donchian breakout scalper · MT5 · $1M account · Fixed 10 lot · <span class="pill gold">XAUUSD</span><span class="pill btc">BTCUSD</span></div>
+  <p>Is guide mein EA install karna, preset file load karna, har setting ka matlab, aur <b>har setting ka $ mein hisaab</b> diya gaya hai, gold aur BTC dono ke liye.</p>
+  <p class="muted">Hisaab in prices par hai: Gold ≈ <b>$3,650</b>, BTC ≈ <b>$59,400</b>. Price badlega to $ values thodi badlengi, kyunki saari settings <b>% of price</b> mein hain.</p>
+</div>
+
+<h2>1. EA kya karta hai</h2>
+<div class="flow">
+  <div><b>Channel</b>Pichle 15 closed M1 candles ka High aur Low</div>
+  <div><b>Breakout</b>Price High ke upar → BUY<br>Low ke neeche → SELL</div>
+  <div><b>SL</b>Har trade par SL turant lagta hai (0.3%)</div>
+  <div><b>Trailing</b>Profit aate hi SL price ke peeche chalta hai</div>
+  <div><b>Exit</b>Trailing SL hit, ya opposite breakout par close</div>
+</div>
+<ul>
+  <li>Channel sirf <b>closed candles</b> se banta hai, isliye repaint nahi hota.</li>
+  <li>Ek Donchian candle mein ek direction par sirf <b>ek trade</b> khulta hai.</li>
+  <li>Koi DCA, grid, martingale ya hedge nahi hai. Har trade ka loss SL tak hi limited hai.</li>
+</ul>
+
+<h2>2. Install (PC ya VPS par)</h2>
+<ol class="steps">
+  <li>MT5 kholo → <b>File → Open Data Folder → MQL5 → Experts</b>. Isme <code>TurtleScalperEA.mq5</code> paste karo.</li>
+  <li>MT5 mein <b>F4</b> dabao (MetaEditor khulega) → file kholo → <b>F7</b>. Neeche "0 errors" aana chahiye.</li>
+  <li>Preset files <code>.set</code> ko <b>MQL5 → Presets</b> folder mein daal do (ya kahin bhi save kar lo).</li>
+  <li>MT5 Navigator → <b>Expert Advisors</b> par right-click → <b>Refresh</b>.</li>
+  <li>Toolbar mein <b>Algo Trading</b> button ON karo (green).</li>
+</ol>
+<div class="box note"><b class="t">Phone par nahi chalega</b>EA sirf MT5 desktop (PC ya VPS) par chalta hai. Phone ke MT5 app par EA nahi chalta. Phone se sirf trades dekh sakte ho.</div>
+
+<h2>3. Chart par lagana aur preset load karna</h2>
+<div class="grid2">
+  <div class="card">
+    <h3><span class="pill gold">GOLD</span></h3>
+    <ol>
+      <li><b>XAUUSD</b> chart kholo → timeframe <b>M1</b>.</li>
+      <li>EA ko chart par drag karo.</li>
+      <li><b>Inputs → Load →</b> <code>TurtleScalper_XAUUSD_1M_10lot.set</code></li>
+      <li><b>Common</b> tab mein "Allow Algo Trading" ✓ → <b>OK</b>.</li>
+    </ol>
+  </div>
+  <div class="card">
+    <h3><span class="pill btc">BTC</span></h3>
+    <ol>
+      <li><b>BTCUSD</b> chart kholo → timeframe <b>M1</b>.</li>
+      <li>EA ko chart par drag karo.</li>
+      <li><b>Inputs → Load →</b> <code>TurtleScalper_BTCUSD_1M_10lot.set</code></li>
+      <li><b>Common</b> tab mein "Allow Algo Trading" ✓ → <b>OK</b>.</li>
+    </ol>
+  </div>
+</div>
+<p>Chart ke upar right corner mein EA ka naam aur 🙂 smiley dikhe to EA chal raha hai.</p>
+<div class="box warn"><b class="t">Magic number alag rakhna zaroori hai</b>Gold file mein <b>880101</b> hai aur BTC file mein <b>880201</b>. Dono ek hi number par rahe to EA ek doosre ke trades band kar dega.</div>
+
+<h2>4. Gold settings – <span style="color:var(--gold)">XAUUSD, 10 lot</span></h2>
+<p class="muted">Gold: 1 lot = 100 oz → <b>10 lot par $1 move = $1,000</b></p>
+<table class="gold-t">
+  <tr><th>Setting</th><th class="num">Value</th><th>Matlab</th><th class="num">Gold mein</th><th class="num">10 lot par $</th></tr>
+  <tr><td class="k">Volume mode</td><td class="num">Fixed lots</td><td>Har trade par same lot</td><td class="num">–</td><td class="num">–</td></tr>
+  <tr><td class="k">Lots</td><td class="num">10.0</td><td>Har trade ka lot</td><td class="num">–</td><td class="num">$1 = $1,000</td></tr>
+  <tr><td class="k">TP %</td><td class="num">0</td><td>TP nahi, exit trailing se</td><td class="num">–</td><td class="num">–</td></tr>
+  <tr><td class="k">SL %</td><td class="num">0.3</td><td>Entry se SL ki doori</td><td class="num">~$10.95</td><td class="num"><b>−$10,950</b> (1.1%)</td></tr>
+  <tr><td class="k">Trailing start %</td><td class="num">0.05</td><td>Itna profit aaye tab trailing shuru</td><td class="num">~$1.83</td><td class="num">+$1,825</td></tr>
+  <tr><td class="k">Trailing distance %</td><td class="num">0.03</td><td>SL price se itna peeche</td><td class="num">~$1.10</td><td class="num">Start par <b>+$730 lock</b></td></tr>
+  <tr><td class="k">Move SL step %</td><td class="num">0.005</td><td>SL kam se kam itna sudhre tab hi hile</td><td class="num">~$0.18</td><td class="num">~$180</td></tr>
+  <tr><td class="k">Close on opposite</td><td class="num">true</td><td>Ulta breakout aaye to trade band</td><td class="num">–</td><td class="num">–</td></tr>
+  <tr><td class="k">Signal check</td><td class="num">Every tick</td><td>Har tick par breakout check</td><td class="num">–</td><td class="num">–</td></tr>
+  <tr><td class="k">Donchian TF / period</td><td class="num">M1 / 15</td><td>Pichle 15 M1 candles ka High/Low</td><td class="num">–</td><td class="num">–</td></tr>
+  <tr><td class="k">Allow buys / sells</td><td class="num">true / true</td><td>Dono direction</td><td class="num">–</td><td class="num">–</td></tr>
+  <tr><td class="k">Only one position</td><td class="num">false</td><td>Buy aur sell ek saath khul sakte hain</td><td class="num">–</td><td class="num">Risk 2× tak</td></tr>
+  <tr><td class="k">Max spread %</td><td class="num">0.015</td><td>Isse zyada spread ho to entry nahi</td><td class="num">~$0.55</td><td class="num">Max ~$550 kharcha</td></tr>
+  <tr><td class="k">SL ≥ spread ×</td><td class="num">3.0</td><td>SL spread ka kam se kam 3 guna ho</td><td class="num">–</td><td class="num">–</td></tr>
+  <tr><td class="k">Session filter</td><td class="num">false</td><td>24 ghante trade (8–22 sirf ON par lagta)</td><td class="num">–</td><td class="num">–</td></tr>
+  <tr><td class="k">Friday stop hour</td><td class="num">20</td><td>Friday 20:00 (server) ke baad nayi entry nahi</td><td class="num">–</td><td class="num">–</td></tr>
+  <tr><td class="k">Max trades / day</td><td class="num">0</td><td>OFF – koi limit nahi</td><td class="num">–</td><td class="num">–</td></tr>
+  <tr><td class="k">Max daily loss %</td><td class="num">0</td><td>OFF – koi limit nahi</td><td class="num">–</td><td class="num">–</td></tr>
+  <tr><td class="k">Magic</td><td class="num">880101</td><td>Gold EA ki pehchaan</td><td class="num">–</td><td class="num">–</td></tr>
+  <tr><td class="k">Max slippage</td><td class="num">30 pts</td><td>2-digit gold par $0.30</td><td class="num">–</td><td class="num">3-digit ho to <b>300</b> karo</td></tr>
+</table>
+<p class="muted">Margin (1:500 leverage): 10 lot ≈ <b>$7,300</b> per trade.</p>
+
+<h2>5. BTC settings – <span style="color:var(--btc)">BTCUSD, 10 lot</span></h2>
+<p class="muted">BTC: 1 lot = 1 BTC → <b>10 lot par $1 move = $10</b></p>
+<table class="btc-t">
+  <tr><th>Setting</th><th class="num">Value</th><th>Gold se fark kyun</th><th class="num">BTC mein</th><th class="num">10 lot par $</th></tr>
+  <tr><td class="k">Lots</td><td class="num">10.0</td><td>Same</td><td class="num">–</td><td class="num">$1 = $10</td></tr>
+  <tr><td class="k">TP %</td><td class="num">0</td><td>Same</td><td class="num">–</td><td class="num">–</td></tr>
+  <tr><td class="k">SL %</td><td class="num">0.3</td><td>Same</td><td class="num">~$178</td><td class="num"><b>−$1,780</b> (0.18%)</td></tr>
+  <tr><td class="k">Trailing start %</td><td class="num">0.08</td><td>0.05% sirf ~$30 hota, spread jitna</td><td class="num">~$48</td><td class="num">+$475</td></tr>
+  <tr><td class="k">Trailing distance %</td><td class="num">0.05</td><td>BTC zyada hilta hai</td><td class="num">~$30</td><td class="num">Start par <b>+$180 lock</b></td></tr>
+  <tr><td class="k">Move SL step %</td><td class="num">0.005</td><td>Same</td><td class="num">~$3</td><td class="num">~$30</td></tr>
+  <tr><td class="k">Max spread %</td><td class="num">0.04</td><td>BTC spread ~$17 (0.03%) hota hai</td><td class="num">~$24</td><td class="num">Max ~$240 kharcha</td></tr>
+  <tr><td class="k">Max slippage</td><td class="num">2000 pts</td><td>30 pts BTC par sirf $0.30 hota</td><td class="num">$20</td><td class="num">–</td></tr>
+  <tr><td class="k">Friday stop hour</td><td class="num">−1</td><td>OFF – BTC 24/7 chalta hai</td><td class="num">–</td><td class="num">–</td></tr>
+  <tr><td class="k">Magic</td><td class="num">880201</td><td>Gold se alag</td><td class="num">–</td><td class="num">–</td></tr>
+  <tr><td class="k">Baaki sab</td><td class="num">–</td><td colspan="3">Gold jaisa: Every tick, M1/15, buys+sells, one position false, session false, trades/day 0, daily loss 0</td></tr>
+</table>
+
+<h2>6. Ek trade kaise chalta hai (example)</h2>
+<div class="stack">
+  <div class="card">
+    <h3><span class="pill gold">GOLD BUY</span> 10 lot</h3>
+    <table>
+      <tr><th>Kya hua</th><th class="num">Price</th><th class="num">SL</th><th class="num">P/L</th></tr>
+      <tr><td>Channel High 3,650.00 toota → BUY</td><td class="num">3,650.00</td><td class="num">3,639.05</td><td class="num">0</td></tr>
+      <tr><td>Price +$1.83 → trailing shuru</td><td class="num">3,651.83</td><td class="num">3,650.73</td><td class="num">lock +$730</td></tr>
+      <tr><td>Price +$5 tak gaya</td><td class="num">3,655.00</td><td class="num">~3,653.90</td><td class="num">lock ~+$3,900</td></tr>
+      <tr><td>Price palta → SL hit</td><td class="num">3,653.90</td><td class="num">–</td><td class="num"><b>~+$3,900</b></td></tr>
+    </table>
+    <p class="muted">Agar breakout fail hota aur price seedha neeche jaata: SL 3,639.05 par hit → <b>−$10,950</b>.</p>
+  </div>
+  <div class="card">
+    <h3><span class="pill btc">BTC SELL</span> 10 lot</h3>
+    <table>
+      <tr><th>Kya hua</th><th class="num">Price</th><th class="num">SL</th><th class="num">P/L</th></tr>
+      <tr><td>Channel Low 59,400 toota → SELL</td><td class="num">59,400</td><td class="num">59,578</td><td class="num">0</td></tr>
+      <tr><td>Price −$48 → trailing shuru</td><td class="num">59,352</td><td class="num">59,382</td><td class="num">lock +$180</td></tr>
+      <tr><td>Price −$200 tak gaya</td><td class="num">59,200</td><td class="num">~59,230</td><td class="num">lock ~+$1,700</td></tr>
+      <tr><td>Price palta → SL hit</td><td class="num">59,230</td><td class="num">–</td><td class="num"><b>~+$1,700</b></td></tr>
+    </table>
+    <p class="muted">Agar breakout fail hota: SL 59,578 par hit → <b>−$1,780</b>.</p>
+  </div>
+</div>
+<p class="muted">Example mein spread aur slippage shaamil nahi hain. Asli result thoda kam aayega: gold ~$250 aur BTC ~$170 per trade kam.</p>
+
+<h2>7. Lot badalna ho to – risk table (SL 0.3%)</h2>
+<div class="grid2">
+  <table class="gold-t">
+    <tr><th>Gold lot</th><th class="num">Ek SL loss</th><th class="num">$1M ka %</th></tr>
+    <tr><td>1</td><td class="num">−$1,095</td><td class="num">0.11%</td></tr>
+    <tr><td>5</td><td class="num">−$5,475</td><td class="num">0.55%</td></tr>
+    <tr><td><b>10</b></td><td class="num"><b>−$10,950</b></td><td class="num"><b>1.1%</b></td></tr>
+    <tr><td>20</td><td class="num">−$21,900</td><td class="num">2.2%</td></tr>
+    <tr><td>30</td><td class="num">−$32,850</td><td class="num">3.3%</td></tr>
+  </table>
+  <table class="btc-t">
+    <tr><th>BTC lot</th><th class="num">Ek SL loss</th><th class="num">$1M ka %</th></tr>
+    <tr><td><b>10</b></td><td class="num"><b>−$1,780</b></td><td class="num"><b>0.18%</b></td></tr>
+    <tr><td>20</td><td class="num">−$3,560</td><td class="num">0.36%</td></tr>
+    <tr><td>30</td><td class="num">−$5,340</td><td class="num">0.53%</td></tr>
+    <tr><td>60</td><td class="num">−$10,680</td><td class="num">1.07%</td></tr>
+    <tr><td colspan="3" class="muted">60 BTC lot ≈ gold 10 lot jitna risk, lekin slippage bahut hoga</td></tr>
+  </table>
+</div>
+<p><b>Lot kahan badle:</b> EA par double-click → Inputs → <b>"Lots (VM_LOTS) or money risked"</b> → naya number → OK.</p>
+
+<h2>8. Chart panel samjho</h2>
+<table>
+  <tr><th>Panel line</th><th>Matlab</th></tr>
+  <tr><td class="k">DC M1(15) Upper / Lower</td><td>Abhi ka channel. Price Upper ke upar gaya to BUY, Lower ke neeche gaya to SELL</td></tr>
+  <tr><td class="k">SL 0.300% (~10.95)</td><td>SL ki doori, % aur $ mein</td></tr>
+  <tr><td class="k">TSL 0.030% after 0.050%</td><td>Trailing kab shuru hota hai aur kitna peeche chalta hai</td></tr>
+  <tr><td class="k">Open: B / S | Lots | P/L</td><td>Khule trades ki ginti, total lot aur floating profit</td></tr>
+  <tr><td class="k">Trades today</td><td>Aaj kitne trades khule</td></tr>
+  <tr><td class="k">Status</td><td>EA abhi kya kar raha hai, aur trade nahi khula to kyun (neeche table dekho)</td></tr>
+</table>
+
+<h2>9. Trade nahi khul raha? – Status dekho</h2>
+<table>
+  <tr><th>Status / problem</th><th>Wajah</th><th>Kya karo</th></tr>
+  <tr><td class="k">Waiting for breakout</td><td>Price abhi channel ke andar hai</td><td>Kuch nahi, ye normal hai</td></tr>
+  <tr><td class="k">Spread x% too wide</td><td>Spread limit se zyada hai (raat, rollover, news)</td><td>Thodi der ruko. BTC par trade bilkul nahi khul raha to Max spread 0.05 karo</td></tr>
+  <tr><td class="k">SL too tight for current spread</td><td>SL spread ke 3 guna se kam hai</td><td>SL % thoda badhao</td></tr>
+  <tr><td class="k">Friday cut-off</td><td>Friday 20:00 ke baad (sirf gold)</td><td>Normal hai</td></tr>
+  <tr><td class="k">Smiley 🙂 nahi, ☹ dikhe</td><td>Algo Trading OFF hai</td><td>Toolbar mein Algo Trading ON, Common tab mein ✓</td></tr>
+  <tr><td class="k">"Buy failed: requote / off quotes"</td><td>Slippage limit bahut tight hai</td><td>Gold 3-digit ho to Max slippage 300 karo, BTC par 2000 theek hai</td></tr>
+  <tr><td class="k">"Not enough free margin"</td><td>Margin kam hai</td><td>Lot kam karo ya doosre EA ke trades dekho</td></tr>
+</table>
+<p class="muted">Poori jaankari ke liye MT5 mein <b>Toolbox → Experts</b> tab dekho. EA wahan har skip ki wajah likhta hai.</p>
+
+<h2>10. Rozana checklist</h2>
+<div class="grid2">
+  <div class="box ok"><b class="t">✓ Karo</b>
+    <ul>
+      <li>Subah dekho: Algo Trading ON hai, aur dono chart par 🙂 hai</li>
+      <li>Badi news (CPI, NFP, FOMC) se 15 min pehle EA OFF karo ya chart dekhte raho</li>
+      <li>Hafte mein ek baar profit withdraw karo</li>
+      <li>Naya setting pehle <b>demo</b> par 1–2 din chalao</li>
+      <li>VPS use karo, taaki PC band ho to bhi EA chale</li>
+    </ul>
+  </div>
+  <div class="box warn"><b class="t">✗ Mat karo</b>
+    <ul>
+      <li>Dono EA par same magic number</li>
+      <li>Gold ki settings BTC par (spread aur slippage alag hain)</li>
+      <li>Lagatar loss ke baad lot double karna</li>
+      <li>Trade chalte waqt SL haath se hatana</li>
+      <li>Ek hi account par bahut saare EA ek saath</li>
+    </ul>
+  </div>
+</div>
+
+<h2>11. Risk – seedhi baat</h2>
+<div class="box warn">
+  <ul>
+    <li><b>Daily loss limit aur max trades dono OFF hain.</b> Kharab din mein lagatar SL lag sakte hain. Gold par 10 SL = lagbhag <b>−$110,000</b> (11%). Chahiye to "Max daily loss %" 2–3 rakh sakte ho.</li>
+    <li><b>Only one position = false:</b> Buy aur sell dono ek saath khule rahe to risk 2 guna.</li>
+    <li><b>Tight trailing + M1:</b> Live mein spread aur slippage backtest se zyada hota hai, isliye result backtest se kam aayega.</li>
+    <li>Gold par <b>5 lot se upar</b> news ke time slippage aur requote badhte hain.</li>
+    <li>Koi bhi EA profit ki guarantee nahi deta. Pehle Strategy Tester ("Every tick based on real ticks") aur demo par test karo.</li>
+  </ul>
+</div>
+
+<footer>TurtleScalperEA v1.00 · Presets: <code>TurtleScalper_XAUUSD_1M_10lot.set</code>, <code>TurtleScalper_BTCUSD_1M_10lot.set</code> · Prices used: Gold ≈ $3,650, BTC ≈ $59,400</footer>
+</body>
+</html>
