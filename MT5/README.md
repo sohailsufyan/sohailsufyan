@@ -191,6 +191,15 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 - Assistant v1.21: breakeven trigger **+$1**, lock +$0.20, side ki sab positions par
 - Assistant v1.22: fix – breakeven ke baad nayi position judne par purana SL hata kar naye average se breakeven; panel me struct copy hataya (compile safe)
 
+# QuantDeskEA (`Experts/`) – XAUUSD + BTCUSD ek EA me, M1 quant desk, 30 Nov 2026
+- Ek hi chart par lagao, EA dono symbol khud trade karta hai (broker suffix khud dhoondhta hai)
+- Model: har symbol ka 160-stump ensemble (8 feature x 20 threshold, shrink 0.10), M1 history (30,000 candle) se seekhta hai, live me bhi seekhta rehta hai; Kalman filter se p_UP smooth
+- Sawal: agle 10 minute me pehle +1.5 ATR ya -1.5 ATR? Entry p >= 0.58 (BUY) / <= 0.42 (SELL), spread ke baad edge >= 0.05R
+- Edge proof: confident predictions ka out-of-sample hit rate 53% se kam = us symbol par trade nahi
+- Ranking: score = fayda $ / (margin x expected minute), dono symbol me best pehle
+- Size: RISK % (default 0.5%, grade A 1%), MARGIN % ya FIXED lot; exit: TP / SL 1.5 ATR, breakeven, model palta, 20 min time stop; din ka loss 10%
+- Guide: `Guides/QuantDeskEA_Guide.md`, set files: `Presets/QuantDesk/` (Default, Aggressive, Safe, Fixed lot)
+
 # GoldHedgeFundEA / BTCHedgeFundEA (`Experts/`) – hedge fund style, 29 Nov 2026
 - Trend H4 (EMA 50/200 ya structure) + H1 (structure close + sustain BOS) + RSI 14 H1 (60/40, 50 tak zinda); side-ways veto: ADX < 20, CHOP > 61.8, range box, M15 EMA whipsaw
 - Fibonacci main: H1 leg ke 0.5 / 0.618 / 0.786 (+0.886) reaction ilaake, M15 / H4 / D Fib confluence
