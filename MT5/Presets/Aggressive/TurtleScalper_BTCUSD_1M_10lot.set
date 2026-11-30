@@ -1,0 +1,31 @@
+; TurtleScalperEA - BTCUSD M1 - $1M account, FIXED 10 lots (1 lot = 1 BTC, $1 move = $10)
+; At BTC ~$59,400: SL 0.3% (~$178 move = ~-$1,780). Trailing from +0.08% (~$48), 0.05% (~$30) behind.
+; Spread on BTC is ~$15-20 (~0.03%), so max spread is 0.04% and slippage 2000 points ($20).
+InpVolumeMode=0
+InpVolume=10.0
+InpTPPct=0.0
+InpSLPct=0.3
+InpTSLTriggerPct=0.08
+InpTSLPct=0.05
+InpTSLStepPct=0.005
+InpCloseOpposite=true
+InpTrigger=0
+InpDCTF=1
+InpDCPeriod=15
+InpAllowBuy=true
+InpAllowSell=true
+InpOnePosition=false
+InpMaxSpreadPct=0.04
+InpMinSLSpreadX=3.0
+InpUseSession=false
+InpSessionStart=8
+InpSessionEnd=22
+InpFridayStopHour=-1
+InpMaxTradesDay=0
+InpMaxDailyLossPct=0.0
+InpCloseAllNow=false
+InpMagic=880201
+InpComment=TurtleScalperBTC
+InpDeviationPts=2000
+InpSendLogs=true
+InpShowPanel=true
