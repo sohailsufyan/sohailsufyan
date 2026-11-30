@@ -1,112 +1,135 @@
 //+------------------------------------------------------------------+
 //|                                                 QuantDeskEA.mq5  |
-//|  XAUUSD + BTCUSD quant desk (M1)  v1.00  (30 Nov 2026)            |
+//|  XAUUSD + BTCUSD quant desk (M1)  v1.10  (30 Nov 2026)            |
 //+------------------------------------------------------------------+
 //  KYA KARTA HAI
-//  1. MODEL: har symbol ka apna 160-stump ensemble (8 feature x 20 threshold, shrink 0.10).
-//     logit = F0 + 0.10 * sum(stumps). Sawal: "agle 10 candle me price pehle +1.5 ATR jayega
-//     ya -1.5 ATR?" -> p_UP. Shuru me broker ki M1 history se seekhta hai, phir har candle
-//     ke baad khud seekhta rehta hai (online).
-//     Features: VWAP se doori, volatility, H1 close tak minute, candle pressure (order book
-//     ki jagah), 5 candle momentum, RSI 14, EMA 21 slope, EMA 200 se doori.
-//  2. KALMAN: logit ko Kalman filter se smooth karta hai.
-//  3. EDGE PROOF: har prediction pehle likhi jaati hai, nateeja baad me dekha jaata hai.
-//     Confident predictions ka hit rate kam = us symbol par trade nahi.
-//  4. RANKING: Score = (p*TP - (1-p)*SL - kharcha) / (margin * expected minute).
-//     Sabse achha score pehle. Trade band hote hi paisa agle best trade me.
-//  5. EXIT: broker TP / SL (1.5 ATR), breakeven, model palta = band, time stop.
-//  6. SURAKSHA: din ka loss %, din me max trade, max khule trade, spread filter, PAUSE.
+//  1. MODEL: har symbol ke 6 model: BUY aur SELL, har ek 5 / 10 / 20 minute ke liye.
+//     Har model 220 stumps (11 feature x 20 threshold, shrink 0.10). Sawal (BUY ke liye):
+//     "spread dene ke baad TP pehle lagega ya SL?" -> p. M1 history se seekhta hai, live me bhi
+//     seekhta rehta hai, aur har hafte (Saturday) poori retraining.
+//     Features: VWAP doori, volatility, H1 close tak minute, candle pressure, momentum, RSI,
+//     EMA 21 slope, EMA 200 doori, session ka ghanta, pichhle din ka high / low, round number.
+//  2. KALMAN: har model ki p smooth.
+//  3. EDGE PROOF: har model ki confident predictions ka out-of-sample hit rate. Kam = wo model trade nahi.
+//  4. RANKING: score = fayda $ / (margin x expected minute). Dono symbol, sab model me best pehle.
+//     Teeno horizon ek taraf = grade A (bada lot).
+//  5. ENTRY: limit order (BUY bid par, SELL ask par), 1 candle me na bhare to cancel.
+//  6. EXIT: TP / SL, breakeven, ulti taraf ka model strong = band, time stop.
+//  7. USD GUARD: gold aur BTC ek hi dollar direction me = doosre ka lot aadha.
+//  8. MANUAL TRADES: SL / TP na ho to lagata hai, breakeven (option: model palta, time stop).
 //  Ek hi chart par lagao (koi bhi symbol / TF). EA dono symbol khud trade karta hai.
 //+------------------------------------------------------------------+
 #property copyright "QuantDeskEA"
-#property version   "1.00"
+#property version   "1.10"
 
 #include <Trade/Trade.mqh>
 
-#define TITLE    "QUANT DESK EA  30 NOV"
+#define TITLE    "QUANT DESK EA v1.10  30 NOV"
 #define PFX      "QD_"
-#define NF       8
+#define NF       11
+#define NM       6
 #define MAXK     40
 #define HITN     200
 #define MAXSYM   6
 #define TRN      6
-#define LIVEBARS 2000
+#define LIVEBARS 3200
 
 enum ENUM_QD_SIZE { QD_FIXED_LOT = 0, QD_RISK_PCT = 1, QD_MARGIN_PCT = 2 };
 
 input group "=== Symbols ==="
-input string       InpSymbols      = "XAUUSD,BTCUSD"; // Symbols (comma se). Broker ka suffix khud dhoondhta hai
+input string       InpSymbols        = "XAUUSD,BTCUSD"; // Symbols (comma se). Broker ka suffix khud dhoondhta hai
 
 input group "=== Model ==="
-input int          InpWarmBars     = 30000; // Shuru me kitni M1 candle se seekhe
-input int          InpEpochs       = 3;     // Training passes (purane 80% data par)
-input int          InpThresholds   = 20;    // Har feature ke stumps (8 x 20 = 160)
-input double       InpShrink       = 0.10;  // Shrinkage (eta)
-input double       InpLearnRate    = 0.05;  // Seekhne ki raftaar (history)
-input double       InpLiveRate     = 0.02;  // Seekhne ki raftaar (live)
-input bool         InpOnlineLearn  = true;  // Live me bhi seekhta rahe
-input int          InpHorizon      = 10;    // Kitni candle (minute) me barrier
-input double       InpBarrierATR   = 1.5;   // Barrier = ATR(14, M1) x ye
-input bool         InpUseKalman    = true;  // Kalman filter se p smooth
-input double       InpKalmanQ      = 0.05;  // Kalman process noise
-input double       InpKalmanR      = 0.50;  // Kalman measurement noise
+input int          InpWarmBars       = 30000; // Shuru me kitni M1 candle se seekhe
+input int          InpEpochs         = 3;     // Training passes (purane 80% data par)
+input int          InpThresholds     = 20;    // Har feature ke stumps (11 x 20 = 220)
+input double       InpShrink         = 0.10;  // Shrinkage (eta)
+input double       InpLearnRate      = 0.05;  // Seekhne ki raftaar (history)
+input double       InpLiveRate       = 0.02;  // Seekhne ki raftaar (live)
+input bool         InpOnlineLearn    = true;  // Live me bhi seekhta rahe
+input int          InpHorShort       = 5;     // Chhota horizon (minute)
+input int          InpHorMid         = 10;    // Beech ka horizon (minute)
+input int          InpHorLong        = 20;    // Lamba horizon (minute)
+input double       InpBarrierATR     = 1.5;   // Beech wale horizon ka TP / SL = ATR(14, M1) x ye (baaki sqrt se)
+input bool         InpNetLabel       = true;  // Model spread kaat kar seekhe
+input bool         InpUseKalman      = true;  // Kalman filter se p smooth
+input double       InpKalmanQ        = 0.05;  // Kalman process noise
+input double       InpKalmanR        = 0.50;  // Kalman measurement noise
+input bool         InpRetrainWeekly  = true;  // Har hafte poori retraining
+input int          InpRetrainDow     = 6;     // Kis din (0 = Sunday, 6 = Saturday, server time)
 
 input group "=== Edge proof ==="
-input bool         InpRequireEdge  = true;  // Proof na ho to trade nahi
-input double       InpMinHitRate   = 0.53;  // Confident predictions ka min hit rate
-input int          InpMinProofN    = 30;    // Kam se kam itni confident predictions
+input bool         InpRequireEdge    = true;  // Proof na ho to us model se trade nahi
+input double       InpMinHitRate     = 0.52;  // Confident predictions ka min hit rate (spread ke baad)
+input int          InpMinProofN      = 30;    // Kam se kam itni confident predictions
 
 input group "=== Entry ==="
-input double       InpMinProb      = 0.58;  // p_UP isse upar = BUY, (1 - p_UP) isse upar = SELL
-input double       InpHighProb     = 0.65;  // Isse upar = grade A (bada lot)
-input double       InpMinEdgeR     = 0.05;  // Kharche ke baad kam se kam itna edge (R me)
-input bool         InpTrendFilter  = false; // Sirf H1 EMA 21 trend ki taraf
-input double       InpMaxSpreadATR = 0.50;  // Spread <= ATR(M1) x ye
-input int          InpMinGapBars   = 2;     // Ek symbol par do entry ke beech min candle
-input int          InpHourStart    = 0;     // Trading shuru (server hour 0-23)
-input int          InpHourEnd      = 24;    // Trading band (server hour 1-24)
+input bool         InpUseMulti       = true;  // 5 / 10 / 20 teeno model signal de sakte hain (false = sirf 10)
+input double       InpMinProb        = 0.56;  // Model ki p isse upar = signal
+input double       InpHighProb       = 0.63;  // Isse upar = grade A
+input double       InpAgreeProb      = 0.55;  // Teeno horizon isse upar (ek taraf) = grade A
+input double       InpMinEdgeR       = 0.03;  // Kam se kam itna edge (R me)
+input bool         InpLimitEntry     = true;  // Limit order se entry (spread bachata hai)
+input int          InpLimitBars      = 1;     // Itni candle me na bhare to cancel
+input bool         InpTrendFilter    = false; // Sirf H1 EMA 21 trend ki taraf
+input double       InpMaxSpreadATR   = 0.50;  // Spread <= ATR(M1) x ye
+input int          InpMinGapBars     = 1;     // Ek symbol par do entry ke beech min candle
+input int          InpHourStart      = 0;     // Trading shuru (server hour 0-23)
+input int          InpHourEnd        = 24;    // Trading band (server hour 1-24)
 
 input group "=== Size ==="
-input ENUM_QD_SIZE InpSizeMode     = QD_RISK_PCT; // FIXED lot / RISK % / MARGIN %
-input double       InpLotNormal    = 0.10;  // FIXED: grade B lot
-input double       InpLotHigh      = 0.20;  // FIXED: grade A lot
-input double       InpRiskPct      = 0.50;  // RISK: SL lage to equity ka itna % (grade B)
-input double       InpMarginPct    = 5.0;   // MARGIN: equity ka itna % margin (grade B)
-input double       InpHighMult     = 2.0;   // RISK / MARGIN: grade A = grade B x ye
-input double       InpMaxLot       = 20.0;  // Ek order ka max lot
-input double       InpCommission   = 0.0;   // Commission $ per lot (aana + jaana)
+input ENUM_QD_SIZE InpSizeMode       = QD_RISK_PCT; // FIXED lot / RISK % / MARGIN %
+input double       InpLotNormal      = 0.10;  // FIXED: grade B lot
+input double       InpLotHigh        = 0.20;  // FIXED: grade A lot
+input double       InpRiskPct        = 0.50;  // RISK: SL lage to equity ka itna % (grade B)
+input double       InpMarginPct      = 5.0;   // MARGIN: equity ka itna % margin (grade B)
+input double       InpHighMult       = 2.0;   // RISK / MARGIN: grade A = grade B x ye
+input double       InpMaxLot         = 20.0;  // Ek order ka max lot
+input double       InpCommission     = 0.0;   // Commission $ per lot (aana + jaana)
+input bool         InpUSDGuard       = true;  // Gold aur BTC ek hi USD direction me = lot kam
+input double       InpUSDMult        = 0.5;   // USD guard me lot x ye
 
 input group "=== Exit ==="
-input double       InpTPMult       = 1.0;   // TP = barrier x ye
-input double       InpSLMult       = 1.0;   // SL = barrier x ye
-input double       InpBEFrac       = 0.6;   // TP ka itna rasta = SL breakeven (0 = off)
-input double       InpTrailFrac    = 0.0;   // BE ke baad trailing = SL doori x ye (0 = off)
-input double       InpExitProb     = 0.45;  // Trade ki taraf p isse neeche = band (0 = off)
-input int          InpMaxHoldBars  = 20;    // Itni candle (minute) baad band (0 = off)
+input double       InpTPMult         = 1.0;   // TP = barrier x ye (1 rakho, model isi par seekha hai)
+input double       InpSLMult         = 1.0;   // SL = barrier x ye (1 rakho)
+input double       InpBEFrac         = 0.6;   // TP ka itna rasta = SL breakeven (0 = off)
+input double       InpTrailFrac      = 0.0;   // BE ke baad trailing = SL doori x ye (0 = off)
+input double       InpFlipProb       = 0.55;  // Ulti taraf ke model ki p isse upar = band (0 = off)
+input double       InpHoldMult       = 2.0;   // Time stop = horizon x ye (0 = off)
+
+input group "=== Manual trades ==="
+input bool         InpManageManual   = true;  // Manual trades (magic 0) ko bhi sambhale (sirf desk symbols)
+input bool         InpManualSLTP     = true;  // SL / TP na ho to lagaye (barrier wala)
+input bool         InpManualBE       = true;  // Breakeven
+input bool         InpManualFlip     = false; // Model palta = band
+input bool         InpManualTimeStop = false; // Time stop
 
 input group "=== Desk limits ==="
-input int          InpMaxOpen      = 4;     // Kul khule trade
-input int          InpMaxPerSymbol = 2;     // Ek symbol par khule trade
-input int          InpMaxTradesDay = 150;   // Din me max entry
-input double       InpDailyLossPct = 10.0;  // Din ki equity se itna % loss = sab band, din khatam (0 = off)
+input int          InpMaxOpen        = 6;     // Kul khule trade (limit order bhi gine jaate hain)
+input int          InpMaxPerSymbol   = 3;     // Ek symbol par
+input int          InpMaxTradesDay   = 300;   // Din me max order
+input double       InpDailyLossPct   = 10.0;  // Din ki equity se itna % loss = sab band, din khatam (0 = off)
 
 input group "=== Other ==="
-input long         InpMagic        = 2611302; // Magic
-input bool         InpPush         = false;   // Mobile alert (din ka loss limit par)
-input bool         InpJournal      = true;    // Har trade CSV me (MQL5/Files)
-input string       InpJournalFile  = "QuantDesk_Journal.csv";
-input int          InpPanelX       = 10;
-input int          InpPanelY       = 25;
+input long         InpMagic          = 2611302; // Magic
+input bool         InpPush           = false;   // Mobile alert (din ka loss limit par)
+input bool         InpJournal        = true;    // Har trade CSV me (MQL5/Files)
+input string       InpJournalFile    = "QuantDesk_Journal.csv";
+input int          InpPanelX         = 10;
+input int          InpPanelY         = 25;
 
 //==================== GLOBALS ====================
 CTrade   trade;
 bool     paused = false, learnOn = true, dayStopped = false;
-int      dayKey = -1, tradesToday = 0, closedToday = 0, winsToday = 0, lossToday = 0;
+int      dayKey = -1, retrainWk = -1;
+int      ordersToday = 0, filledToday = 0, closedToday = 0, winsToday = 0, lossToday = 0;
 double   dayStartEq = 0, plToday = 0, holdToday = 0, turnToday = 0;
 string   trace[TRN];
 datetime pendSince = 0;
+int      HZ[3];
+double   BM[3];
 
-struct SerT { double atr[], atrL[], e21[], e200[], rsi[], vw[]; };
+struct SerT { double atr[], atrL[], e21[], e200[], rsi[], vw[], pdh[], pdl[]; };
 
 //==================== HELPERS ====================
 double Clp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -134,7 +157,9 @@ void BuildSeries(const MqlRates &r[], int n, SerT &s)
    ArrayResize(s.e200, n);
    ArrayResize(s.rsi, n);
    ArrayResize(s.vw, n);
-   double ag = 0, al = 0, cpv = 0, cv = 0;
+   ArrayResize(s.pdh, n);
+   ArrayResize(s.pdl, n);
+   double ag = 0, al = 0, cpv = 0, cv = 0, curH = 0, curL = 0, prH = -1, prL = -1;
    long day = -1;
    for(int i = 0; i < n; i++)
      {
@@ -167,28 +192,42 @@ void BuildSeries(const MqlRates &r[], int n, SerT &s)
       long dd = (long)r[i].time / 86400;
       if(dd != day)
         {
+         if(day >= 0)
+           {
+            prH = curH;
+            prL = curL;
+           }
          day = dd;
          cpv = 0;
          cv = 0;
+         curH = h;
+         curL = l;
+        }
+      else
+        {
+         curH = MathMax(curH, h);
+         curL = MathMin(curL, l);
         }
       double v = (double)r[i].tick_volume;
       if(v < 1) v = 1;
       cpv += (h + l + c) / 3.0 * v;
       cv += v;
       s.vw[i] = cpv / cv;
+      s.pdh[i] = prH > 0 ? prH : curH;
+      s.pdl[i] = prL > 0 ? prL : curL;
      }
   }
 
-// 8 features for closed bar i, written to X[off .. off+7]
+// 11 features for closed bar i, written to X[off .. off+10]
 bool Feat(const MqlRates &r[], const SerT &s, int i, double pt, double &X[], int off)
   {
    if(i < 6) return false;
    double a = MathMax(s.atr[i], pt * 5);
    double c = r[i].close;
+   long tt = (long)r[i].time;
    X[off + 0] = Clp((c - s.vw[i]) / a, -12, 12);
    X[off + 1] = Clp(s.atrL[i] > 0 ? s.atr[i] / s.atrL[i] : 1.0, 0, 5);
-   int mn = (int)(((long)r[i].time / 60) % 60);
-   X[off + 2] = (59 - mn) / 60.0;
+   X[off + 2] = (59 - (int)((tt / 60) % 60)) / 60.0;
    double num = 0, den = 0;
    for(int k = 0; k < 5; k++)
      {
@@ -203,27 +242,35 @@ bool Feat(const MqlRates &r[], const SerT &s, int i, double pt, double &X[], int
    X[off + 5] = (s.rsi[i] - 50.0) / 50.0;
    X[off + 6] = Clp((s.e21[i] - s.e21[i - 5]) / a, -12, 12);
    X[off + 7] = Clp((c - s.e200[i]) / a, -30, 30);
+   X[off + 8] = ((tt / 3600) % 24 + ((tt / 60) % 60) / 60.0) / 24.0;
+   double prg = s.pdh[i] - s.pdl[i];
+   X[off + 9] = prg > pt * 10 ? Clp((c - s.pdl[i]) / prg, -1, 2) : 0.5;
+   double step = 5.0 * MathPow(10, MathFloor(MathLog10(MathMax(c, 1e-6))) - 2);
+   X[off + 10] = step > 0 ? Clp((c - MathRound(c / step) * step) / a, -20, 20) : 0;
    return true;
   }
 
-// 1 = upper barrier first, 0 = lower first, -1 = none / same candle
-int Barrier(const MqlRates &r[], int i, int last, double b, int H, int &hit)
+// side 0 = BUY (entry ask = close + spread), side 1 = SELL (entry bid = close). Bars are bid.
+// returns 1 = TP first, 0 = SL first, -1 = none / same candle
+int Label(const MqlRates &r[], int i, int last, int side, double b, double sp, int H, int &hit)
   {
    double c = r[i].close;
+   double up = side == 0 ? c + sp + b : c + b - sp;
+   double dn = side == 0 ? c + sp - b : c - b - sp;
    for(int k = 1; k <= H && i + k <= last; k++)
      {
-      bool up = r[i + k].high >= c + b;
-      bool dn = r[i + k].low <= c - b;
-      if(up && dn) return -1;
-      if(up)
+      bool hu = r[i + k].high >= up;
+      bool hd = r[i + k].low <= dn;
+      if(hu && hd) return -1;
+      if(hu)
         {
          hit = k;
-         return 1;
+         return side == 0 ? 1 : 0;
         }
-      if(dn)
+      if(hd)
         {
          hit = k;
-         return 0;
+         return side == 0 ? 0 : 1;
         }
      }
    return -1;
@@ -261,12 +308,22 @@ double NormLot(string sym, double lot)
    return NormalizeDouble(lot, dg);
   }
 
-string PBar(double p)
+// +1 = long USD, -1 = short USD, 0 = no USD
+int UsdDir(string sym, int dir)
   {
-   int f = (int)MathRound(Clp(p, 0, 1) * 20);
-   string s = "";
-   for(int i = 0; i < 20; i++) s += (i < f ? "|" : ".");
-   return s;
+   int pos = StringFind(sym, "USD");
+   if(pos < 0) return 0;
+   return (pos == 0 ? 1 : -1) * dir;
+  }
+
+int HoldBars(string cm)
+  {
+   if(StringFind(cm, "QD ") == 0 && StringLen(cm) >= 4)
+     {
+      int n = (int)StringToInteger(StringSubstr(cm, 3));
+      if(n >= 1 && n <= 240) return n;
+     }
+   return HZ[1];
   }
 
 //==================== ONE SYMBOL ====================
@@ -275,21 +332,21 @@ class CDesk
 public:
    string            base, sym, status, why;
    bool              ok, ready;
-   int               digits, nK, nS, sig;
-   double            point;
+   int               digits, nK, nS;
+   double            point, atr, avgSpread;
    double            thr[], vL[], vR[];
-   double            F0, kx, kP;
-   bool              kInit;
-   double            pRaw, pKF, pDir, atr, spreadPx, score, evR, avgHold;
-   datetime          lastBar, lastDone, candTime, lastEntry, nextTry;
-   int               hitBuf[HITN];
-   int               hitN, hitPos, hitSum;
+   double            F0[NM], kx[NM], kP[NM], pRaw[NM], pKF[NM], avgHold[NM];
+   bool              kInit[NM];
+   int               hitBuf[NM * HITN];
+   int               hitN[NM], hitPos[NM], hitSum[NM];
    long              learned;
-   double            pX[], pPx[], pBar[], pP[];
-   int               pAge[];
+   int               sig, sigSide, sigH;
+   bool              sigA;
+   double            sigP, evR, score;
+   datetime          lastBar, lastDone, candTime, lastEntry, nextTry;
+   double            pX[], pPx[], pSp[], pAtr[], pP[];
+   int               pAge[], pDone[];
    int               pN, hTrend;
-   double            trainHit;
-   int               trainN;
 
                      CDesk(string b)
      {
@@ -299,45 +356,46 @@ public:
       why = "-";
       ok = false;
       ready = false;
-      kInit = false;
       digits = 2;
       point = 0.01;
+      atr = 0;
+      avgSpread = 0;
       nK = InpThresholds;
       if(nK < 2) nK = 2;
       if(nK > MAXK) nK = MAXK;
       nS = NF * nK;
       ArrayResize(thr, nS);
-      ArrayResize(vL, nS);
-      ArrayResize(vR, nS);
+      ArrayResize(vL, NM * nS);
+      ArrayResize(vR, NM * nS);
       ArrayInitialize(thr, 0);
       ArrayInitialize(vL, 0);
       ArrayInitialize(vR, 0);
+      ArrayInitialize(F0, 0);
+      ArrayInitialize(kx, 0);
+      ArrayInitialize(kP, 1);
+      ArrayInitialize(pRaw, 0.5);
+      ArrayInitialize(pKF, 0.5);
+      for(int m = 0; m < NM; m++) kInit[m] = false;
       ArrayInitialize(hitBuf, 0);
-      F0 = 0;
-      kx = 0;
-      kP = 1;
-      pRaw = 0.5;
-      pKF = 0.5;
-      pDir = 0.5;
-      atr = 0;
-      spreadPx = 0;
-      score = 0;
-      evR = 0;
-      avgHold = InpHorizon / 2.0;
+      ArrayInitialize(hitN, 0);
+      ArrayInitialize(hitPos, 0);
+      ArrayInitialize(hitSum, 0);
+      for(int m = 0; m < NM; m++) avgHold[m] = HZ[m % 3] / 2.0;
+      learned = 0;
       sig = 0;
+      sigSide = 0;
+      sigH = 1;
+      sigA = false;
+      sigP = 0;
+      evR = 0;
+      score = 0;
       lastBar = 0;
       lastDone = 0;
       candTime = 0;
       lastEntry = 0;
       nextTry = 0;
-      hitN = 0;
-      hitPos = 0;
-      hitSum = 0;
-      learned = 0;
       pN = 0;
       hTrend = INVALID_HANDLE;
-      trainHit = 0;
-      trainN = 0;
       sym = ResolveSymbol(b);
       if(sym == "")
         {
@@ -348,7 +406,7 @@ public:
       point = SymbolInfoDouble(sym, SYMBOL_POINT);
       hTrend = iMA(sym, PERIOD_H1, 21, 0, MODE_EMA, PRICE_CLOSE);
       ok = true;
-      status = "history load ho rahi hai";
+      status = "training ho rahi hai";
      }
 
                     ~CDesk()
@@ -363,86 +421,113 @@ public:
       return ts > 0 ? tv / ts : 0;
      }
 
-   double            Logit(const double &X[], int off)
+   double            PU(int m) { return InpUseKalman ? pKF[m] : pRaw[m]; }
+
+   double            Logit(int m, const double &X[], int off)
      {
       double sum = 0;
+      int mb = m * nS;
       for(int j = 0; j < NF; j++)
         {
          double xv = X[off + j];
          int b = j * nK;
          for(int k = 0; k < nK; k++)
-            sum += (xv < thr[b + k]) ? vL[b + k] : vR[b + k];
+            sum += (xv < thr[b + k]) ? vL[mb + b + k] : vR[mb + b + k];
         }
-      return F0 + InpShrink * sum;
+      return F0[m] + InpShrink * sum;
      }
 
-   void              Learn(const double &X[], int off, int y, double lr)
+   void              Learn(int m, const double &X[], int off, int y, double lr)
      {
-      double g = y - Sigm(Logit(X, off));
+      double g = y - Sigm(Logit(m, X, off));
       double st = lr * g / (InpShrink * nS);
+      int mb = m * nS;
       for(int j = 0; j < NF; j++)
         {
          double xv = X[off + j];
          int b = j * nK;
          for(int k = 0; k < nK; k++)
            {
-            if(xv < thr[b + k]) vL[b + k] += st;
-            else vR[b + k] += st;
+            if(xv < thr[b + k]) vL[mb + b + k] += st;
+            else vR[mb + b + k] += st;
            }
         }
-      F0 += lr * 0.02 * g;
+      F0[m] += lr * 0.02 * g;
      }
 
-   double            KF(double z)
+   double            KF(int m, double z)
      {
-      if(!kInit)
+      if(!kInit[m])
         {
-         kx = z;
-         kP = 1.0;
-         kInit = true;
-         return kx;
+         kx[m] = z;
+         kP[m] = 1.0;
+         kInit[m] = true;
+         return z;
         }
-      kP += InpKalmanQ;
-      double K = kP / (kP + InpKalmanR);
-      kx += K * (z - kx);
-      kP *= (1.0 - K);
-      return kx;
+      kP[m] += InpKalmanQ;
+      double K = kP[m] / (kP[m] + InpKalmanR);
+      kx[m] += K * (z - kx[m]);
+      kP[m] *= (1.0 - K);
+      return kx[m];
      }
 
-   void              AddHit(double p, int y)
+   void              Predict(const double &X[], int off)
      {
-      int h = 0;
-      if(p >= InpMinProb) h = (y == 1) ? 1 : 0;
+      for(int m = 0; m < NM; m++)
+        {
+         double z = Logit(m, X, off);
+         pRaw[m] = Sigm(z);
+         pKF[m] = Sigm(KF(m, z));
+        }
+     }
+
+   void              AddHit(int m, double p, int y)
+     {
+      if(p < InpMinProb) return;
+      int h = (y == 1) ? 1 : 0;
+      int ix = m * HITN + hitPos[m];
+      if(hitN[m] < HITN)
+        {
+         hitBuf[ix] = h;
+         hitN[m]++;
+         hitSum[m] += h;
+        }
       else
-         if(p <= 1.0 - InpMinProb) h = (y == 0) ? 1 : 0;
-         else return;
-      if(hitN < HITN)
         {
-         hitBuf[hitPos] = h;
-         hitN++;
-         hitSum += h;
+         hitSum[m] += h - hitBuf[ix];
+         hitBuf[ix] = h;
         }
-      else
-        {
-         hitSum += h - hitBuf[hitPos];
-         hitBuf[hitPos] = h;
-        }
-      hitPos = (hitPos + 1) % HITN;
+      hitPos[m] = (hitPos[m] + 1) % HITN;
      }
 
-   double            HitRate() { return hitN > 0 ? (double)hitSum / hitN : 0; }
+   double            HitRate(int m) { return hitN[m] > 0 ? (double)hitSum[m] / hitN[m] : 0; }
 
-   void              PushPend(const double &x[], double px, double bar, double p)
+   bool              ProofOK(int m) { return !InpRequireEdge || (hitN[m] >= InpMinProofN && HitRate(m) >= InpMinHitRate); }
+
+   string            ProofTxt(int m)
      {
-      ArrayResize(pX, (pN + 1) * NF, 64);
-      ArrayResize(pPx, pN + 1, 16);
-      ArrayResize(pBar, pN + 1, 16);
-      ArrayResize(pP, pN + 1, 16);
-      ArrayResize(pAge, pN + 1, 16);
+      if(hitN[m] < InpMinProofN) return "--";
+      return StringFormat("%.0f", 100.0 * HitRate(m));
+     }
+
+   void              PushPend(const double &x[], double px, double sp, double a)
+     {
+      ArrayResize(pX, (pN + 1) * NF, 256);
+      ArrayResize(pP, (pN + 1) * NM, 128);
+      ArrayResize(pDone, (pN + 1) * NM, 128);
+      ArrayResize(pPx, pN + 1, 32);
+      ArrayResize(pSp, pN + 1, 32);
+      ArrayResize(pAtr, pN + 1, 32);
+      ArrayResize(pAge, pN + 1, 32);
       for(int j = 0; j < NF; j++) pX[pN * NF + j] = x[j];
+      for(int m = 0; m < NM; m++)
+        {
+         pP[pN * NM + m] = PU(m);
+         pDone[pN * NM + m] = 0;
+        }
       pPx[pN] = px;
-      pBar[pN] = bar;
-      pP[pN] = p;
+      pSp[pN] = sp;
+      pAtr[pN] = a;
       pAge[pN] = 0;
       pN++;
      }
@@ -452,9 +537,14 @@ public:
       for(int t = q; t < pN - 1; t++)
         {
          for(int j = 0; j < NF; j++) pX[t * NF + j] = pX[(t + 1) * NF + j];
+         for(int m = 0; m < NM; m++)
+           {
+            pP[t * NM + m] = pP[(t + 1) * NM + m];
+            pDone[t * NM + m] = pDone[(t + 1) * NM + m];
+           }
          pPx[t] = pPx[t + 1];
-         pBar[t] = pBar[t + 1];
-         pP[t] = pP[t + 1];
+         pSp[t] = pSp[t + 1];
+         pAtr[t] = pAtr[t + 1];
          pAge[t] = pAge[t + 1];
         }
       pN--;
@@ -466,19 +556,29 @@ public:
       for(int q = pN - 1; q >= 0; q--)
         {
          pAge[q]++;
-         bool up = hi >= pPx[q] + pBar[q];
-         bool dn = lo <= pPx[q] - pBar[q];
-         int y = -1;
-         if(up && !dn) y = 1;
-         if(dn && !up) y = 0;
-         if(y >= 0)
+         int open = 0;
+         for(int m = 0; m < NM; m++)
            {
-            AddHit(pP[q], y);
-            if(learnOn) Learn(pX, q * NF, y, InpLiveRate);
-            avgHold += (pAge[q] - avgHold) * 0.02;
-            learned++;
+            if(pDone[q * NM + m] != 0) continue;
+            int side = m / 3, h = m % 3;
+            double b = BM[h] * pAtr[q], c = pPx[q], sp = pSp[q];
+            double up = side == 0 ? c + sp + b : c + b - sp;
+            double dn = side == 0 ? c + sp - b : c - b - sp;
+            bool hu = hi >= up, hd = lo <= dn;
+            int y = -1;
+            if(hu && !hd) y = side == 0 ? 1 : 0;
+            if(hd && !hu) y = side == 0 ? 0 : 1;
+            if(y >= 0)
+              {
+               AddHit(m, pP[q * NM + m], y);
+               if(learnOn) Learn(m, pX, q * NF, y, InpLiveRate);
+               avgHold[m] += (pAge[q] - avgHold[m]) * 0.02;
+               learned++;
+              }
+            if(hu || hd || pAge[q] >= HZ[h]) pDone[q * NM + m] = 1;
+            else open++;
            }
-         if(up || dn || pAge[q] >= InpHorizon) DropPend(q);
+         if(open == 0) DropPend(q);
         }
      }
 
@@ -495,34 +595,45 @@ public:
         }
       SerT s;
       BuildSeries(r, n, s);
-      int last = n - 2, H = InpHorizon, s0 = 250;
-      int m = last - s0 + 1;
-      double X[];
+      int last = n - 2, s0 = 250;
+      int mm = last - s0 + 1;
+      double X[], SPX[];
       int Y[];
-      ArrayResize(X, m * NF);
-      ArrayResize(Y, m);
-      int cnt = 0, lab = 0;
-      double hs = 0;
+      ArrayResize(X, mm * NF);
+      ArrayResize(SPX, mm);
+      ArrayResize(Y, mm * NM);
+      double curSp = (double)SymbolInfoInteger(sym, SYMBOL_SPREAD) * point;
+      double hs[NM];
+      int hn[NM];
+      ArrayInitialize(hs, 0);
+      ArrayInitialize(hn, 0);
+      int cnt = 0;
       for(int i = s0; i <= last; i++)
         {
          if(!Feat(r, s, i, point, X, cnt * NF)) continue;
-         int hit = 0, y = -2;
-         if(i + H <= last) y = Barrier(r, i, last, InpBarrierATR * s.atr[i], H, hit);
-         Y[cnt] = y;
-         if(y >= 0)
+         double sp = r[i].spread > 0 ? r[i].spread * point : curSp;
+         SPX[cnt] = sp;
+         double spl = InpNetLabel ? sp : 0;
+         for(int m = 0; m < NM; m++)
            {
-            hs += hit;
-            lab++;
+            int side = m / 3, h = m % 3, hit = 0, y = -2;
+            if(i + HZ[h] <= last) y = Label(r, i, last, side, BM[h] * s.atr[i], spl, HZ[h], hit);
+            Y[cnt * NM + m] = y;
+            if(y >= 0)
+              {
+               hs[m] += hit;
+               hn[m]++;
+              }
            }
          cnt++;
         }
-      if(lab < 1000)
+      if(hn[1] < 1000 || hn[4] < 1000)
         {
-         status = StringFormat("data kam hai (%d)", lab);
+         status = StringFormat("data kam hai (%d)", (hn[1] < hn[4] ? hn[1] : hn[4]));
          return false;
         }
       int nTr = (int)(cnt * 0.8);
-      // stump thresholds = quantiles of the training part
+      // stump thresholds = quantiles of the training part (shared by all 6 models)
       double col[];
       ArrayResize(col, nTr);
       for(int j = 0; j < NF; j++)
@@ -536,50 +647,62 @@ public:
             thr[j * nK + k] = col[ix];
            }
         }
-      double ym = 0;
-      int yn = 0;
-      for(int t = 0; t < nTr; t++)
-         if(Y[t] >= 0)
-           {
-            ym += Y[t];
-            yn++;
-           }
-      ym = yn > 0 ? Clp(ym / yn, 0.05, 0.95) : 0.5;
-      F0 = MathLog(ym / (1.0 - ym));
+      avgSpread = 0;
+      for(int t = 0; t < nTr; t++) avgSpread += SPX[t];
+      avgSpread /= MathMax(nTr, 1);
       ArrayInitialize(vL, 0);
       ArrayInitialize(vR, 0);
+      for(int m = 0; m < NM; m++)
+        {
+         double ym = 0;
+         int yn = 0;
+         for(int t = 0; t < nTr; t++)
+            if(Y[t * NM + m] >= 0)
+              {
+               ym += Y[t * NM + m];
+               yn++;
+              }
+         ym = yn > 0 ? Clp(ym / yn, 0.05, 0.95) : 0.5;
+         F0[m] = MathLog(ym / (1.0 - ym));
+        }
       for(int e = 0; e < InpEpochs; e++)
          for(int t = 0; t < nTr; t++)
-            if(Y[t] >= 0) Learn(X, t * NF, Y[t], InpLearnRate);
+            for(int m = 0; m < NM; m++)
+               if(Y[t * NM + m] >= 0) Learn(m, X, t * NF, Y[t * NM + m], InpLearnRate);
       // out-of-sample: predict first, learn only after the label would be known (H candles later)
-      hitN = 0;
-      hitPos = 0;
-      hitSum = 0;
-      kInit = false;
+      ArrayInitialize(hitN, 0);
+      ArrayInitialize(hitPos, 0);
+      ArrayInitialize(hitSum, 0);
+      for(int m = 0; m < NM; m++) kInit[m] = false;
       for(int t = nTr; t < cnt; t++)
+         for(int m = 0; m < NM; m++)
+           {
+            int H = HZ[m % 3];
+            double z = Logit(m, X, t * NF);
+            pRaw[m] = Sigm(z);
+            pKF[m] = Sigm(KF(m, z));
+            int y = Y[t * NM + m];
+            if(t >= nTr + H && y >= 0) AddHit(m, PU(m), y);
+            int u = t - H;
+            if(u >= nTr && Y[u * NM + m] >= 0) Learn(m, X, u * NF, Y[u * NM + m], InpLearnRate);
+           }
+      for(int m = 0; m < NM; m++)
         {
-         double z = Logit(X, t * NF);
-         double zk = KF(z);
-         pRaw = Sigm(z);
-         pKF = Sigm(zk);
-         if(t >= nTr + H && Y[t] >= 0) AddHit(InpUseKalman ? pKF : pRaw, Y[t]);
-         int u = t - H;
-         if(u >= nTr && Y[u] >= 0) Learn(X, u * NF, Y[u], InpLearnRate);
+         int H = HZ[m % 3];
+         int t0 = cnt - H > nTr ? cnt - H : nTr;
+         for(int t = t0; t < cnt; t++)
+            if(Y[t * NM + m] >= 0) Learn(m, X, t * NF, Y[t * NM + m], InpLearnRate);
+         avgHold[m] = hn[m] > 0 ? hs[m] / hn[m] : H / 2.0;
         }
-      for(int t = MathMax(nTr, cnt - H); t < cnt; t++)
-         if(Y[t] >= 0) Learn(X, t * NF, Y[t], InpLearnRate);
-      trainHit = HitRate();
-      trainN = hitN;
-      avgHold = lab > 0 ? hs / lab : H / 2.0;
-      learned = lab;
+      learned = hn[1] + hn[4];
       atr = s.atr[last];
       lastDone = r[last].time;
       lastBar = r[n - 1].time;
       pN = 0;
       ready = true;
       status = "ready";
-      PrintFormat("%s: %d candle se seekha | proof (out-of-sample) hit %.1f%% n=%d | avg %.1f min",
-                  sym, lab, 100.0 * trainHit, trainN, avgHold);
+      PrintFormat("%s: %d candle se seekha | proof BUY %s/%s/%s%% SELL %s/%s/%s%% (5/10/20 min) | spread avg %.2f",
+                  sym, cnt, ProofTxt(0), ProofTxt(1), ProofTxt(2), ProofTxt(3), ProofTxt(4), ProofTxt(5), avgSpread);
       return true;
      }
 
@@ -588,11 +711,12 @@ public:
       MqlRates r[];
       ArraySetAsSeries(r, false);
       int n = CopyRates(sym, PERIOD_M1, 0, LIVEBARS, r);
-      if(n < 600) return false;
+      if(n < 1600) return false;
       int last = n - 2;
       if(r[last].time <= lastDone) return false;
       SerT s;
       BuildSeries(r, n, s);
+      double curSp = (double)SymbolInfoInteger(sym, SYMBOL_SPREAD) * point;
       int i0 = last;
       while(i0 > 300 && r[i0 - 1].time > lastDone) i0--;
       double xb[NF];
@@ -600,11 +724,9 @@ public:
         {
          UpdatePend(r[i].high, r[i].low);
          if(!Feat(r, s, i, point, xb, 0)) continue;
-         double z = Logit(xb, 0);
-         double zk = KF(z);
-         pRaw = Sigm(z);
-         pKF = Sigm(zk);
-         PushPend(xb, r[i].close, InpBarrierATR * s.atr[i], InpUseKalman ? pKF : pRaw);
+         Predict(xb, 0);
+         double sp = r[i].spread > 0 ? r[i].spread * point : curSp;
+         PushPend(xb, r[i].close, InpNetLabel ? sp : 0, s.atr[i]);
         }
       lastDone = r[last].time;
       atr = s.atr[last];
@@ -621,34 +743,17 @@ public:
       return c > e[0] ? 1 : (c < e[0] ? -1 : 0);
      }
 
-   double            PU() { return InpUseKalman ? pKF : pRaw; }
+   double            Barrier(int h) { return BM[h] * atr; }
 
    void              Evaluate()
      {
       sig = 0;
       score = 0;
       evR = 0;
-      double pu = PU();
-      int dir = pu >= InpMinProb ? 1 : (pu <= 1.0 - InpMinProb ? -1 : 0);
-      pDir = dir < 0 ? 1.0 - pu : pu;
-      if(dir == 0)
-        {
-         why = "p beech me, koi edge nahi";
-         return;
-        }
-      if(InpRequireEdge)
-        {
-         if(hitN < InpMinProofN)
-           {
-            why = StringFormat("proof jama ho raha hai %d/%d", hitN, InpMinProofN);
-            return;
-           }
-         if(HitRate() < InpMinHitRate)
-           {
-            why = StringFormat("NO EDGE: hit %.1f%% < %.1f%%", 100 * HitRate(), 100 * InpMinHitRate);
-            return;
-           }
-        }
+      sigP = 0;
+      sigA = false;
+      double bestP = 0;
+      string rs = StringFormat("koi model %.2f se upar nahi", InpMinProb);
       MqlDateTime t;
       TimeToStruct(TimeCurrent(), t);
       if(t.hour < InpHourStart || t.hour >= InpHourEnd)
@@ -662,50 +767,97 @@ public:
          why = "price nahi";
          return;
         }
-      spreadPx = ask - bid;
-      if(atr <= 0 || spreadPx > InpMaxSpreadATR * atr)
+      double spNow = ask - bid;
+      if(atr <= 0 || spNow > InpMaxSpreadATR * atr)
         {
-         why = StringFormat("spread zyada %.2f", spreadPx);
+         why = StringFormat("spread zyada %.2f", spNow);
          return;
         }
-      if(InpTrendFilter && TrendDir() != dir)
-        {
-         why = "H1 trend ulta";
-         return;
-        }
-      double b = InpBarrierATR * atr, tpD = b * InpTPMult, slD = b * InpSLMult;
       double vpp = VPP();
-      if(vpp <= 0 || slD <= 0)
+      if(vpp <= 0)
         {
          why = "symbol data nahi";
          return;
         }
-      double costPx = spreadPx + InpCommission / vpp;
-      evR = (pDir * tpD - (1.0 - pDir) * slD - costPx) / slD;
-      if(evR < InpMinEdgeR)
-        {
-         why = StringFormat("kharche ke baad edge %.2fR kam", evR);
-         return;
-        }
-      double price = dir > 0 ? ask : bid, m = 0;
-      if(!OrderCalcMargin(dir > 0 ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, sym, 1.0, price, m) || m <= 0)
+      double extra = (InpNetLabel ? MathMax(0, spNow - avgSpread) : spNow) + InpCommission / vpp;
+      int td = InpTrendFilter ? TrendDir() : 0;
+      double m1b = 0, m1s = 0;
+      if(!OrderCalcMargin(ORDER_TYPE_BUY, sym, 1.0, ask, m1b) || m1b <= 0)
         {
          long lev = AccountInfoInteger(ACCOUNT_LEVERAGE);
-         m = price * SymbolInfoDouble(sym, SYMBOL_TRADE_CONTRACT_SIZE) / (lev > 0 ? lev : 100);
+         m1b = ask * SymbolInfoDouble(sym, SYMBOL_TRADE_CONTRACT_SIZE) / (lev > 0 ? lev : 100);
         }
-      if(m <= 0) m = 1;
-      score = evR * slD * vpp / (m * MathMax(avgHold, 1.0));
-      sig = dir;
+      if(!OrderCalcMargin(ORDER_TYPE_SELL, sym, 1.0, bid, m1s) || m1s <= 0) m1s = m1b;
+      for(int side = 0; side < 2; side++)
+         for(int h = 0; h < 3; h++)
+           {
+            if(!InpUseMulti && h != 1) continue;
+            int m = side * 3 + h;
+            double p = PU(m);
+            if(p < InpMinProb) continue;
+            string nm = StringFormat("%s%d", side == 0 ? "BUY" : "SELL", HZ[h]);
+            if(InpTrendFilter && td != (side == 0 ? 1 : -1))
+              {
+               if(p > bestP) { bestP = p; rs = nm + ": H1 trend ulta"; }
+               continue;
+              }
+            if(!ProofOK(m))
+              {
+               if(p > bestP)
+                 {
+                  bestP = p;
+                  rs = hitN[m] < InpMinProofN ? StringFormat("%s: proof %d/%d", nm, hitN[m], InpMinProofN)
+                                              : StringFormat("%s: NO EDGE hit %.0f%%", nm, 100 * HitRate(m));
+                 }
+               continue;
+              }
+            double b = Barrier(h), tpD = b * InpTPMult, slD = b * InpSLMult;
+            if(slD <= 0) continue;
+            double ev = (p * tpD - (1.0 - p) * slD - extra) / slD;
+            if(ev < InpMinEdgeR)
+              {
+               if(p > bestP) { bestP = p; rs = StringFormat("%s: edge %.2fR kam", nm, ev); }
+               continue;
+              }
+            double mg = side == 0 ? m1b : m1s;
+            double sc = ev * slD * vpp / (MathMax(mg, 1e-6) * MathMax(avgHold[m], 1.0));
+            if(sig == 0 || sc > score)
+              {
+               sig = side == 0 ? 1 : -1;
+               sigSide = side;
+               sigH = h;
+               sigP = p;
+               evR = ev;
+               score = sc;
+              }
+           }
+      if(sig == 0)
+        {
+         why = rs;
+         return;
+        }
+      bool agree = true;
+      for(int h = 0; h < 3; h++)
+         if(PU(sigSide * 3 + h) < InpAgreeProb) agree = false;
+      sigA = agree || sigP >= InpHighProb;
       candTime = lastDone;
-      why = dir > 0 ? "BUY signal" : "SELL signal";
+      why = StringFormat("%s%d signal (%s)", sigSide == 0 ? "BUY" : "SELL", HZ[sigH], sigA ? "A" : "B");
      }
   };
 
 CDesk   *Desk[];
 int      ND = 0;
 
-//==================== POSITIONS ====================
-int CountPos(string sym, int dir)
+CDesk *FindDesk(string sym)
+  {
+   for(int d = 0; d < ND; d++)
+      if(Desk[d].ok && Desk[d].sym == sym) return Desk[d];
+   return NULL;
+  }
+
+//==================== POSITIONS / ORDERS ====================
+// EA positions + EA pending orders. dir: 0 = any, +1 = buy, -1 = sell. sym "" = all
+int CountAll(string sym, int dir)
   {
    int c = 0;
    for(int i = PositionsTotal() - 1; i >= 0; i--)
@@ -713,12 +865,48 @@ int CountPos(string sym, int dir)
       ulong tk = PositionGetTicket(i);
       if(tk == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
       if(sym != "" && PositionGetString(POSITION_SYMBOL) != sym) continue;
-      long tp = PositionGetInteger(POSITION_TYPE);
-      if(dir > 0 && tp != POSITION_TYPE_BUY) continue;
-      if(dir < 0 && tp != POSITION_TYPE_SELL) continue;
+      int d = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? 1 : -1;
+      if(dir != 0 && d != dir) continue;
+      c++;
+     }
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = OrderGetTicket(i);
+      if(tk == 0 || OrderGetInteger(ORDER_MAGIC) != InpMagic) continue;
+      if(sym != "" && OrderGetString(ORDER_SYMBOL) != sym) continue;
+      long ot = OrderGetInteger(ORDER_TYPE);
+      int d = (ot == ORDER_TYPE_BUY_LIMIT || ot == ORDER_TYPE_BUY_STOP) ? 1 : -1;
+      if(dir != 0 && d != dir) continue;
       c++;
      }
    return c;
+  }
+
+// another symbol already has EA exposure in the same USD direction?
+bool UsdClash(string sym, int dir)
+  {
+   int u = UsdDir(sym, dir);
+   if(u == 0) return false;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      string s = PositionGetString(POSITION_SYMBOL);
+      if(s == sym) continue;
+      int d = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? 1 : -1;
+      if(UsdDir(s, d) == u) return true;
+     }
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = OrderGetTicket(i);
+      if(tk == 0 || OrderGetInteger(ORDER_MAGIC) != InpMagic) continue;
+      string s = OrderGetString(ORDER_SYMBOL);
+      if(s == sym) continue;
+      long ot = OrderGetInteger(ORDER_TYPE);
+      int d = (ot == ORDER_TYPE_BUY_LIMIT || ot == ORDER_TYPE_BUY_STOP) ? 1 : -1;
+      if(UsdDir(s, d) == u) return true;
+     }
+   return false;
   }
 
 double SymPL(string sym)
@@ -743,8 +931,22 @@ void ClosePos(ulong tk, string reason)
       AddTrace(StringFormat("%s %s band: %s", TS(), sym, reason));
   }
 
+void DeleteOrder(ulong tk, string reason)
+  {
+   if(!OrderSelect(tk)) return;
+   string sym = OrderGetString(ORDER_SYMBOL);
+   if(trade.OrderDelete(tk))
+      AddTrace(StringFormat("%s %s limit cancel: %s", TS(), sym, reason));
+  }
+
 void CloseAll(string reason)
   {
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = OrderGetTicket(i);
+      if(tk == 0 || OrderGetInteger(ORDER_MAGIC) != InpMagic) continue;
+      DeleteOrder(tk, reason);
+     }
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
       ulong tk = PositionGetTicket(i);
@@ -753,17 +955,44 @@ void CloseAll(string reason)
      }
   }
 
+// opposite-side model strong = close (EA trades; manual if allowed) and cancel EA limits
 void FlipExit(CDesk *D)
   {
-   if(InpExitProb <= 0) return;
-   double pu = D.PU();
+   if(InpFlipProb <= 0) return;
+   double pB = D.PU(1), pS = D.PU(4);
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
       ulong tk = PositionGetTicket(i);
-      if(tk == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      if(tk == 0) continue;
+      long mg = PositionGetInteger(POSITION_MAGIC);
+      if(!(mg == InpMagic || (mg == 0 && InpManageManual && InpManualFlip))) continue;
       if(PositionGetString(POSITION_SYMBOL) != D.sym) continue;
-      double pd = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? pu : 1.0 - pu;
-      if(pd < InpExitProb) ClosePos(tk, StringFormat("model palta (p %.2f)", pd));
+      bool buy = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
+      double opp = buy ? pS : pB;
+      if(opp >= InpFlipProb)
+         ClosePos(tk, StringFormat("model palta (%s%d %.2f)%s", buy ? "SELL" : "BUY", HZ[1], opp, mg == 0 ? " manual" : ""));
+     }
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = OrderGetTicket(i);
+      if(tk == 0 || OrderGetInteger(ORDER_MAGIC) != InpMagic) continue;
+      if(OrderGetString(ORDER_SYMBOL) != D.sym) continue;
+      long ot = OrderGetInteger(ORDER_TYPE);
+      bool buy = (ot == ORDER_TYPE_BUY_LIMIT || ot == ORDER_TYPE_BUY_STOP);
+      double opp = buy ? pS : pB;
+      if(opp >= InpFlipProb) DeleteOrder(tk, "model palta");
+     }
+  }
+
+void ManageOrders()
+  {
+   int lb = InpLimitBars < 1 ? 1 : InpLimitBars;
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = OrderGetTicket(i);
+      if(tk == 0 || OrderGetInteger(ORDER_MAGIC) != InpMagic) continue;
+      datetime st = (datetime)OrderGetInteger(ORDER_TIME_SETUP);
+      if(TimeCurrent() - st >= (long)lb * 60) DeleteOrder(tk, "bhara nahi");
      }
   }
 
@@ -772,28 +1001,69 @@ void ManagePositions()
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
       ulong tk = PositionGetTicket(i);
-      if(tk == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      if(tk == 0) continue;
+      long mg = PositionGetInteger(POSITION_MAGIC);
+      bool mine = (mg == InpMagic);
+      bool man = (mg == 0 && InpManageManual);
+      if(!mine && !man) continue;
       string sym = PositionGetString(POSITION_SYMBOL);
+      CDesk *D = FindDesk(sym);
+      if(man && D == NULL) continue;
       bool buy = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
       double op = PositionGetDouble(POSITION_PRICE_OPEN);
       double sl = PositionGetDouble(POSITION_SL);
       double tp = PositionGetDouble(POSITION_TP);
       datetime ot = (datetime)PositionGetInteger(POSITION_TIME);
-      if(InpMaxHoldBars > 0 && TimeCurrent() - ot >= (long)InpMaxHoldBars * 60)
-        {
-         ClosePos(tk, "time stop");
-         continue;
-        }
-      if(InpBEFrac <= 0 || tp <= 0) continue;
+      string cm = PositionGetString(POSITION_COMMENT);
       double bid = SymbolInfoDouble(sym, SYMBOL_BID), ask = SymbolInfoDouble(sym, SYMBOL_ASK);
       if(bid <= 0 || ask <= 0) continue;
       double pt = SymbolInfoDouble(sym, SYMBOL_POINT);
       int dg = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
-      double tpD = MathAbs(tp - op);
+      double minD = (SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL) + 2) * pt;
+      double bMid = (D != NULL && D.ready) ? D.Barrier(1) : 0;
+      // manual trade without SL / TP: add barrier SL / TP
+      if(man && InpManualSLTP && bMid > 0 && (sl <= 0 || tp <= 0))
+        {
+         double slD = bMid * InpSLMult, tpD = bMid * InpTPMult;
+         double nsl = sl, ntp = tp;
+         if(sl <= 0)
+            nsl = buy ? ((bid - (op - slD) > minD) ? op - slD : bid - slD)
+                      : (((op + slD) - ask > minD) ? op + slD : ask + slD);
+         if(tp <= 0)
+            ntp = buy ? (((op + tpD) - bid > minD) ? op + tpD : bid + tpD)
+                      : ((ask - (op - tpD) > minD) ? op - tpD : ask - tpD);
+         nsl = NormalizeDouble(nsl, dg);
+         ntp = NormalizeDouble(ntp, dg);
+         trade.SetTypeFillingBySymbol(sym);
+         if(trade.PositionModify(tk, nsl, ntp))
+           {
+            AddTrace(StringFormat("%s %s manual: SL %.2f TP %.2f lagaya", TS(), sym, nsl, ntp));
+            sl = nsl;
+            tp = ntp;
+           }
+        }
+      // time stop
+      int hold = 0;
+      if(InpHoldMult > 0)
+        {
+         if(mine) hold = (int)MathRound(HoldBars(cm) * InpHoldMult);
+         else
+            if(InpManualTimeStop) hold = (int)MathRound(HZ[1] * InpHoldMult);
+        }
+      if(hold > 0 && TimeCurrent() - ot >= (long)hold * 60)
+        {
+         ClosePos(tk, mine ? "time stop" : "time stop manual");
+         continue;
+        }
+      // breakeven / trailing
+      if(mine ? InpBEFrac <= 0 : !InpManualBE) continue;
+      double tpD = tp > 0 ? MathAbs(tp - op) : bMid * InpTPMult;
+      if(tpD <= 0) continue;
+      double frac = InpBEFrac > 0 ? InpBEFrac : 0.6;
       double slD0 = InpTPMult > 0 ? tpD * InpSLMult / InpTPMult : tpD;
       double cur = buy ? bid : ask;
       double gain = buy ? cur - op : op - cur;
-      if(gain < InpBEFrac * tpD) continue;
+      if(gain < frac * tpD) continue;
       double spr = ask - bid;
       double nsl = buy ? op + spr : op - spr;
       if(InpTrailFrac > 0)
@@ -803,7 +1073,6 @@ void ManagePositions()
         }
       nsl = NormalizeDouble(nsl, dg);
       bool better = buy ? (sl <= 0 || nsl > sl + pt) : (sl <= 0 || nsl < sl - pt);
-      double minD = (SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL) + 2) * pt;
       bool valid = buy ? (bid - nsl > minD) : (nsl - ask > minD);
       if(better && valid)
         {
@@ -830,6 +1099,7 @@ double CalcLot(CDesk *D, double slD, bool high, double price)
          lot = eq * InpRiskPct / 100.0 * mult / (slD * vpp + InpCommission);
         }
       else lot = eq * InpMarginPct / 100.0 * mult / m1;
+   if(InpUSDGuard && UsdClash(D.sym, D.sig)) lot *= InpUSDMult;
    lot = MathMin(lot, InpMaxLot);
    lot = MathMin(lot, AccountInfoDouble(ACCOUNT_MARGIN_FREE) * 0.9 / m1);
    return NormLot(D.sym, lot);
@@ -847,43 +1117,78 @@ void Journal(string ev, string sym, string side, double lot, double price, doubl
    FileClose(h);
   }
 
+bool TradeDone()
+  {
+   uint rc = trade.ResultRetcode();
+   return rc == TRADE_RETCODE_DONE || rc == TRADE_RETCODE_DONE_PARTIAL || rc == TRADE_RETCODE_PLACED;
+  }
+
 bool OpenTrade(CDesk *D, int rank)
   {
-   if(tradesToday >= InpMaxTradesDay) { D.why = "aaj ki max trade ho gayi"; return false; }
-   if(CountPos("", 0) >= InpMaxOpen) { D.why = "max khule trade"; return false; }
-   if(CountPos(D.sym, 0) >= InpMaxPerSymbol) { D.why = "is symbol par max trade"; return false; }
-   if(CountPos(D.sym, -D.sig) > 0) { D.why = "ulti position khuli hai"; return false; }
+   if(ordersToday >= InpMaxTradesDay) { D.why = "aaj ke max order ho gaye"; return false; }
+   if(CountAll("", 0) >= InpMaxOpen) { D.why = "max khule trade"; return false; }
+   if(CountAll(D.sym, 0) >= InpMaxPerSymbol) { D.why = "is symbol par max trade"; return false; }
+   if(CountAll(D.sym, -D.sig) > 0) { D.why = "ulti position khuli hai"; return false; }
    if(D.lastEntry > 0 && TimeCurrent() - D.lastEntry < (long)InpMinGapBars * 60) { D.why = "pichhli entry abhi hui"; return false; }
    double ask = SymbolInfoDouble(D.sym, SYMBOL_ASK), bid = SymbolInfoDouble(D.sym, SYMBOL_BID);
    if(ask <= 0 || bid <= 0) return false;
-   double b = InpBarrierATR * D.atr;
-   double minD = (SymbolInfoInteger(D.sym, SYMBOL_TRADE_STOPS_LEVEL) + 5) * D.point + (ask - bid);
+   bool buy = D.sig > 0;
+   long stops = SymbolInfoInteger(D.sym, SYMBOL_TRADE_STOPS_LEVEL);
+   double b = D.Barrier(D.sigH);
+   double minD = (stops + 5) * D.point + (ask - bid);
    double tpD = MathMax(b * InpTPMult, minD), slD = MathMax(b * InpSLMult, minD);
-   bool high = D.pDir >= InpHighProb;
-   double price = D.sig > 0 ? ask : bid;
-   double lot = CalcLot(D, slD, high, price);
+   double price = buy ? ask : bid;
+   double lot = CalcLot(D, slD, D.sigA, price);
    if(lot <= 0) { D.why = "lot / margin kam"; return false; }
-   double sl = NormalizeDouble(D.sig > 0 ? price - slD : price + slD, D.digits);
-   double tp = NormalizeDouble(D.sig > 0 ? price + tpD : price - tpD, D.digits);
-   trade.SetTypeFillingBySymbol(D.sym);
-   string cm = StringFormat("QD %s %.2f", high ? "A" : "B", D.pDir);
-   bool res = D.sig > 0 ? trade.Buy(lot, D.sym, 0, sl, tp, cm) : trade.Sell(lot, D.sym, 0, sl, tp, cm);
-   uint rc = trade.ResultRetcode();
-   if(!res || (rc != TRADE_RETCODE_DONE && rc != TRADE_RETCODE_DONE_PARTIAL && rc != TRADE_RETCODE_PLACED))
+   string cm = StringFormat("QD %d %s", HZ[D.sigH], D.sigA ? "A" : "B");
+   bool okp = false, lim = false;
+   if(InpLimitEntry)
      {
-      D.why = StringFormat("order fail %u", rc);
+      double lp = buy ? bid : ask;
+      bool valid = buy ? (ask - lp >= (stops + 1) * D.point) : (lp - bid >= (stops + 1) * D.point);
+      if(valid)
+        {
+         double lsl = NormalizeDouble(buy ? lp - slD : lp + slD, D.digits);
+         double ltp = NormalizeDouble(buy ? lp + tpD : lp - tpD, D.digits);
+         trade.SetTypeFillingBySymbol(D.sym);
+         okp = buy ? trade.BuyLimit(lot, lp, D.sym, lsl, ltp, ORDER_TIME_GTC, 0, cm)
+                   : trade.SellLimit(lot, lp, D.sym, lsl, ltp, ORDER_TIME_GTC, 0, cm);
+         if(!okp || !TradeDone())
+           {
+            trade.SetTypeFilling(ORDER_FILLING_RETURN);
+            okp = buy ? trade.BuyLimit(lot, lp, D.sym, lsl, ltp, ORDER_TIME_GTC, 0, cm)
+                      : trade.SellLimit(lot, lp, D.sym, lsl, ltp, ORDER_TIME_GTC, 0, cm);
+           }
+         okp = okp && TradeDone();
+         if(okp)
+           {
+            lim = true;
+            price = lp;
+           }
+        }
+     }
+   if(!okp)
+     {
+      double sl = NormalizeDouble(buy ? price - slD : price + slD, D.digits);
+      double tp = NormalizeDouble(buy ? price + tpD : price - tpD, D.digits);
+      trade.SetTypeFillingBySymbol(D.sym);
+      okp = buy ? trade.Buy(lot, D.sym, 0, sl, tp, cm) : trade.Sell(lot, D.sym, 0, sl, tp, cm);
+      okp = okp && TradeDone();
+     }
+   if(!okp)
+     {
+      D.why = StringFormat("order fail %u", trade.ResultRetcode());
       AddTrace(StringFormat("%s %s order fail: %s", TS(), D.sym, trade.ResultRetcodeDescription()));
       return false;
      }
-   tradesToday++;
+   ordersToday++;
    D.lastEntry = TimeCurrent();
-   double m = 0;
-   if(OrderCalcMargin(D.sig > 0 ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, D.sym, lot, price, m)) turnToday += m;
-   string side = D.sig > 0 ? "BUY" : "SELL";
-   AddTrace(StringFormat("%s #%d %s %s %.2f lot (%s) p %.2f edge %+.2fR", TS(), rank, D.sym, side, lot,
-                         high ? "A" : "B", D.pDir, D.evR));
-   Journal("OPEN", D.sym, side, lot, price, D.pDir, D.evR, 0, StringFormat("rank %d score %.4f", rank, D.score));
-   D.why = side + " khula";
+   string side = buy ? "BUY" : "SELL";
+   AddTrace(StringFormat("%s #%d %s %s%d %s %.2f lot (%s) p %.2f edge %+.2fR", TS(), rank, D.sym, side, HZ[D.sigH],
+                         lim ? "limit" : "market", lot, D.sigA ? "A" : "B", D.sigP, D.evR));
+   Journal(lim ? "LIMIT" : "OPEN", D.sym, side, lot, price, D.sigP, D.evR, 0,
+           StringFormat("rank %d H%d %s score %.4f", rank, HZ[D.sigH], D.sigA ? "A" : "B", D.score));
+   D.why = side + (lim ? " limit lagaya" : " khula");
    return true;
   }
 
@@ -916,7 +1221,7 @@ void Execute()
      }
   }
 
-//==================== DAY ====================
+//==================== DAY / WEEK ====================
 void CheckDay()
   {
    MqlDateTime t;
@@ -928,7 +1233,8 @@ void CheckDay()
       dayKey = key;
       dayStartEq = eq;
       dayStopped = false;
-      tradesToday = 0;
+      ordersToday = 0;
+      filledToday = 0;
       closedToday = 0;
       winsToday = 0;
       lossToday = 0;
@@ -944,6 +1250,20 @@ void CheckDay()
       Print(msg);
       if(InpPush) SendNotification(msg);
      }
+  }
+
+void CheckRetrain()
+  {
+   if(!InpRetrainWeekly) return;
+   MqlDateTime t;
+   TimeToStruct(TimeCurrent(), t);
+   if(t.day_of_week != InpRetrainDow) return;
+   int wk = t.year * 100 + t.day_of_year / 7;
+   if(wk == retrainWk) return;
+   retrainWk = wk;
+   for(int d = 0; d < ND; d++)
+      if(Desk[d].ok && Desk[d].ready) Desk[d].Train();
+   AddTrace(TS() + " hafte ki retraining ho gayi");
   }
 
 //==================== PANEL ====================
@@ -1006,10 +1326,12 @@ void Btn(string n, int x, int y, int w, int h, string t, color bg)
    ObjectSetString(0, nm, OBJPROP_TEXT, t);
   }
 
+string OnOff(bool b) { return b ? "ON" : "OFF"; }
+
 void Panel()
   {
    if(MQLInfoInteger(MQL_TESTER) && !MQLInfoInteger(MQL_VISUAL_MODE)) return;
-   int x = InpPanelX, y = InpPanelY, w = 660, lh = 15, row = 0;
+   int x = InpPanelX, y = InpPanelY, w = 720, lh = 15, row = 0;
    color hd = C'255,140,90', tx = C'220,210,200', dim = C'150,130,120';
    Rect("BG", x, y, w, 10, C'22,12,12', C'110,50,35');
    string st = dayStopped ? "DAY STOP" : (paused ? "PAUSED" : "LIVE");
@@ -1018,9 +1340,14 @@ void Panel()
    Lbl("R0S", x + w - 90, y + 6 + lh * row, "[" + st + "]", stc, 10);
    row++;
    Lbl("R1", x + 8, y + 6 + lh * row,
-       StringFormat("M1 | %d stumps (8x%d) eta %.2f | H %d min | barrier %.1f ATR | Kalman %s | learn %s",
-                    NF * InpThresholds, InpThresholds, InpShrink, InpHorizon, InpBarrierATR,
-                    InpUseKalman ? "ON" : "OFF", learnOn ? "ON" : "OFF"), dim, 8);
+       StringFormat("M1 | %d stumps x 6 model | H %d/%d/%d min | barrier %.1f ATR | net spread %s | limit %s | Kalman %s | learn %s",
+                    NF * InpThresholds, HZ[0], HZ[1], HZ[2], InpBarrierATR, OnOff(InpNetLabel), OnOff(InpLimitEntry),
+                    OnOff(InpUseKalman), OnOff(learnOn)), dim, 8);
+   row++;
+   Lbl("R1b", x + 8, y + 6 + lh * row,
+       StringFormat("Manual: %s (SL/TP %s, BE %s, palta %s, time %s) | USD guard %s | hafte ki retraining %s",
+                    OnOff(InpManageManual), OnOff(InpManualSLTP), OnOff(InpManualBE), OnOff(InpManualFlip),
+                    OnOff(InpManualTimeStop), OnOff(InpUSDGuard), OnOff(InpRetrainWeekly)), dim, 8);
    row++;
    double eq = AccountInfoDouble(ACCOUNT_EQUITY);
    double dayPct = dayStartEq > 0 ? 100.0 * (eq - dayStartEq) / dayStartEq : 0;
@@ -1032,10 +1359,10 @@ void Panel()
    double ah = closedToday > 0 ? holdToday / closedToday : 0;
    double tu = dayStartEq > 0 ? turnToday / dayStartEq : 0;
    Lbl("R3", x + 8, y + 6 + lh * row,
-       StringFormat("Entry %d | band %d  W %d / L %d  win %.1f%% | avg hold %.1f min | turnover %.2fx | khule %d/%d",
-                    tradesToday, closedToday, winsToday, lossToday, wr, ah, tu, CountPos("", 0), InpMaxOpen), tx, 9);
+       StringFormat("Order %d | bhare %d | band %d  W %d / L %d  win %.1f%% | hold %.1f min | turnover %.2fx | khule %d/%d",
+                    ordersToday, filledToday, closedToday, winsToday, lossToday, wr, ah, tu, CountAll("", 0), InpMaxOpen), tx, 9);
    row++;
-   Lbl("R4", x + 8, y + 6 + lh * row, "---------------------------- SYMBOLS ----------------------------", dim, 8);
+   Lbl("R4", x + 8, y + 6 + lh * row, "------------------- SYMBOLS  (p: 5 / 10 / 20 min) -------------------", dim, 8);
    row++;
    for(int d = 0; d < MAXSYM; d++)
      {
@@ -1055,20 +1382,30 @@ void Panel()
          row++;
          continue;
         }
-      double pu = D.PU();
-      color pc = pu >= InpMinProb ? clrLime : (pu <= 1 - InpMinProb ? clrTomato : tx);
+      string sg = "-";
+      if(D.sig != 0)
+         sg = StringFormat("%s%d (%s) p %.2f edge %+.2fR %.3f%%/min", D.sig > 0 ? "BUY" : "SELL", HZ[D.sigH],
+                           D.sigA ? "A" : "B", D.sigP, D.evR, 100.0 * D.score);
+      color ac = D.sig > 0 ? clrLime : (D.sig < 0 ? clrTomato : tx);
       Lbl(a, x + 8, y + 6 + lh * row,
-          StringFormat("%-9s p_UP %.3f [%s] raw %.3f | edge %+.2fR | score %.3f%%/min",
-                       D.sym, pu, PBar(pu), D.pRaw, D.evR, 100.0 * D.score), pc, 9);
+          StringFormat("%-9s BUY %.2f %.2f %.2f | SELL %.2f %.2f %.2f | %s",
+                       D.sym, D.PU(0), D.PU(1), D.PU(2), D.PU(3), D.PU(4), D.PU(5), sg), ac, 9);
       row++;
-      color rc = D.HitRate() >= InpMinHitRate ? clrLime : clrTomato;
-      if(D.hitN < InpMinProofN) rc = clrGold;
+      bool anyOK = false, anyWait = false;
+      for(int m = 0; m < NM; m++)
+        {
+         if(D.hitN[m] < InpMinProofN) anyWait = true;
+         else
+            if(D.HitRate(m) >= InpMinHitRate) anyOK = true;
+        }
+      color rc = anyOK ? clrLime : (anyWait ? clrGold : clrTomato);
       Lbl(b, x + 8, y + 6 + lh * row,
-          StringFormat("          %s | khule %d P/L %+.2f | proof %.1f%% (n %d) | seekha %d | hold %.1f m",
-                       D.why, CountPos(D.sym, 0), SymPL(D.sym), 100.0 * D.HitRate(), D.hitN, (int)D.learned, D.avgHold), rc, 8);
+          StringFormat("          %s | khule %d P/L %+.2f | proof BUY %s/%s/%s SELL %s/%s/%s %% | seekha %d",
+                       D.why, CountAll(D.sym, 0), SymPL(D.sym), D.ProofTxt(0), D.ProofTxt(1), D.ProofTxt(2),
+                       D.ProofTxt(3), D.ProofTxt(4), D.ProofTxt(5), (int)D.learned), rc, 8);
       row++;
      }
-   Lbl("R5", x + 8, y + 6 + lh * row, "------------------------- DECISION TRACE -------------------------", dim, 8);
+   Lbl("R5", x + 8, y + 6 + lh * row, "--------------------------- DECISION TRACE ---------------------------", dim, 8);
    row++;
    for(int i = 0; i < TRN; i++)
      {
@@ -1088,6 +1425,7 @@ void Panel()
 void Process()
   {
    CheckDay();
+   CheckRetrain();
    bool fresh = false;
    for(int d = 0; d < ND; d++)
      {
@@ -1123,18 +1461,24 @@ void Process()
          pendSince = 0;
         }
      }
+   ManageOrders();
    ManagePositions();
    Panel();
   }
 
 int OnInit()
   {
-   if(InpHorizon < 2 || InpBarrierATR <= 0 || InpMinProb <= 0.5 || InpMinProb >= 1.0 ||
-      InpWarmBars < 3000 || InpShrink <= 0 || InpTPMult <= 0 || InpSLMult <= 0)
+   if(InpHorShort < 2 || InpHorMid <= InpHorShort || InpHorLong <= InpHorMid || InpHorLong > 120 ||
+      InpBarrierATR <= 0 || InpMinProb <= 0.5 || InpMinProb >= 1.0 || InpWarmBars < 3000 ||
+      InpShrink <= 0 || InpTPMult <= 0 || InpSLMult <= 0)
      {
-      Print("Inputs galat: Horizon >= 2, Barrier > 0, MinProb 0.5 - 1, WarmBars >= 3000, Shrink / TP / SL > 0");
+      Print("Inputs galat: horizon 2 <= chhota < beech < lamba <= 120, Barrier > 0, MinProb 0.5 - 1, WarmBars >= 3000");
       return(INIT_PARAMETERS_INCORRECT);
      }
+   HZ[0] = InpHorShort;
+   HZ[1] = InpHorMid;
+   HZ[2] = InpHorLong;
+   for(int h = 0; h < 3; h++) BM[h] = InpBarrierATR * MathSqrt((double)HZ[h] / HZ[1]);
    learnOn = InpOnlineLearn;
    trade.SetExpertMagicNumber(InpMagic);
    trade.SetDeviationInPoints(30);
@@ -1163,9 +1507,10 @@ int OnInit()
       return(INIT_PARAMETERS_INCORRECT);
      }
    CheckDay();
-   for(int i = 0; i < ND; i++)
-      if(Desk[i].ok) Desk[i].Train();
-   AddTrace(TS() + " desk shuru");
+   MqlDateTime t;
+   TimeToStruct(TimeCurrent(), t);
+   if(t.day_of_week == InpRetrainDow) retrainWk = t.year * 100 + t.day_of_year / 7;
+   AddTrace(TS() + " desk shuru, training ho rahi hai");
    EventSetTimer(1);
    Panel();
    return(INIT_SUCCEEDED);
@@ -1192,12 +1537,20 @@ void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest 
    if(dl == 0 || !HistoryDealSelect(dl)) return;
    if(HistoryDealGetInteger(dl, DEAL_MAGIC) != InpMagic) return;
    long entry = HistoryDealGetInteger(dl, DEAL_ENTRY);
-   if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY) return;
    string sym = HistoryDealGetString(dl, DEAL_SYMBOL);
-   double pr = HistoryDealGetDouble(dl, DEAL_PROFIT) + HistoryDealGetDouble(dl, DEAL_SWAP) +
-               HistoryDealGetDouble(dl, DEAL_COMMISSION);
    double vol = HistoryDealGetDouble(dl, DEAL_VOLUME);
    double px = HistoryDealGetDouble(dl, DEAL_PRICE);
+   if(entry == DEAL_ENTRY_IN)
+     {
+      filledToday++;
+      long dt = HistoryDealGetInteger(dl, DEAL_TYPE);
+      double m = 0;
+      if(OrderCalcMargin(dt == DEAL_TYPE_BUY ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, sym, vol, px, m)) turnToday += m;
+      return;
+     }
+   if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY) return;
+   double pr = HistoryDealGetDouble(dl, DEAL_PROFIT) + HistoryDealGetDouble(dl, DEAL_SWAP) +
+               HistoryDealGetDouble(dl, DEAL_COMMISSION);
    long why = HistoryDealGetInteger(dl, DEAL_REASON);
    long pid = HistoryDealGetInteger(dl, DEAL_POSITION_ID);
    datetime tOut = (datetime)HistoryDealGetInteger(dl, DEAL_TIME), tIn = tOut;

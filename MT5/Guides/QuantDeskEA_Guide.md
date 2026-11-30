@@ -1,141 +1,166 @@
-# Quant Desk EA v1.00 (30 Nov 2026): Guide
+# Quant Desk EA v1.10 (30 Nov 2026): Guide
 
-Ek EA hai: `QuantDeskEA.mq5`. Ye **XAUUSD aur BTCUSD dono ek saath** trade karta hai, M1 par, chhote trades me (average hold lagbhag 5 – 10 minute).
+Ek EA hai: `QuantDeskEA.mq5`. Ye **XAUUSD aur BTCUSD dono ek saath** trade karta hai, M1 par, chhote trades me (5 se 40 minute).
 
-**Seedhi baat:** har candle par EA ek model se poochta hai: "agle 10 minute me price pehle +1.5 ATR upar jayega ya -1.5 ATR neeche?" Jawab ek probability hai (p_UP). Jab p kaafi ooncha ya neecha ho, aur kharche (spread) ke baad bhi fayda bache, tab trade leta hai. Dono symbol ke signal me se jo **zyada fayda per minute** de, wo pehle.
+**Seedhi baat:** har candle par EA 6 model se poochta hai: "BUY kiya to spread dene ke baad TP pehle lagega ya SL?" aur yahi SELL ke liye, 5 / 10 / 20 minute ke hisaab se. Jis model ki probability (p) kaafi oonchi ho, jiska pichhla record (proof) achha ho, aur kharche ke baad fayda bache, us par trade. Dono symbol me jo **zyada fayda per minute** de, wo pehle.
 
 ---
 
-## 1. Tweet wale desk se kya alag hai (imaandaari se)
+## 1. v1.10 me kya naya
+
+| # | Naya | Fayda |
+|---|---|---|
+| 1 | Model spread kaat kar seekhta hai | Jo trade kaagaz par achha lekin spread ke baad ghaate ka ho, wo nahi lega |
+| 2 | **Limit order se entry** (BUY bid par, SELL ask par), 1 candle me na bhare to cancel | Spread ka kharcha kam |
+| 3 | 3 naye feature: session ka ghanta, pichhle din ka high / low, round number | Gold M1 alag-alag session me alag chalta hai |
+| 4 | **5 / 10 / 20 minute ke model**, teeno ek taraf = grade A | Zyada trade, aur strong signal par bada lot |
+| 5 | Har Saturday poori retraining | Model purana nahi padta |
+| 6 | **USD guard** | Gold aur BTC dono ek hi dollar direction me hon to doosre ka lot aadha |
+| 7 | **Manual trades** sambhalta hai | SL / TP na ho to lagata hai, breakeven bhi |
+| 8 | **Zyada trade** | 3 horizon, p 0.56, edge 0.03R, 6 khule trade, 300 order / din |
+
+---
+
+## 2. Tweet wale desk se kya alag hai (imaandaari se)
 
 | Tweet (Hyperliquid) | Ye EA (MT5, Vantage) |
 |---|---|
-| Order book data (book state) | MT5 par gold / BTC CFD ka order book nahi milta. Uski jagah **candle pressure** (volume ke saath candle body) |
-| Post-only (maker) order, kam fees | MT5 CFD par market order, **spread hi kharcha** hai. EA har trade me spread ghata kar edge dekhta hai |
+| Order book data | MT5 par gold / BTC CFD ka order book nahi milta. Uski jagah **candle pressure** |
+| Post-only (maker) order | Limit order se entry, lekin spread phir bhi lagta hai |
 | $250 → $4,600 ek session me | Ye ek post ka daawa hai, verified nahi. Is EA se aisi umeed mat rakho |
-| 148 trades / din | Yahan trade kam honge, kyunki EA bina proof ke trade nahi leta |
 
 ---
 
-## 2. Lagana
+## 3. Lagana
 
 1. `QuantDeskEA.mq5` ko `MQL5/Experts` me daalo. MetaEditor me **F7** se compile karo.
-2. **Sirf ek chart par lagao** (koi bhi symbol, koi bhi TF). EA dono symbol khud trade karta hai. Do chart par lagaya to double trade ho sakte hain.
+2. **Sirf ek chart par lagao** (koi bhi symbol, koi bhi TF). EA dono symbol khud trade karta hai.
 3. Inputs me **Load** → `Presets/QuantDesk/` se set file chuno.
 4. **Algo Trading** ON.
-5. Symbol ka naam: `InpSymbols = XAUUSD,BTCUSD`. Broker par naam me suffix ho (jaise `XAUUSD+`), to EA khud dhoondh leta hai. Na mile to panel par "symbol nahi mila" aayega, tab Market Watch wala exact naam likho.
+5. Symbol ka naam: `InpSymbols = XAUUSD,BTCUSD`. Broker par suffix ho (jaise `XAUUSD+`), to EA khud dhoondh leta hai.
 
-Shuru me EA **30,000 M1 candle** ki history se seekhta hai (kuch second lagte hain). Panel par "history load ho rahi hai" dikhe to 1 – 2 minute ruko.
+Shuru me EA **30,000 M1 candle** se 12 model seekhta hai (har symbol ke 6). Isme kuch second lagte hain. Panel par "training ho rahi hai" ya "history load ho rahi hai" dikhe to 1 – 2 minute ruko.
 
 ---
 
-## 3. Model kaise kaam karta hai
+## 4. Model
 
-**8 features** (har M1 candle close par):
+**11 features** (har M1 candle close par): VWAP se doori, volatility (ATR 14 / ATR 100), H1 close tak minute, candle pressure (5 candle, volume ke saath), 5 candle momentum, RSI 14, EMA 21 slope, EMA 200 se doori, **session ka ghanta**, **pichhle din ke high / low me jagah**, **round number se doori** (gold $50, BTC $500).
 
-| # | Feature | Matlab |
+**6 model har symbol par:**
+
+| Model | Sawal | TP / SL |
 |---|---|---|
-| 1 | VWAP se doori | Din ke average bhav se price kitna door (ATR me) |
-| 2 | Volatility | ATR(14) / ATR(100): market tez ya shaant |
-| 3 | H1 close tak minute | Ghante ke kis hisse me hain |
-| 4 | Candle pressure | Pichhli 5 candle me kharidaar ya bechne wale (volume ke saath) |
-| 5 | Momentum | 5 candle me kitna chala |
-| 6 | RSI 14 | M1 RSI |
-| 7 | EMA 21 slope | Chhota trend |
-| 8 | EMA 200 se doori | Bada trend |
+| BUY 5 / 10 / 20 | Ask par BUY kiya to TP pehle lagega? | 1.06 / 1.5 / 2.12 × ATR |
+| SELL 5 / 10 / 20 | Bid par SELL kiya to TP pehle lagega? | 1.06 / 1.5 / 2.12 × ATR |
 
-- **160 stumps** (8 feature × 20 threshold). Har stump chhota sa "agar feature X is level se neeche hai to +/−" ka niyam hai. Sab milkar: `logit = F0 + 0.10 × sum`.
-- **Seekhna:** purane 80% data par training, baaki 20% par imtihaan (bina dekhe). Live me har candle ke baad bhi seekhta rehta hai (LEARN button se band kar sakte ho).
-- **Kalman filter:** p ko smooth karta hai taaki ek candle ke noise se signal na palte.
+Har model 220 stumps (11 × 20) se banta hai. Purane 80% data par training hoti hai aur baaki 20% par bina dekhe imtihaan. Live me bhi seekhta rehta hai (LEARN button), aur har Saturday poori retraining hoti hai.
 
 ---
 
-## 4. Edge proof (sabse zaroori)
+## 5. Edge proof (sabse zaroori)
 
-EA har prediction pehle likhta hai, aur 10 candle baad dekhta hai ki sahi tha ya galat. Sirf **confident** predictions (p ≥ 0.58 ya ≤ 0.42) gini jaati hain.
+Har model ki prediction pehle likhi jaati hai, aur nateeja baad me dekha jaata hai. Sirf **confident** predictions (p ≥ 0.56) gini jaati hain. Spread ke baad bhi 52% se zyada sahi = proof pass.
 
-| Panel par | Matlab |
-|---|---|
-| `proof jama ho raha hai 12/30` | Abhi 30 confident predictions nahi hui. Trade nahi |
-| `NO EDGE: hit 50.8% < 53.0%` | Model ka andaaza sikka uchhalne jaisa hai. **Trade nahi** |
-| `proof 55.6% (n 180)` hara | Edge dikh raha hai, trade allowed |
+Panel par: `proof BUY 54/55/-- SELL 49/51/53 %`
+- `--` = abhi 30 confident predictions nahi hui
+- Hara = koi model pass hai
+- Pila = abhi jama ho raha hai
+- Laal = sab fail (trade nahi)
 
-Agar dono symbol par lambe samay tak NO EDGE aaye, to iska matlab hai is broker ke data par is model me fayda nahi hai. Tab `InpRequireEdge = false` mat karo, wo andhe trade lene jaisa hai.
-
----
-
-## 5. Entry
-
-Har M1 candle close par:
-1. p_UP ≥ **0.58** = BUY, p_UP ≤ **0.42** = SELL.
-2. Proof pass.
-3. Spread ≤ 0.5 × ATR.
-4. **Edge (R me)** = p × TP − (1 − p) × SL − spread, SL se bhaag. Kam se kam **0.05R**.
-5. **Score** = fayda $ / (margin × expected minute). Dono symbol me jiska score zyada, wo pehle.
-6. Limits: kul 4 khule, ek symbol par 2, ulti position khuli ho to nahi, ek symbol par entry ke beech 2 minute.
-
-**Grade:** p ≥ 0.65 = **A** (bada lot), baaki **B**.
+Jo model fail hai, wo trade nahi deta. Doosre model de sakte hain.
 
 ---
 
-## 6. Size
+## 6. Entry
+
+Har M1 candle close par, har model ke liye:
+1. p ≥ **0.56**
+2. Proof pass
+3. Spread ≤ 0.5 × ATR
+4. Edge (R me) ≥ **0.03R**
+5. Score = fayda $ / (margin × expected minute)
+
+Sab models aur dono symbols me se sabse achha score pehle. **Grade A:** teeno horizon (5 / 10 / 20) us taraf 0.55 se upar, ya p ≥ 0.63.
+
+**Limit order:** BUY bid par, SELL ask par. 1 minute me na bhare to cancel. Broker limit order na le to market order lag jata hai.
+
+**Limits:** kul 6 khule trade (limit order bhi gine jaate hain), ek symbol par 3, ulti position khuli ho to nahi, ek symbol par entry ke beech 1 minute, din me 300 order.
+
+---
+
+## 7. Size
 
 | Mode | Kaise |
 |---|---|
-| **RISK %** (default) | SL lage to equity ka 0.5% jaye (grade A par 1%). Gold aur BTC dono par sahi size apne aap |
-| **MARGIN %** | Equity ka 5% margin (A par 10%). Tweet wala tareeka |
-| **FIXED** | Grade B 0.10, grade A 0.20 (dono symbol par same lot) |
+| **RISK %** (default) | SL lage to equity ka 0.5% jaye (grade A par 1%) |
+| **MARGIN %** | Equity ka 5% margin (A par 10%) |
+| **FIXED** | Grade B 0.10, grade A 0.20 |
 
-`InpMaxLot = 20` se zyada lot nahi lagega, aur free margin ka 90% se zyada bhi nahi. Panel par lot kam dikhe to ye do limits dekho.
+**USD guard:** gold BUY khula ho aur BTC BUY aaye (dono dollar ke khilaaf), to BTC ka lot aadha. Max lot 20, aur free margin ka 90% se zyada nahi.
 
 ---
 
-## 7. Exit
+## 8. Exit
 
 | Kab | Kya |
 |---|---|
-| **TP** (broker par) | Entry se 1.5 × ATR(M1) |
-| **SL** (broker par) | Entry se 1.5 × ATR(M1) |
+| **TP / SL** (broker par) | Us model ka barrier (5 min: 1.06 ATR, 10 min: 1.5 ATR, 20 min: 2.12 ATR) |
 | **Breakeven** | TP ka 60% rasta = SL entry + spread par |
-| **Model palta** | Trade ki taraf p 0.45 se neeche = band |
-| **Time stop** | 20 minute baad band |
-| **Din ka loss** | Din ki shuruaat ki equity se 10% gira = sab band, us din trade nahi |
-
-Daily loss poore account ki equity dekhta hai (doosre EA ke trade bhi gine jaate hain).
+| **Model palta** | Ulti taraf ka 10 min model 0.55 se upar = band (limit order bhi cancel) |
+| **Time stop** | Horizon × 2 (5 min trade = 10 min, 10 = 20, 20 = 40) |
+| **Din ka loss** | Din ki shuruaat se 10% gira = EA ke sab trade band, us din trade nahi |
 
 ---
 
-## 8. Panel
+## 9. Manual trades
 
-- Upar: LIVE / PAUSED / DAY STOP, equity, aaj ka P/L, entries, win %, average hold, **turnover** (aaj kitni baar margin ghooma).
-- Har symbol: **p_UP** bar, raw p, edge (R), score (% per minute), signal ya kyun nahi, khule trade, proof %.
-- **Decision trace:** aakhri 6 faisle (entry, exit, kyun).
-- Buttons: **PAUSE** (naye trade band), **CLOSE ALL**, **LEARN ON/OFF**.
+Sirf desk ke symbols (gold, BTC) par aur magic 0 wale (haath se khole) trades:
+
+| Setting | Default | Kya |
+|---|---|---|
+| `InpManageManual` | ON | Manual trades sambhale |
+| `InpManualSLTP` | ON | SL ya TP na ho to 1.5 ATR wala lagaye. Price pehle hi us level ke paar ho, to abhi ke bhav se lagata hai |
+| `InpManualBE` | ON | TP ka 60% rasta = breakeven |
+| `InpManualFlip` | OFF | Model palte to manual trade band |
+| `InpManualTimeStop` | OFF | 20 minute baad band |
+
+Doosre EA ke trades (jinka magic number alag hai) ko ye nahi chhoota. CLOSE ALL button bhi manual trade band nahi karta.
 
 ---
 
-## 9. Set files (`Presets/QuantDesk/`)
+## 10. Panel
+
+- Upar: LIVE / PAUSED / DAY STOP, settings, equity, aaj P/L, order / bhare / band, win %, hold, turnover.
+- Har symbol (2 line): BUY aur SELL ki p (5 / 10 / 20 min), signal (A / B, edge, score), ya kyun nahi. Khule trade, P/L, proof.
+- **Decision trace:** aakhri 6 faisle.
+- Buttons: **PAUSE**, **CLOSE ALL** (EA ke trade + limit), **LEARN ON/OFF**.
+
+---
+
+## 11. Set files (`Presets/QuantDesk/`)
 
 | File | Kya |
 |---|---|
-| `QuantDesk_1_Default` | Risk 0.5% (A 1%), p ≥ 0.58, proof 53%, din loss 10% |
-| `QuantDesk_2_Aggressive` | Risk 1% (A 2%), p ≥ 0.56, proof 52%, 300 trade / din, din loss 15% |
-| `QuantDesk_3_Safe` | Risk 0.25%, p ≥ 0.60, proof 55% (50 prediction), H1 trend filter ON, 2 khule trade, din loss 5% |
+| `QuantDesk_1_Default` | Zyada trade: 3 horizon, limit entry, risk 0.5% (A 1%), p ≥ 0.56, proof 52%, 6 khule, din loss 10% |
+| `QuantDesk_2_Aggressive` | Risk 1% (A 2%), p ≥ 0.55, edge 0.02R, 8 khule (4 / symbol), 500 order / din, din loss 15% |
+| `QuantDesk_3_Safe` | Risk 0.25%, p ≥ 0.60, proof 55% (n 50), H1 trend filter, 2 khule, din loss 5% |
 | `QuantDesk_4_Fixed_Lot` | Default jaisa, lekin FIXED lot 0.10 / 0.20 |
 
 ---
 
-## 10. Test kaise karein
+## 12. Test kaise karein
 
-1. **Strategy Tester:** "Every tick based on real ticks", symbol XAUUSD (BTC EA khud padh lega), 1 – 3 mahine. Journal tab me har symbol ki line dekho: `proof (out-of-sample) hit ...%`.
-2. Phir **1 – 2 hafte demo** par. Panel par proof % aur win % dekho.
-3. Journal CSV: `MQL5/Files/QuantDesk_Journal.csv` (har entry aur exit).
+1. **Strategy Tester:** "Every tick based on real ticks", symbol XAUUSD, 1 – 3 mahine. Journal tab me har symbol ki line dekho: `proof BUY ../../.. SELL ../../..`.
+2. Phir **1 – 2 hafte demo**. Panel par proof aur win % dekho.
+3. Journal CSV: `MQL5/Files/QuantDesk_Journal.csv`.
 
 ---
 
-## 11. Dhyan rakhna
+## 13. Dhyan rakhna
 
-- M1 par spread bada kharcha hai. Edge chhota hota hai, isliye EA ka proof check band mat karo.
-- BTC par spread zyada ho to panel par "spread zyada" aayega. Tab `InpMaxSpreadATR` thoda badha sakte ho, lekin edge kam hoga.
-- Weekend par gold band rehta hai, BTC chalta rehta hai.
-- Compile maine yahan nahi kiya. F7 par koi error aaye to screenshot bhejna.
+- Zyada trade ka matlab hai har trade ka edge thoda kam. Proof check band mat karna (`InpRequireEdge`).
+- `InpTPMult` aur `InpSLMult` ko 1 rakho, kyunki model isi par seekha hai.
+- BTC par spread zyada ho to "spread zyada" dikhega.
+- Daily loss poore account ki equity dekhta hai (manual aur doosre EA bhi gine jaate hain).
+- Compile maine yahan nahi kiya. F7 par error aaye to screenshot bhejna.
