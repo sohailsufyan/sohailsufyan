@@ -1,4 +1,4 @@
-# Quant Desk EA v1.10 (30 Nov 2026): Guide
+# Quant Desk EA v1.20 (30 Nov 2026): Guide
 
 Ek EA hai: `QuantDeskEA.mq5`. Ye **XAUUSD aur BTCUSD dono ek saath** trade karta hai, M1 par, chhote trades me (5 se 40 minute).
 
@@ -18,6 +18,7 @@ Ek EA hai: `QuantDeskEA.mq5`. Ye **XAUUSD aur BTCUSD dono ek saath** trade karta
 | 6 | **USD guard** | Gold aur BTC dono ek hi dollar direction me hon to doosre ka lot aadha |
 | 7 | **Manual trades** sambhalta hai | SL / TP na ho to lagata hai, breakeven bhi |
 | 8 | **Zyada trade** | 3 horizon, p 0.56, edge 0.03R, 6 khule trade, 300 order / din |
+| 9 | **Dashboard (v1.20)** | Tweet jaisa graphics panel (neeche section 10) |
 
 ---
 
@@ -129,14 +130,31 @@ Doosre EA ke trades (jinka magic number alag hai) ko ye nahi chhoota. CLOSE ALL 
 
 ---
 
-## 10. Panel
+## 10. Dashboard (v1.20)
 
-- Upar: LIVE / PAUSED / DAY STOP, settings, equity, aaj P/L, order / bhare / band, win %, hold, turnover.
-- Har symbol (2 line): BUY aur SELL ki p (5 / 10 / 20 min), signal (A / B, edge, score), ya kyun nahi. Khule trade, P/L, proof.
-- **Decision trace:** aakhri 6 faisle.
-- Buttons: **PAUSE**, **CLOSE ALL** (EA ke trade + limit), **LEARN ON/OFF**.
+Chart par ek bada dark dashboard (1000 x 640) aata hai, tweet wale jaisa:
 
----
+| Hissa | Kya dikhata hai |
+|---|---|
+| **Upar ki patti** | LIVE / PAUSED / DAY STOP, abhi ka best signal (symbol, model, p, edge), turnover, server time |
+| **WALLET** | Aaj ka P/L (bade number me), equity, order / bhare / band, win %, hold, khule trade, din ke loss limit ka kitna hissa use hua (bar) |
+| **EDGE OSCILLATOR** | Har symbol ki line: p(BUY 10) − p(SELL 10), aakhri 120 candle. Upar = BUY ki taraf, neeche = SELL |
+| **FILL ARRIVAL** | Aakhri 40 order ke dabbe: hara = limit bhara, narangi = market, grey = cancel. Fill rate % |
+| **STUMP RING** | 220 stumps ki line, gol ghere me. Narangi = p badha raha, laal = p ghata raha. Beech me logit aur p |
+| **p BUY vs p SELL** | 6 model ki p bar (peeli line = 0.56), saath me proof %. Daayein: 11 feature ka asar |
+| **RANKED ENTRIES** | Saare model score ke hisaab se: p, proof, edge, %/min, status (OK / proof.. / NO EDGE / edge kam / p kam). #1 OK ho to narangi dabba |
+| **LIVE TRADES** | Har khula trade: symbol, side, lot, entry, P/L, umar / time stop, tag (A10, B5, MAN). Limit order: "bhar raha" |
+| **KALMAN** | BUY 10 ki raw p (dhundhli), Kalman BUY (narangi), Kalman SELL (laal), peeli dotted = 0.56 |
+| **DECISION TRACE** | Aakhri 6 faisle |
+
+**Buttons** (dashboard ke neeche):
+- **HIDE / SHOW:** dashboard chhupao, chart saaf dikhe.
+- **PAUSE**
+- **CLOSE ALL:** EA ke trade aur limit order band.
+- **LEARN ON/OFF**
+- **SYMBOL:** ring, feature aur Kalman graph kis symbol ke dikhen (XAUUSD / BTCUSD badalta hai).
+
+Chhoti screen par dashboard chart dhak leta hai. HIDE dabao, ya `InpDashboard = false` rakho. `InpPanelX` / `InpPanelY` se jagah badlo.
 
 ## 11. Set files (`Presets/QuantDesk/`)
 

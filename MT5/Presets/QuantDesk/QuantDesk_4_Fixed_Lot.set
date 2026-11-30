@@ -1,4 +1,4 @@
-; QuantDeskEA v1.10 - Default jaisa, lekin FIXED lot: grade B 0.10, grade A 0.20
+; QuantDeskEA v1.20 - Default jaisa, lekin FIXED lot: grade B 0.10, grade A 0.20
 InpSymbols=XAUUSD,BTCUSD
 InpWarmBars=30000
 InpEpochs=3
@@ -61,5 +61,6 @@ InpMagic=2611302
 InpPush=false
 InpJournal=true
 InpJournalFile=QuantDesk_Journal.csv
+InpDashboard=true
 InpPanelX=10
 InpPanelY=25

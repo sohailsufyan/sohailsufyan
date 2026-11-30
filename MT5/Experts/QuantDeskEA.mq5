@@ -1,6 +1,6 @@
 //+------------------------------------------------------------------+
 //|                                                 QuantDeskEA.mq5  |
-//|  XAUUSD + BTCUSD quant desk (M1)  v1.10  (30 Nov 2026)            |
+//|  XAUUSD + BTCUSD quant desk (M1)  v1.20  (30 Nov 2026)            |
 //+------------------------------------------------------------------+
 //  KYA KARTA HAI
 //  1. MODEL: har symbol ke 6 model: BUY aur SELL, har ek 5 / 10 / 20 minute ke liye.
@@ -17,14 +17,17 @@
 //  6. EXIT: TP / SL, breakeven, ulti taraf ka model strong = band, time stop.
 //  7. USD GUARD: gold aur BTC ek hi dollar direction me = doosre ka lot aadha.
 //  8. MANUAL TRADES: SL / TP na ho to lagata hai, breakeven (option: model palta, time stop).
+//  9. DASHBOARD: wallet, edge oscillator, fill arrival, stump ring, feature asar, ranked
+//     entries, live trades, Kalman graph, decision trace. HIDE / SHOW button.
 //  Ek hi chart par lagao (koi bhi symbol / TF). EA dono symbol khud trade karta hai.
 //+------------------------------------------------------------------+
 #property copyright "QuantDeskEA"
-#property version   "1.10"
+#property version   "1.20"
 
 #include <Trade/Trade.mqh>
+#include <Canvas/Canvas.mqh>
 
-#define TITLE    "QUANT DESK EA v1.10  30 NOV"
+#define TITLE    "QUANT DESK EA v1.20"
 #define PFX      "QD_"
 #define NF       11
 #define NM       6
@@ -33,6 +36,9 @@
 #define MAXSYM   6
 #define TRN      6
 #define LIVEBARS 3200
+#define HN       120
+#define DW       1000
+#define DH       640
 
 enum ENUM_QD_SIZE { QD_FIXED_LOT = 0, QD_RISK_PCT = 1, QD_MARGIN_PCT = 2 };
 
@@ -115,6 +121,7 @@ input long         InpMagic          = 2611302; // Magic
 input bool         InpPush           = false;   // Mobile alert (din ka loss limit par)
 input bool         InpJournal        = true;    // Har trade CSV me (MQL5/Files)
 input string       InpJournalFile    = "QuantDesk_Journal.csv";
+input bool         InpDashboard      = true;    // Graphics dashboard dikhaye (HIDE button bhi hai)
 input int          InpPanelX         = 10;
 input int          InpPanelY         = 25;
 
@@ -128,6 +135,21 @@ string   trace[TRN];
 datetime pendSince = 0;
 int      HZ[3];
 double   BM[3];
+CCanvas  cv;
+bool     dashOn = true, cvMade = false;
+int      dashSym = 0;
+uint     lastDraw = 0;
+int      fillBuf[40];
+int      fillN = 0, fillPos = 0;
+string   FNAME[NF] = {"vwap", "vol", "h1min", "press", "mom5", "rsi", "e21", "e200", "hour", "pdRng", "round"};
+color    OC[4] = {C'250,210,70', C'80,200,230', C'200,120,255', C'120,230,120'};
+
+void PushFill(int v)
+  {
+   fillBuf[fillPos] = v;
+   fillPos = (fillPos + 1) % 40;
+   if(fillN < 40) fillN++;
+  }
 
 struct SerT { double atr[], atrL[], e21[], e200[], rsi[], vw[], pdh[], pdl[]; };
 
@@ -304,7 +326,7 @@ double NormLot(string sym, double lot)
    lot = MathFloor(lot / st + 1e-9) * st;
    if(lot < mn) return 0;
    if(mx > 0 && lot > mx) lot = mx;
-   int dg = (int)MathMax(0, MathCeil(-MathLog10(st) - 1e-9));
+   int dg = (int)MathMax(0.0, MathCeil(-MathLog10(st) - 1e-9));
    return NormalizeDouble(lot, dg);
   }
 
@@ -347,6 +369,11 @@ public:
    double            pX[], pPx[], pSp[], pAtr[], pP[];
    int               pAge[], pDone[];
    int               pN, hTrend;
+   double            hE[HN], hRaw[HN], hKF[HN], hSK[HN];
+   int               hCnt, hPos;
+   double            lastX[NF];
+   double            evM[NM], scM[NM];
+   int               stM[NM];
 
                      CDesk(string b)
      {
@@ -396,6 +423,16 @@ public:
       nextTry = 0;
       pN = 0;
       hTrend = INVALID_HANDLE;
+      hCnt = 0;
+      hPos = 0;
+      ArrayInitialize(hE, 0);
+      ArrayInitialize(hRaw, 0.5);
+      ArrayInitialize(hKF, 0.5);
+      ArrayInitialize(hSK, 0.5);
+      ArrayInitialize(lastX, 0);
+      ArrayInitialize(evM, 0);
+      ArrayInitialize(scM, 0);
+      ArrayInitialize(stM, 7);
       sym = ResolveSymbol(b);
       if(sym == "")
         {
@@ -508,6 +545,42 @@ public:
      {
       if(hitN[m] < InpMinProofN) return "--";
       return StringFormat("%.0f", 100.0 * HitRate(m));
+     }
+
+   void              PushHist()
+     {
+      hE[hPos] = PU(1) - PU(4);
+      hRaw[hPos] = pRaw[1];
+      hKF[hPos] = pKF[1];
+      hSK[hPos] = pKF[4];
+      hPos = (hPos + 1) % HN;
+      if(hCnt < HN) hCnt++;
+     }
+
+   // which: 0 = edge (BUY10 - SELL10), 1 = raw BUY10, 2 = kalman BUY10, 3 = kalman SELL10
+   int               Hist(int which, double &out[])
+     {
+      ArrayResize(out, hCnt);
+      for(int i = 0; i < hCnt; i++)
+        {
+         int ix = (hPos - hCnt + i + HN) % HN;
+         out[i] = which == 0 ? hE[ix] : (which == 1 ? hRaw[ix] : (which == 2 ? hKF[ix] : hSK[ix]));
+        }
+      return hCnt;
+     }
+
+   // contribution of stump s (model m) for the last candle
+   double            StumpC(int m, int s)
+     {
+      int j = s / nK;
+      return InpShrink * ((lastX[j] < thr[s]) ? vL[m * nS + s] : vR[m * nS + s]);
+     }
+
+   double            FeatC(int m, int j)
+     {
+      double c = 0;
+      for(int k = 0; k < nK; k++) c += StumpC(m, j * nK + k);
+      return c;
      }
 
    void              PushPend(const double &x[], double px, double sp, double a)
@@ -674,7 +747,10 @@ public:
       ArrayInitialize(hitPos, 0);
       ArrayInitialize(hitSum, 0);
       for(int m = 0; m < NM; m++) kInit[m] = false;
+      hCnt = 0;
+      hPos = 0;
       for(int t = nTr; t < cnt; t++)
+        {
          for(int m = 0; m < NM; m++)
            {
             int H = HZ[m % 3];
@@ -686,6 +762,9 @@ public:
             int u = t - H;
             if(u >= nTr && Y[u * NM + m] >= 0) Learn(m, X, u * NF, Y[u * NM + m], InpLearnRate);
            }
+         if(t >= cnt - HN) PushHist();
+        }
+      for(int j = 0; j < NF; j++) lastX[j] = X[(cnt - 1) * NF + j];
       for(int m = 0; m < NM; m++)
         {
          int H = HZ[m % 3];
@@ -725,6 +804,8 @@ public:
          UpdatePend(r[i].high, r[i].low);
          if(!Feat(r, s, i, point, xb, 0)) continue;
          Predict(xb, 0);
+         PushHist();
+         for(int j = 0; j < NF; j++) lastX[j] = xb[j];
          double sp = r[i].spread > 0 ? r[i].spread * point : curSp;
          PushPend(xb, r[i].close, InpNetLabel ? sp : 0, s.atr[i]);
         }
@@ -752,6 +833,12 @@ public:
       evR = 0;
       sigP = 0;
       sigA = false;
+      for(int m = 0; m < NM; m++)
+        {
+         evM[m] = 0;
+         scM[m] = 0;
+         stM[m] = 7;
+        }
       double bestP = 0;
       string rs = StringFormat("koi model %.2f se upar nahi", InpMinProb);
       MqlDateTime t;
@@ -779,7 +866,7 @@ public:
          why = "symbol data nahi";
          return;
         }
-      double extra = (InpNetLabel ? MathMax(0, spNow - avgSpread) : spNow) + InpCommission / vpp;
+      double extra = (InpNetLabel ? MathMax(0.0, spNow - avgSpread) : spNow) + InpCommission / vpp;
       int td = InpTrendFilter ? TrendDir() : 0;
       double m1b = 0, m1s = 0;
       if(!OrderCalcMargin(ORDER_TYPE_BUY, sym, 1.0, ask, m1b) || m1b <= 0)
@@ -791,18 +878,35 @@ public:
       for(int side = 0; side < 2; side++)
          for(int h = 0; h < 3; h++)
            {
-            if(!InpUseMulti && h != 1) continue;
             int m = side * 3 + h;
             double p = PU(m);
-            if(p < InpMinProb) continue;
+            double b = Barrier(h), tpD = b * InpTPMult, slD = b * InpSLMult;
+            if(slD <= 0) continue;
+            double ev = (p * tpD - (1.0 - p) * slD - extra) / slD;
+            double mg = side == 0 ? m1b : m1s;
+            double sc = ev * slD * vpp / (MathMax(mg, 1e-6) * MathMax(avgHold[m], 1.0));
+            evM[m] = ev;
+            scM[m] = sc;
+            if(!InpUseMulti && h != 1)
+              {
+               stM[m] = 6;
+               continue;
+              }
+            if(p < InpMinProb)
+              {
+               stM[m] = 0;
+               continue;
+              }
             string nm = StringFormat("%s%d", side == 0 ? "BUY" : "SELL", HZ[h]);
             if(InpTrendFilter && td != (side == 0 ? 1 : -1))
               {
+               stM[m] = 5;
                if(p > bestP) { bestP = p; rs = nm + ": H1 trend ulta"; }
                continue;
               }
             if(!ProofOK(m))
               {
+               stM[m] = hitN[m] < InpMinProofN ? 2 : 3;
                if(p > bestP)
                  {
                   bestP = p;
@@ -811,16 +915,13 @@ public:
                  }
                continue;
               }
-            double b = Barrier(h), tpD = b * InpTPMult, slD = b * InpSLMult;
-            if(slD <= 0) continue;
-            double ev = (p * tpD - (1.0 - p) * slD - extra) / slD;
             if(ev < InpMinEdgeR)
               {
+               stM[m] = 4;
                if(p > bestP) { bestP = p; rs = StringFormat("%s: edge %.2fR kam", nm, ev); }
                continue;
               }
-            double mg = side == 0 ? m1b : m1s;
-            double sc = ev * slD * vpp / (MathMax(mg, 1e-6) * MathMax(avgHold[m], 1.0));
+            stM[m] = 1;
             if(sig == 0 || sc > score)
               {
                sig = side == 0 ? 1 : -1;
@@ -936,7 +1037,10 @@ void DeleteOrder(ulong tk, string reason)
    if(!OrderSelect(tk)) return;
    string sym = OrderGetString(ORDER_SYMBOL);
    if(trade.OrderDelete(tk))
+     {
+      PushFill(2);
       AddTrace(StringFormat("%s %s limit cancel: %s", TS(), sym, reason));
+     }
   }
 
 void CloseAll(string reason)
@@ -1266,43 +1370,411 @@ void CheckRetrain()
    AddTrace(TS() + " hafte ki retraining ho gayi");
   }
 
-//==================== PANEL ====================
-void Rect(string n, int x, int y, int w, int h, color bg, color br)
+//==================== DASHBOARD ====================
+uint CA(color c) { return ColorToARGB(c, 255); }
+
+void DBox(int x, int y, int w, int h, string title)
   {
-   string nm = PFX + n;
-   if(ObjectFind(0, nm) < 0)
-     {
-      ObjectCreate(0, nm, OBJ_RECTANGLE_LABEL, 0, 0, 0);
-      ObjectSetInteger(0, nm, OBJPROP_CORNER, CORNER_LEFT_UPPER);
-      ObjectSetInteger(0, nm, OBJPROP_BORDER_TYPE, BORDER_FLAT);
-      ObjectSetInteger(0, nm, OBJPROP_SELECTABLE, false);
-      ObjectSetInteger(0, nm, OBJPROP_HIDDEN, true);
-      ObjectSetInteger(0, nm, OBJPROP_BACK, false);
-     }
-   ObjectSetInteger(0, nm, OBJPROP_XDISTANCE, x);
-   ObjectSetInteger(0, nm, OBJPROP_YDISTANCE, y);
-   ObjectSetInteger(0, nm, OBJPROP_XSIZE, w);
-   ObjectSetInteger(0, nm, OBJPROP_YSIZE, h);
-   ObjectSetInteger(0, nm, OBJPROP_BGCOLOR, bg);
-   ObjectSetInteger(0, nm, OBJPROP_COLOR, br);
+   cv.FillRectangle(x, y, x + w - 1, y + h - 1, CA(C'28,16,15'));
+   cv.Rectangle(x, y, x + w - 1, y + h - 1, CA(C'90,42,32'));
+   cv.FontSet("Consolas", -75, FW_BOLD);
+   cv.TextOut(x + 6, y + 4, "+ " + title, CA(C'255,140,90'));
   }
 
-void Lbl(string n, int x, int y, string t, color c, int fs)
+void DTxt(int x, int y, string t, color c, int sz = -80, uint al = 0)
   {
-   string nm = PFX + n;
-   if(ObjectFind(0, nm) < 0)
+   cv.FontSet("Consolas", sz);
+   cv.TextOut(x, y, t, CA(c), al);
+  }
+
+// series v[0..n-1] oldest first, newest at the right edge
+void DPlot(int x, int y, int w, int h, const double &v[], int n, double lo, double hi, color c)
+  {
+   if(n < 2 || hi <= lo) return;
+   int px[], py[];
+   ArrayResize(px, n);
+   ArrayResize(py, n);
+   for(int i = 0; i < n; i++)
      {
-      ObjectCreate(0, nm, OBJ_LABEL, 0, 0, 0);
-      ObjectSetInteger(0, nm, OBJPROP_CORNER, CORNER_LEFT_UPPER);
-      ObjectSetString(0, nm, OBJPROP_FONT, "Consolas");
-      ObjectSetInteger(0, nm, OBJPROP_SELECTABLE, false);
-      ObjectSetInteger(0, nm, OBJPROP_HIDDEN, true);
+      px[i] = x + w - 1 - (int)MathRound((double)(n - 1 - i) * (w - 1) / (HN - 1));
+      py[i] = y + h - 1 - (int)MathRound(Clp((v[i] - lo) / (hi - lo), 0, 1) * (h - 1));
      }
-   ObjectSetInteger(0, nm, OBJPROP_XDISTANCE, x);
-   ObjectSetInteger(0, nm, OBJPROP_YDISTANCE, y);
-   ObjectSetInteger(0, nm, OBJPROP_FONTSIZE, fs);
-   ObjectSetInteger(0, nm, OBJPROP_COLOR, c);
-   ObjectSetString(0, nm, OBJPROP_TEXT, t == "" ? " " : t);
+   cv.PolylineAA(px, py, CA(c));
+  }
+
+void DDots(int x1, int x2, int y, color c)
+  {
+   for(int xx = x1; xx < x2; xx += 6) cv.Line(xx, y, xx + 2, y, CA(c));
+  }
+
+string MName(int m) { return StringFormat("%s%d", m / 3 == 0 ? "BUY" : "SELL", HZ[m % 3]); }
+
+int ShowModel(CDesk *D)
+  {
+   if(D.sig != 0) return D.sigSide * 3 + D.sigH;
+   return D.PU(1) >= D.PU(4) ? 1 : 4;
+  }
+
+string StTxt(int s)
+  {
+   switch(s)
+     {
+      case 0: return "p kam";
+      case 1: return "OK";
+      case 2: return "proof..";
+      case 3: return "NO EDGE";
+      case 4: return "edge kam";
+      case 5: return "H1 trend";
+      case 6: return "off";
+     }
+   return "block";
+  }
+
+void DrawHeader()
+  {
+   cv.FillRectangle(0, 0, DW - 1, 31, CA(C'34,18,16'));
+   cv.Line(0, 31, DW - 1, 31, CA(C'110,50,35'));
+   cv.FontSet("Consolas", -110, FW_BOLD);
+   cv.TextOut(10, 7, TITLE + "  //  MT5 DESK", CA(C'255,140,90'));
+   string st = dayStopped ? "DAY STOP" : (paused ? "PAUSED" : "LIVE");
+   color sc = dayStopped ? C'240,80,80' : (paused ? C'250,210,70' : C'80,210,120');
+   cv.FillRectangle(400, 8, 476, 24, CA(sc));
+   DTxt(438, 9, st, C'16,9,9', -80, TA_CENTER);
+   string bs = "-";
+   double bsc = -1;
+   for(int d = 0; d < ND; d++)
+      if(Desk[d].ok && Desk[d].ready && Desk[d].sig != 0 && Desk[d].score > bsc)
+        {
+         bsc = Desk[d].score;
+         bs = StringFormat("%s %s p %.2f edge %+.2fR", Desk[d].sym, MName(Desk[d].sigSide * 3 + Desk[d].sigH),
+                           Desk[d].sigP, Desk[d].evR);
+        }
+   double tu = dayStartEq > 0 ? turnToday / dayStartEq : 0;
+   DTxt(DW - 10, 9, StringFormat("best: %s  |  turnover %.2fx/din  |  %s", bs, tu, TimeToString(TimeCurrent(), TIME_SECONDS)),
+        C'220,210,200', -80, TA_RIGHT);
+  }
+
+void DrawWallet(int x, int y, int w, int h)
+  {
+   DBox(x, y, w, h, "WALLET | AAJ");
+   double eq = AccountInfoDouble(ACCOUNT_EQUITY);
+   double pl = eq - dayStartEq;
+   double pct = dayStartEq > 0 ? 100.0 * pl / dayStartEq : 0;
+   color pc = pl >= 0 ? C'80,210,120' : C'240,80,80';
+   cv.FontSet("Consolas", -200, FW_BOLD);
+   cv.TextOut(x + 10, y + 20, StringFormat("%+.2f", pl), CA(pc));
+   DTxt(x + 10, y + 52, StringFormat("aaj %+.2f%%   equity %.2f", pct, eq), C'220,210,200', -75);
+   double wr = closedToday > 0 ? 100.0 * winsToday / closedToday : 0;
+   double ah = closedToday > 0 ? holdToday / closedToday : 0;
+   double tu = dayStartEq > 0 ? turnToday / dayStartEq : 0;
+   DTxt(x + 10, y + 70, StringFormat("ORDER %d   BHARE %d   BAND %d", ordersToday, filledToday, closedToday), C'220,210,200', -75);
+   DTxt(x + 10, y + 85, StringFormat("WIN %.1f%%   W %d / L %d   HOLD %.1fm", wr, winsToday, lossToday, ah), C'220,210,200', -75);
+   DTxt(x + 10, y + 100, StringFormat("TURNOVER %.2fx   KHULE %d/%d", tu, CountAll("", 0), InpMaxOpen), C'220,210,200', -75);
+   double used = (InpDailyLossPct > 0 && pct < 0) ? Clp(-pct / InpDailyLossPct, 0, 1) : 0;
+   int bx = x + 10, by = y + h - 22, bw = w - 20;
+   cv.FillRectangle(bx, by, bx + bw, by + 8, CA(C'45,28,25'));
+   cv.FillRectangle(bx, by, bx + (int)(bw * used), by + 8, CA(used > 0.7 ? C'240,80,80' : C'255,160,60'));
+   DTxt(bx, by - 14, StringFormat("din ka loss limit istemaal %.0f%% (limit %.1f%%)", 100 * used, InpDailyLossPct), C'140,118,108', -70);
+  }
+
+void DrawOsc(int x, int y, int w, int h)
+  {
+   DBox(x, y, w, h, StringFormat("MODEL EDGE OSCILLATOR | p(BUY%d) - p(SELL%d)", HZ[1], HZ[1]));
+   int px = x + 8, py = y + 22, pw = w - 120, ph = h - 32;
+   double v[];
+   double mx = 0.1;
+   for(int d = 0; d < ND; d++)
+     {
+      if(!Desk[d].ok || !Desk[d].ready) continue;
+      int n = Desk[d].Hist(0, v);
+      for(int i = 0; i < n; i++) mx = MathMax(mx, MathAbs(v[i]));
+     }
+   cv.FillRectangle(px, py, px + pw, py + ph, CA(C'22,12,12'));
+   cv.Line(px, py + ph / 2, px + pw, py + ph / 2, CA(C'90,42,32'));
+   DTxt(px + pw + 6, py - 2, StringFormat("+%.2f", mx), C'140,118,108', -65);
+   DTxt(px + pw + 6, py + ph - 10, StringFormat("-%.2f", mx), C'140,118,108', -65);
+   int ly = py + 16;
+   for(int d = 0; d < ND; d++)
+     {
+      if(!Desk[d].ok || !Desk[d].ready) continue;
+      int n = Desk[d].Hist(0, v);
+      color c = OC[d % 4];
+      DPlot(px, py, pw, ph, v, n, -mx, mx, c);
+      double last = n > 0 ? v[n - 1] : 0;
+      cv.FillRectangle(px + pw + 6, ly + 4, px + pw + 12, ly + 10, CA(c));
+      DTxt(px + pw + 16, ly, StringFormat("%s %+.3f", StringSubstr(Desk[d].sym, 0, 6), last), c, -70);
+      ly += 16;
+     }
+   DTxt(px + pw + 6, py + ph - 26, "upar = BUY", C'80,210,120', -65);
+   DTxt(px + pw + 6, py + ph / 2 + 4, "neeche = SELL", C'240,80,80', -65);
+  }
+
+void DrawFill(int x, int y, int w, int h)
+  {
+   DBox(x, y, w, h, "FILL ARRIVAL | ORDERS");
+   int cs = 14, gp = 3, cols = 10, gx = x + 12, gy = y + 24;
+   int nl = 0, nc = 0, nm = 0;
+   for(int k = 0; k < 40; k++)
+     {
+      int v = 0;
+      if(k < fillN) v = fillBuf[(fillPos - 1 - k + 80) % 40];
+      if(v == 1) nl++;
+      if(v == 2) nc++;
+      if(v == 3) nm++;
+      color c = v == 1 ? C'80,210,120' : (v == 3 ? C'255,160,60' : (v == 2 ? C'90,70,65' : C'40,24,22'));
+      int r = k / cols, q = k % cols;
+      cv.FillRectangle(gx + q * (cs + gp), gy + r * (cs + gp), gx + q * (cs + gp) + cs, gy + r * (cs + gp) + cs, CA(c));
+     }
+   double fr = (nl + nc) > 0 ? 100.0 * nl / (nl + nc) : 0;
+   DTxt(x + 12, y + 96, StringFormat("limit bhare %d  cancel %d  market %d", nl, nc, nm), C'220,210,200', -70);
+   DTxt(x + 12, y + 110, StringFormat("fill rate %.0f%%  (naya upar-baayen)", fr), C'220,210,200', -70);
+   DTxt(x + 12, y + 126, "hara = limit bhara", C'80,210,120', -65);
+   DTxt(x + 130, y + 126, "narangi = market", C'255,160,60', -65);
+  }
+
+void DrawRing(int x, int y, int w, int h, CDesk *D)
+  {
+   int m = ShowModel(D);
+   DBox(x, y, w, h, StringFormat("STUMP RING | %d STUMPS | eta %.2f | %s %s", D.nS, InpShrink, D.sym, MName(m)));
+   int cx = x + w / 2, cy = y + 18 + (h - 18) / 2;
+   int r0 = 30;
+   int rl = MathMin(w, h - 18) / 2 - r0 - 16;
+   if(rl < 8) rl = 8;
+   double mx = 1e-9;
+   for(int s = 0; s < D.nS; s++) mx = MathMax(mx, MathAbs(D.StumpC(m, s)));
+   for(int s = 0; s < D.nS; s++)
+     {
+      double c = D.StumpC(m, s);
+      double ang = 2 * M_PI * s / D.nS - M_PI / 2;
+      double L = r0 + 3 + rl * MathAbs(c) / mx;
+      int x1 = cx + (int)MathRound(r0 * MathCos(ang)), y1 = cy + (int)MathRound(r0 * MathSin(ang));
+      int x2 = cx + (int)MathRound(L * MathCos(ang)), y2 = cy + (int)MathRound(L * MathSin(ang));
+      cv.LineAA(x1, y1, x2, y2, c >= 0 ? CA(C'255,160,60') : CA(C'240,80,80'));
+     }
+   for(int j = 0; j < NF; j++)
+     {
+      double ang = 2 * M_PI * (j * D.nK + D.nK / 2.0) / D.nS - M_PI / 2;
+      double R = r0 + rl + 9;
+      DTxt(cx + (int)MathRound(R * MathCos(ang)), cy + (int)MathRound(R * MathSin(ang)) - 5, FNAME[j], C'140,118,108', -60, TA_CENTER);
+     }
+   cv.FillCircle(cx, cy, r0 - 2, CA(C'40,20,18'));
+   cv.Circle(cx, cy, r0 - 2, CA(C'110,50,35'));
+   double p = D.PU(m);
+   double z = MathLog(MathMax(p, 1e-6) / MathMax(1 - p, 1e-6));
+   DTxt(cx, cy - 12, StringFormat("logit %+.2f", z), C'220,210,200', -65, TA_CENTER);
+   DTxt(cx, cy + 1, StringFormat("p %.3f", p), p >= InpMinProb ? C'80,210,120' : C'220,210,200', -75, TA_CENTER);
+   DTxt(x + 8, y + h - 14, "narangi = p badhaye, laal = p ghataye", C'140,118,108', -65);
+  }
+
+void DrawFeat(int x, int y, int w, int h, CDesk *D)
+  {
+   int m = ShowModel(D);
+   DBox(x, y, w, h, StringFormat("GRADIENT STUMP ENSEMBLE | p BUY vs p SELL | %s", D.sym));
+   DTxt(x + 10, y + 20, "ln(p/(1-p)) = F0 + eta * sum f(x)", C'250,210,70', -80);
+   int bx = x + 10, by = y + 42, bw = 140;
+   for(int k = 0; k < NM; k++)
+     {
+      int yy = by + k * 19;
+      double p = D.PU(k);
+      DTxt(bx, yy, MName(k), C'140,118,108', -72);
+      int x0 = bx + 58;
+      cv.FillRectangle(x0, yy + 2, x0 + bw, yy + 11, CA(C'45,28,25'));
+      cv.FillRectangle(x0, yy + 2, x0 + (int)(bw * Clp(p, 0, 1)), yy + 11, CA(k < 3 ? C'80,210,120' : C'240,80,80'));
+      int mk = x0 + (int)(bw * InpMinProb);
+      cv.Line(mk, yy, mk, yy + 13, CA(C'250,210,70'));
+      DTxt(x0 + bw + 6, yy, StringFormat("%.3f %s", p, D.ProofTxt(k)), p >= InpMinProb ? clrWhite : C'140,118,108', -72);
+     }
+   DTxt(bx, by + NM * 19 + 2, StringFormat("peeli line = %.2f, number ke baad proof %%", InpMinProb), C'140,118,108', -65);
+   int fx = x + 290, fy = y + 40, fh = h - 64, fw = w - 300;
+   DTxt(fx, y + 20, "feature asar: " + MName(m) + " (upar = p badhaye)", C'140,118,108', -72);
+   double c[NF];
+   double mx = 1e-9;
+   for(int j = 0; j < NF; j++)
+     {
+      c[j] = D.FeatC(m, j);
+      mx = MathMax(mx, MathAbs(c[j]));
+     }
+   int mid = fy + fh / 2;
+   cv.Line(fx, mid, fx + fw, mid, CA(C'90,42,32'));
+   int st = fw / NF;
+   for(int j = 0; j < NF; j++)
+     {
+      int xx = fx + j * st + 3;
+      int bh = (int)((fh / 2 - 2) * MathAbs(c[j]) / mx);
+      if(c[j] >= 0) cv.FillRectangle(xx, mid - bh, xx + st - 6, mid, CA(C'255,160,60'));
+      else cv.FillRectangle(xx, mid, xx + st - 6, mid + bh, CA(C'240,80,80'));
+      DTxt(xx + (st - 6) / 2, fy + fh + 3, FNAME[j], C'140,118,108', -60, TA_CENTER);
+     }
+  }
+
+void DrawRank(int x, int y, int w, int h)
+  {
+   DBox(x, y, w, h, "CAPITAL TURNOVER | RANKED ENTRIES   score = edge$ / (margin x minute)");
+   DTxt(x + 8, y + 20, "MKT      SIDE   H    p     PROOF   EDGE     %/MIN   STATUS", C'140,118,108', -72);
+   int rd[], rm[];
+   double key[];
+   int n = 0;
+   for(int d = 0; d < ND; d++)
+     {
+      if(!Desk[d].ok || !Desk[d].ready) continue;
+      for(int m = 0; m < NM; m++)
+        {
+         ArrayResize(rd, n + 1);
+         ArrayResize(rm, n + 1);
+         ArrayResize(key, n + 1);
+         rd[n] = d;
+         rm[n] = m;
+         key[n] = Desk[d].stM[m] == 1 ? 1000.0 + Desk[d].scM[m] * 1e4 : Desk[d].PU(m);
+         n++;
+        }
+     }
+   for(int a = 0; a < n - 1; a++)
+      for(int b = a + 1; b < n; b++)
+         if(key[b] > key[a])
+           {
+            double tk = key[a]; key[a] = key[b]; key[b] = tk;
+            int t1 = rd[a]; rd[a] = rd[b]; rd[b] = t1;
+            int t2 = rm[a]; rm[a] = rm[b]; rm[b] = t2;
+           }
+   int rows = MathMin(n, 7);
+   for(int i = 0; i < rows; i++)
+     {
+      CDesk *D = Desk[rd[i]];
+      int m = rm[i], s = D.stM[m];
+      int yy = y + 36 + i * 14;
+      color c = s == 1 ? C'80,210,120' : (s == 2 ? C'250,210,70' : (s == 3 ? C'240,80,80' : C'140,118,108'));
+      if(i == 0 && s == 1) cv.Rectangle(x + 4, yy - 2, x + w - 5, yy + 12, CA(C'255,160,60'));
+      DTxt(x + 8, yy, StringFormat("%-8s %-5s %3d  %.3f  %5s  %+6.2fR  %7.3f   %s",
+                                   StringSubstr(D.sym, 0, 8), m / 3 == 0 ? "BUY" : "SELL", HZ[m % 3], D.PU(m), D.ProofTxt(m),
+                                   D.evM[m], 100.0 * D.scM[m], StTxt(s)), c, -72);
+     }
+  }
+
+void DrawTrades(int x, int y, int w, int h)
+  {
+   string rt[];
+   color rc[];
+   int n = 0, np = 0, no = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0) continue;
+      long mg = PositionGetInteger(POSITION_MAGIC);
+      string sym = PositionGetString(POSITION_SYMBOL);
+      bool mine = mg == InpMagic;
+      bool man = mg == 0 && InpManageManual && FindDesk(sym) != NULL;
+      if(!mine && !man) continue;
+      np++;
+      if(n >= 7) continue;
+      bool buy = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
+      string cm = PositionGetString(POSITION_COMMENT);
+      double pl = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+      int dg = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+      int age = (int)((TimeCurrent() - (datetime)PositionGetInteger(POSITION_TIME)) / 60);
+      int mxh = 0;
+      if(InpHoldMult > 0) mxh = mine ? (int)MathRound(HoldBars(cm) * InpHoldMult) : (InpManualTimeStop ? (int)MathRound(HZ[1] * InpHoldMult) : 0);
+      string tag = mine ? (StringFind(cm, " A") > 0 ? "A" : "B") + IntegerToString(HoldBars(cm)) : "MAN";
+      ArrayResize(rt, n + 1);
+      ArrayResize(rc, n + 1);
+      rt[n] = StringFormat("%-8s %-4s %6.2f @%-10s %+10.2f %3d/%sm %s", StringSubstr(sym, 0, 8), buy ? "BUY" : "SELL",
+                           PositionGetDouble(POSITION_VOLUME), DoubleToString(PositionGetDouble(POSITION_PRICE_OPEN), dg), pl,
+                           age, mxh > 0 ? IntegerToString(mxh) : "-", tag);
+      rc[n] = pl >= 0 ? C'80,210,120' : C'240,80,80';
+      n++;
+     }
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = OrderGetTicket(i);
+      if(tk == 0 || OrderGetInteger(ORDER_MAGIC) != InpMagic) continue;
+      no++;
+      if(n >= 7) continue;
+      string sym = OrderGetString(ORDER_SYMBOL);
+      long ot = OrderGetInteger(ORDER_TYPE);
+      int dg = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+      int sec = (int)(TimeCurrent() - (datetime)OrderGetInteger(ORDER_TIME_SETUP));
+      ArrayResize(rt, n + 1);
+      ArrayResize(rc, n + 1);
+      rt[n] = StringFormat("%-8s %-4s %6.2f @%-10s %10s %3ds   LMT", StringSubstr(sym, 0, 8),
+                           (ot == ORDER_TYPE_BUY_LIMIT || ot == ORDER_TYPE_BUY_STOP) ? "BUY" : "SELL",
+                           OrderGetDouble(ORDER_VOLUME_CURRENT), DoubleToString(OrderGetDouble(ORDER_PRICE_OPEN), dg), "bhar raha", sec);
+      rc[n] = C'250,210,70';
+      n++;
+     }
+   DBox(x, y, w, h, StringFormat("LIVE TRADES | %d khule  %d limit", np, no));
+   DTxt(x + 8, y + 20, "MKT      SIDE    LOT  ENTRY             P/L   AGE   TAG", C'140,118,108', -72);
+   if(n == 0) DTxt(x + 8, y + 40, "koi trade khula nahi", C'140,118,108', -75);
+   for(int i = 0; i < n; i++) DTxt(x + 8, y + 36 + i * 14, rt[i], rc[i], -72);
+  }
+
+void DrawKalman(int x, int y, int w, int h, CDesk *D)
+  {
+   DBox(x, y, w, h, StringFormat("STATE-SPACE ESTIMATOR | KALMAN ON p | %s BUY%d / SELL%d", D.sym, HZ[1], HZ[1]));
+   int px = x + 8, py = y + 22, pw = w - 100, ph = h - 30;
+   double r[], k[], s[];
+   int n = D.Hist(1, r);
+   D.Hist(2, k);
+   D.Hist(3, s);
+   double lo = InpMinProb - 0.12, hi = InpMinProb + 0.04;
+   for(int i = 0; i < n; i++)
+     {
+      lo = MathMin(lo, MathMin(r[i], MathMin(k[i], s[i])));
+      hi = MathMax(hi, MathMax(r[i], MathMax(k[i], s[i])));
+     }
+   lo = Clp(lo - 0.01, 0, 1);
+   hi = Clp(hi + 0.01, 0, 1);
+   cv.FillRectangle(px, py, px + pw, py + ph, CA(C'22,12,12'));
+   if(hi > lo)
+     {
+      int ly = py + ph - 1 - (int)MathRound((InpMinProb - lo) / (hi - lo) * (ph - 1));
+      DDots(px, px + pw, ly, C'250,210,70');
+     }
+   DPlot(px, py, pw, ph, r, n, lo, hi, C'110,90,85');
+   DPlot(px, py, pw, ph, k, n, lo, hi, C'255,160,60');
+   DPlot(px, py, pw, ph, s, n, lo, hi, C'240,80,80');
+   DTxt(px + pw + 8, py, "raw BUY", C'110,90,85', -68);
+   DTxt(px + pw + 8, py + 14, "kalman BUY", C'255,160,60', -68);
+   DTxt(px + pw + 8, py + 28, "kalman SELL", C'240,80,80', -68);
+   DTxt(px + pw + 8, py + 42, StringFormat("--- %.2f", InpMinProb), C'250,210,70', -68);
+  }
+
+void DrawTrace(int x, int y, int w, int h)
+  {
+   DBox(x, y, w, h, "DECISION TRACE");
+   for(int i = 0; i < TRN; i++)
+      DTxt(x + 8, y + 20 + i * 14, StringSubstr(trace[i], 0, 78), i == 0 ? C'220,210,200' : C'140,118,108', -72);
+  }
+
+void DrawDash()
+  {
+   cv.Erase(CA(C'16,9,9'));
+   DrawHeader();
+   DrawWallet(8, 38, 300, 150);
+   DrawOsc(314, 38, 430, 150);
+   DrawFill(750, 38, 242, 150);
+   CDesk *D = NULL;
+   if(ND > 0)
+     {
+      if(dashSym >= ND) dashSym = 0;
+      D = Desk[dashSym];
+     }
+   if(D != NULL && D.ok && D.ready)
+     {
+      DrawRing(8, 194, 380, 180, D);
+      DrawFeat(394, 194, 598, 180, D);
+      DrawKalman(8, 526, 480, 106, D);
+     }
+   else
+     {
+      DBox(8, 194, 984, 180, "MODEL");
+      string msg = "koi symbol nahi";
+      if(D != NULL) msg = (D.ok ? D.sym : D.base) + ": " + D.status;
+      DTxt(20, 240, msg, C'250,210,70', -110);
+      DBox(8, 526, 480, 106, "STATE-SPACE ESTIMATOR");
+     }
+   DrawRank(8, 380, 560, 140);
+   DrawTrades(574, 380, 418, 140);
+   DrawTrace(494, 526, 498, 106);
+   cv.Update(false);
   }
 
 void Btn(string n, int x, int y, int w, int h, string t, color bg)
@@ -1326,98 +1798,36 @@ void Btn(string n, int x, int y, int w, int h, string t, color bg)
    ObjectSetString(0, nm, OBJPROP_TEXT, t);
   }
 
-string OnOff(bool b) { return b ? "ON" : "OFF"; }
-
-void Panel()
+void Panel(bool force = false)
   {
    if(MQLInfoInteger(MQL_TESTER) && !MQLInfoInteger(MQL_VISUAL_MODE)) return;
-   int x = InpPanelX, y = InpPanelY, w = 720, lh = 15, row = 0;
-   color hd = C'255,140,90', tx = C'220,210,200', dim = C'150,130,120';
-   Rect("BG", x, y, w, 10, C'22,12,12', C'110,50,35');
-   string st = dayStopped ? "DAY STOP" : (paused ? "PAUSED" : "LIVE");
-   color stc = dayStopped ? clrTomato : (paused ? clrGold : clrLime);
-   Lbl("R0", x + 8, y + 6 + lh * row, TITLE, hd, 10);
-   Lbl("R0S", x + w - 90, y + 6 + lh * row, "[" + st + "]", stc, 10);
-   row++;
-   Lbl("R1", x + 8, y + 6 + lh * row,
-       StringFormat("M1 | %d stumps x 6 model | H %d/%d/%d min | barrier %.1f ATR | net spread %s | limit %s | Kalman %s | learn %s",
-                    NF * InpThresholds, HZ[0], HZ[1], HZ[2], InpBarrierATR, OnOff(InpNetLabel), OnOff(InpLimitEntry),
-                    OnOff(InpUseKalman), OnOff(learnOn)), dim, 8);
-   row++;
-   Lbl("R1b", x + 8, y + 6 + lh * row,
-       StringFormat("Manual: %s (SL/TP %s, BE %s, palta %s, time %s) | USD guard %s | hafte ki retraining %s",
-                    OnOff(InpManageManual), OnOff(InpManualSLTP), OnOff(InpManualBE), OnOff(InpManualFlip),
-                    OnOff(InpManualTimeStop), OnOff(InpUSDGuard), OnOff(InpRetrainWeekly)), dim, 8);
-   row++;
-   double eq = AccountInfoDouble(ACCOUNT_EQUITY);
-   double dayPct = dayStartEq > 0 ? 100.0 * (eq - dayStartEq) / dayStartEq : 0;
-   Lbl("R2", x + 8, y + 6 + lh * row,
-       StringFormat("Equity %.2f | aaj P/L %+.2f (%+.2f%%) | din loss limit %.1f%%",
-                    eq, eq - dayStartEq, dayPct, InpDailyLossPct), dayPct >= 0 ? clrLime : clrTomato, 9);
-   row++;
-   double wr = closedToday > 0 ? 100.0 * winsToday / closedToday : 0;
-   double ah = closedToday > 0 ? holdToday / closedToday : 0;
-   double tu = dayStartEq > 0 ? turnToday / dayStartEq : 0;
-   Lbl("R3", x + 8, y + 6 + lh * row,
-       StringFormat("Order %d | bhare %d | band %d  W %d / L %d  win %.1f%% | hold %.1f min | turnover %.2fx | khule %d/%d",
-                    ordersToday, filledToday, closedToday, winsToday, lossToday, wr, ah, tu, CountAll("", 0), InpMaxOpen), tx, 9);
-   row++;
-   Lbl("R4", x + 8, y + 6 + lh * row, "------------------- SYMBOLS  (p: 5 / 10 / 20 min) -------------------", dim, 8);
-   row++;
-   for(int d = 0; d < MAXSYM; d++)
+   uint now = GetTickCount();
+   if(!force && now - lastDraw < 500) return;
+   lastDraw = now;
+   int x = InpPanelX, y = InpPanelY;
+   if(dashOn && !cvMade)
      {
-      string a = "S" + IntegerToString(d) + "a", b = "S" + IntegerToString(d) + "b";
-      if(d >= ND)
+      ObjectDelete(0, PFX + "DASH");
+      if(cv.CreateBitmapLabel(PFX + "DASH", x, y, DW, DH, COLOR_FORMAT_XRGB_NOALPHA))
         {
-         ObjectDelete(0, PFX + a);
-         ObjectDelete(0, PFX + b);
-         continue;
+         cvMade = true;
+         ObjectSetInteger(0, PFX + "DASH", OBJPROP_SELECTABLE, false);
+         ObjectSetInteger(0, PFX + "DASH", OBJPROP_HIDDEN, true);
         }
-      CDesk *D = Desk[d];
-      if(!D.ok || !D.ready)
+      else
         {
-         Lbl(a, x + 8, y + 6 + lh * row, StringFormat("%-9s %s", D.ok ? D.sym : D.base, D.status), clrGold, 9);
-         row++;
-         Lbl(b, x + 8, y + 6 + lh * row, " ", tx, 9);
-         row++;
-         continue;
+         Print("Dashboard nahi bana (canvas error ", GetLastError(), ")");
+         dashOn = false;
         }
-      string sg = "-";
-      if(D.sig != 0)
-         sg = StringFormat("%s%d (%s) p %.2f edge %+.2fR %.3f%%/min", D.sig > 0 ? "BUY" : "SELL", HZ[D.sigH],
-                           D.sigA ? "A" : "B", D.sigP, D.evR, 100.0 * D.score);
-      color ac = D.sig > 0 ? clrLime : (D.sig < 0 ? clrTomato : tx);
-      Lbl(a, x + 8, y + 6 + lh * row,
-          StringFormat("%-9s BUY %.2f %.2f %.2f | SELL %.2f %.2f %.2f | %s",
-                       D.sym, D.PU(0), D.PU(1), D.PU(2), D.PU(3), D.PU(4), D.PU(5), sg), ac, 9);
-      row++;
-      bool anyOK = false, anyWait = false;
-      for(int m = 0; m < NM; m++)
-        {
-         if(D.hitN[m] < InpMinProofN) anyWait = true;
-         else
-            if(D.HitRate(m) >= InpMinHitRate) anyOK = true;
-        }
-      color rc = anyOK ? clrLime : (anyWait ? clrGold : clrTomato);
-      Lbl(b, x + 8, y + 6 + lh * row,
-          StringFormat("          %s | khule %d P/L %+.2f | proof BUY %s/%s/%s SELL %s/%s/%s %% | seekha %d",
-                       D.why, CountAll(D.sym, 0), SymPL(D.sym), D.ProofTxt(0), D.ProofTxt(1), D.ProofTxt(2),
-                       D.ProofTxt(3), D.ProofTxt(4), D.ProofTxt(5), (int)D.learned), rc, 8);
-      row++;
      }
-   Lbl("R5", x + 8, y + 6 + lh * row, "--------------------------- DECISION TRACE ---------------------------", dim, 8);
-   row++;
-   for(int i = 0; i < TRN; i++)
-     {
-      Lbl("T" + IntegerToString(i), x + 8, y + 6 + lh * row, trace[i], i == 0 ? tx : dim, 8);
-      row++;
-     }
-   int by = y + 8 + lh * row;
-   Btn("B_PAUSE", x + 8, by, 90, 20, paused ? "RESUME" : "PAUSE", paused ? C'120,90,0' : C'60,40,35');
-   Btn("B_CLOSE", x + 104, by, 90, 20, "CLOSE ALL", C'130,30,30');
-   Btn("B_LEARN", x + 200, by, 110, 20, learnOn ? "LEARN: ON" : "LEARN: OFF", learnOn ? C'30,90,50' : C'60,40,35');
-   Lbl("NOTE", x + 320, by + 3, "Sirf ek chart par lagao", dim, 8);
-   Rect("BG", x, y, w, lh * row + 40, C'22,12,12', C'110,50,35');
+   if(dashOn && cvMade) DrawDash();
+   int by = dashOn ? y + DH + 4 : y;
+   string sn = ND > 0 && dashSym < ND ? (Desk[dashSym].ok ? Desk[dashSym].sym : Desk[dashSym].base) : "-";
+   Btn("B_HIDE", x, by, 80, 20, dashOn ? "HIDE" : "SHOW", C'60,40,35');
+   Btn("B_PAUSE", x + 86, by, 80, 20, paused ? "RESUME" : "PAUSE", paused ? C'120,90,0' : C'60,40,35');
+   Btn("B_CLOSE", x + 172, by, 90, 20, "CLOSE ALL", C'130,30,30');
+   Btn("B_LEARN", x + 268, by, 100, 20, learnOn ? "LEARN: ON" : "LEARN: OFF", learnOn ? C'30,90,50' : C'60,40,35');
+   Btn("B_SYM", x + 374, by, 130, 20, "SYMBOL: " + StringSubstr(sn, 0, 8), C'60,40,35');
    ChartRedraw();
   }
 
@@ -1480,6 +1890,9 @@ int OnInit()
    HZ[2] = InpHorLong;
    for(int h = 0; h < 3; h++) BM[h] = InpBarrierATR * MathSqrt((double)HZ[h] / HZ[1]);
    learnOn = InpOnlineLearn;
+   dashOn = InpDashboard;
+   cvMade = false;
+   ArrayInitialize(fillBuf, 0);
    trade.SetExpertMagicNumber(InpMagic);
    trade.SetDeviationInPoints(30);
    for(int i = 0; i < TRN; i++) trace[i] = "";
@@ -1512,13 +1925,15 @@ int OnInit()
    if(t.day_of_week == InpRetrainDow) retrainWk = t.year * 100 + t.day_of_year / 7;
    AddTrace(TS() + " desk shuru, training ho rahi hai");
    EventSetTimer(1);
-   Panel();
+   Panel(true);
    return(INIT_SUCCEEDED);
   }
 
 void OnDeinit(const int reason)
   {
    EventKillTimer();
+   if(cvMade) cv.Destroy();
+   cvMade = false;
    for(int i = 0; i < ND; i++)
       if(CheckPointer(Desk[i]) == POINTER_DYNAMIC) delete Desk[i];
    ArrayResize(Desk, 0);
@@ -1543,6 +1958,14 @@ void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest 
    if(entry == DEAL_ENTRY_IN)
      {
       filledToday++;
+      bool wasLimit = false;
+      ulong oid = (ulong)HistoryDealGetInteger(dl, DEAL_ORDER);
+      if(oid > 0 && HistoryOrderSelect(oid))
+        {
+         long otp = HistoryOrderGetInteger(oid, ORDER_TYPE);
+         wasLimit = (otp == ORDER_TYPE_BUY_LIMIT || otp == ORDER_TYPE_SELL_LIMIT);
+        }
+      PushFill(wasLimit ? 1 : 3);
       long dt = HistoryDealGetInteger(dl, DEAL_TYPE);
       double m = 0;
       if(OrderCalcMargin(dt == DEAL_TYPE_BUY ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, sym, vol, px, m)) turnToday += m;
@@ -1582,8 +2005,20 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       if(sparam == PFX + "B_CLOSE") CloseAll("CLOSE ALL button");
       else
          if(sparam == PFX + "B_LEARN") learnOn = !learnOn;
-         else return;
+         else
+            if(sparam == PFX + "B_SYM") dashSym = ND > 0 ? (dashSym + 1) % ND : 0;
+            else
+               if(sparam == PFX + "B_HIDE")
+                 {
+                  dashOn = !dashOn;
+                  if(!dashOn && cvMade)
+                    {
+                     cv.Destroy();
+                     cvMade = false;
+                    }
+                 }
+               else return;
    ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
-   Panel();
+   Panel(true);
   }
 //+------------------------------------------------------------------+

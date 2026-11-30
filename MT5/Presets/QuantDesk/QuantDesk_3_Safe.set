@@ -1,4 +1,4 @@
-; QuantDeskEA v1.10 - Safe: risk 0.25%, p >= 0.60, proof 55% (n 50), H1 trend filter, 2 khule, din loss 5%
+; QuantDeskEA v1.20 - Safe: risk 0.25%, p >= 0.60, proof 55% (n 50), H1 trend filter, 2 khule, din loss 5%
 InpSymbols=XAUUSD,BTCUSD
 InpWarmBars=30000
 InpEpochs=3
@@ -61,5 +61,6 @@ InpMagic=2611302
 InpPush=false
 InpJournal=true
 InpJournalFile=QuantDesk_Journal.csv
+InpDashboard=true
 InpPanelX=10
 InpPanelY=25
