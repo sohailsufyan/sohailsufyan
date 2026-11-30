@@ -1,5 +1,5 @@
-; QuantDeskEA v1.20 - Zyada trade: 5/10/20 min model, limit entry, risk 0.5% (A = 1%), p >= 0.56, proof 52%, 6 khule, din loss 10%
-InpSymbols=XAUUSD,BTCUSD
+; QuantDeskEA v1.30 - Zyada trade: 5/10/20 min model, limit entry, risk 0.5% (A = 1%), p >= 0.56, proof 52%, 6 khule, din loss 10%
+InpSymbols=XAUUSD,BTCUSD,ETHUSD,XAGUSD
 InpWarmBars=30000
 InpEpochs=3
 InpThresholds=20
@@ -17,6 +17,17 @@ InpKalmanQ=0.05
 InpKalmanR=0.5
 InpRetrainWeekly=true
 InpRetrainDow=6
+InpTickFlow=true
+InpTickMinCov=0.90
+InpTickMaxSec=90
+InpCalibrate=true
+InpCalPrior=50.0
+InpNewsFilter=true
+InpNewsCurrencies=USD
+InpNewsHighOnly=true
+InpNewsBefore=15
+InpNewsAfter=15
+InpNewsCancelLimits=true
 InpRequireEdge=true
 InpMinHitRate=0.52
 InpMinProofN=30
@@ -59,6 +70,7 @@ InpMaxTradesDay=300
 InpDailyLossPct=10.0
 InpMagic=2611302
 InpPush=false
+InpDailyReport=true
 InpJournal=true
 InpJournalFile=QuantDesk_Journal.csv
 InpDashboard=true

@@ -1,8 +1,25 @@
-# Quant Desk EA v1.20 (30 Nov 2026): Guide
+# Quant Desk EA v1.30 (30 Nov 2026): Guide
 
-Ek EA hai: `QuantDeskEA.mq5`. Ye **XAUUSD aur BTCUSD dono ek saath** trade karta hai, M1 par, chhote trades me (5 se 40 minute).
+Ek EA hai: `QuantDeskEA.mq5`. Ye **XAUUSD, BTCUSD, ETHUSD aur XAGUSD ek saath** trade karta hai, M1 par, chhote trades me (5 se 40 minute).
 
 **Seedhi baat:** har candle par EA 6 model se poochta hai: "BUY kiya to spread dene ke baad TP pehle lagega ya SL?" aur yahi SELL ke liye, 5 / 10 / 20 minute ke hisaab se. Jis model ki probability (p) kaafi oonchi ho, jiska pichhla record (proof) achha ho, aur kharche ke baad fayda bache, us par trade. Dono symbol me jo **zyada fayda per minute** de, wo pehle.
+
+---
+
+## 0. v1.30 me kya naya
+
+| # | Naya | Kaise kaam karta hai |
+|---|---|---|
+| 1 | **Tick order flow** (2 naye feature, `tk1` / `tk5`) | Har M1 candle me bid kitni baar upar gaya aur kitni baar neeche, uska farq. Ek candle ka aur 5 candle ka. Order book ke sabse kareeb yahi milta hai |
+| 2 | **Calibration** | Model ne p 0.60 bola tha to sach me kitna jeeta? EA har p ilaake (0.30 – 0.70, 0.05 ke hisse) ka record rakhta hai aur p ko sach ki taraf sudhaarta hai. Trade isi sudhri hui p se hota hai |
+| 3 | **News filter** (MT5 ka apna economic calendar) | USD ke high impact news se 15 min pehle aur 15 min baad tak naya trade nahi, aur limit orders cancel. Khule trades apne SL / TP par chalte hain |
+| 4 | **ETHUSD aur XAGUSD** | Ab 4 symbol. Ranking sab me se best chunti hai. Kisi symbol ka naam broker par na mile to sirf wo chhoot jata hai |
+| 5 | **Din ki report mobile par** | Din badalne par push: P/L, trade, win %, har symbol ka P/L, sabse achha aur sabse bura model. **REPORT** button se kabhi bhi |
+
+**Dhyan do:**
+- Tick data shuru me load hota hai (har symbol ka max 90 second). 90% candles ka tick data na mile to us symbol ka tick flow OFF rehta hai, aur model bina uske chalta hai. Dashboard ki NEWS box me neeche dikhta hai: `TICK FLOW: XAU ON 98%`.
+- Strategy Tester me calendar nahi milta, isliye wahan news filter kaam nahi karta. Pichhla tick data bhi aksar nahi milta, to tick flow OFF ho sakta hai.
+- Mobile report ke liye MT5 me MetaQuotes ID set honi chahiye: Tools → Options → Notifications.
 
 ---
 
@@ -132,7 +149,7 @@ Doosre EA ke trades (jinka magic number alag hai) ko ye nahi chhoota. CLOSE ALL 
 
 ## 10. Dashboard (v1.20)
 
-Chart par ek bada dark dashboard (1000 x 640) aata hai, tweet wale jaisa:
+Chart par ek bada dark dashboard (1000 x 760) aata hai, tweet wale jaisa:
 
 | Hissa | Kya dikhata hai |
 |---|---|
@@ -146,13 +163,16 @@ Chart par ek bada dark dashboard (1000 x 640) aata hai, tweet wale jaisa:
 | **LIVE TRADES** | Har khula trade: symbol, side, lot, entry, P/L, umar / time stop, tag (A10, B5, MAN). Limit order: "bhar raha" |
 | **KALMAN** | BUY 10 ki raw p (dhundhli), Kalman BUY (narangi), Kalman SELL (laal), peeli dotted = 0.56 |
 | **DECISION TRACE** | Aakhri 6 faisle |
+| **CALIBRATION** (v1.30) | Graph: model ne jo p bola (x) vs sach me kitna jeeta (y). Line = bilkul sahi. Saath me raw p aur sudhri p |
+| **NEWS FILTER** (v1.30) | Abhi band hai ya nahi, agle 4 bade news, aur har symbol ka tick flow status |
 
 **Buttons** (dashboard ke neeche):
 - **HIDE / SHOW:** dashboard chhupao, chart saaf dikhe.
 - **PAUSE**
 - **CLOSE ALL:** EA ke trade aur limit order band.
 - **LEARN ON/OFF**
-- **SYMBOL:** ring, feature aur Kalman graph kis symbol ke dikhen (XAUUSD / BTCUSD badalta hai).
+- **SYMBOL:** ring, feature, Kalman aur calibration graph kis symbol ke dikhen.
+- **REPORT:** aaj ki report abhi mobile par bhejo.
 
 Chhoti screen par dashboard chart dhak leta hai. HIDE dabao, ya `InpDashboard = false` rakho. `InpPanelX` / `InpPanelY` se jagah badlo.
 

@@ -1,5 +1,5 @@
-; QuantDeskEA v1.20 - Aggressive: risk 1% (A = 2%), p >= 0.55, edge 0.02R, 8 khule (4 / symbol), 500 order / din, din loss 15%
-InpSymbols=XAUUSD,BTCUSD
+; QuantDeskEA v1.30 - Aggressive: risk 1% (A = 2%), p >= 0.55, edge 0.02R, 8 khule (4 / symbol), 500 order / din, din loss 15%
+InpSymbols=XAUUSD,BTCUSD,ETHUSD,XAGUSD
 InpWarmBars=30000
 InpEpochs=3
 InpThresholds=20
@@ -17,6 +17,17 @@ InpKalmanQ=0.05
 InpKalmanR=0.5
 InpRetrainWeekly=true
 InpRetrainDow=6
+InpTickFlow=true
+InpTickMinCov=0.90
+InpTickMaxSec=90
+InpCalibrate=true
+InpCalPrior=50.0
+InpNewsFilter=true
+InpNewsCurrencies=USD
+InpNewsHighOnly=true
+InpNewsBefore=15
+InpNewsAfter=15
+InpNewsCancelLimits=true
 InpRequireEdge=true
 InpMinHitRate=0.52
 InpMinProofN=30
@@ -59,6 +70,7 @@ InpMaxTradesDay=500
 InpDailyLossPct=15.0
 InpMagic=2611302
 InpPush=false
+InpDailyReport=true
 InpJournal=true
 InpJournalFile=QuantDesk_Journal.csv
 InpDashboard=true

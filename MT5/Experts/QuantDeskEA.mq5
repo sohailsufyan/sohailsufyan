@@ -1,6 +1,6 @@
 //+------------------------------------------------------------------+
 //|                                                 QuantDeskEA.mq5  |
-//|  XAUUSD + BTCUSD quant desk (M1)  v1.20  (30 Nov 2026)            |
+//|  XAUUSD + BTCUSD + ETHUSD + XAGUSD quant desk (M1)  v1.30          |
 //+------------------------------------------------------------------+
 //  KYA KARTA HAI
 //  1. MODEL: har symbol ke 6 model: BUY aur SELL, har ek 5 / 10 / 20 minute ke liye.
@@ -19,17 +19,20 @@
 //  8. MANUAL TRADES: SL / TP na ho to lagata hai, breakeven (option: model palta, time stop).
 //  9. DASHBOARD: wallet, edge oscillator, fill arrival, stump ring, feature asar, ranked
 //     entries, live trades, Kalman graph, decision trace. HIDE / SHOW button.
-//  Ek hi chart par lagao (koi bhi symbol / TF). EA dono symbol khud trade karta hai.
+//  10. v1.30: tick order flow (2 feature), calibration (p bola vs sach me jeeta), MT5 calendar
+//      news filter, ETHUSD + XAGUSD, din ki report mobile par (REPORT button bhi).
+//  Ek hi chart par lagao (koi bhi symbol / TF). EA saare symbol khud trade karta hai.
 //+------------------------------------------------------------------+
 #property copyright "QuantDeskEA"
-#property version   "1.20"
+#property version   "1.30"
 
 #include <Trade/Trade.mqh>
 #include <Canvas/Canvas.mqh>
 
-#define TITLE    "QUANT DESK EA v1.20"
+#define TITLE    "QUANT DESK EA v1.30"
 #define PFX      "QD_"
-#define NF       11
+#define NF       13
+#define NB       8
 #define NM       6
 #define MAXK     40
 #define HITN     200
@@ -38,12 +41,12 @@
 #define LIVEBARS 3200
 #define HN       120
 #define DW       1000
-#define DH       640
+#define DH       760
 
 enum ENUM_QD_SIZE { QD_FIXED_LOT = 0, QD_RISK_PCT = 1, QD_MARGIN_PCT = 2 };
 
 input group "=== Symbols ==="
-input string       InpSymbols        = "XAUUSD,BTCUSD"; // Symbols (comma se). Broker ka suffix khud dhoondhta hai
+input string       InpSymbols        = "XAUUSD,BTCUSD,ETHUSD,XAGUSD"; // Symbols (comma se, max 6). Broker ka suffix khud dhoondhta hai
 
 input group "=== Model ==="
 input int          InpWarmBars       = 30000; // Shuru me kitni M1 candle se seekhe
@@ -63,6 +66,23 @@ input double       InpKalmanQ        = 0.05;  // Kalman process noise
 input double       InpKalmanR        = 0.50;  // Kalman measurement noise
 input bool         InpRetrainWeekly  = true;  // Har hafte poori retraining
 input int          InpRetrainDow     = 6;     // Kis din (0 = Sunday, 6 = Saturday, server time)
+
+input group "=== Tick flow ==="
+input bool         InpTickFlow       = true;  // Tick order flow feature (bid up / down ticks)
+input double       InpTickMinCov     = 0.90;  // Itne % candles ka tick data ho tabhi ON
+input int          InpTickMaxSec     = 90;    // Shuru me tick data load karne ka max time (second)
+
+input group "=== Calibration ==="
+input bool         InpCalibrate      = true;  // p ko sach ke record se sudhaare
+input double       InpCalPrior       = 50.0;  // Kam data par kitna bharosa na kare (bada = dheere)
+
+input group "=== News filter (MT5 calendar) ==="
+input bool         InpNewsFilter     = true;  // Bade news ke aas-paas naya trade nahi
+input string       InpNewsCurrencies = "USD"; // Currencies (comma se)
+input bool         InpNewsHighOnly   = true;  // Sirf high impact (false = medium bhi)
+input int          InpNewsBefore     = 15;    // News se itne minute pehle band
+input int          InpNewsAfter      = 15;    // News ke itne minute baad tak band
+input bool         InpNewsCancelLimits = true; // News window me limit orders cancel
 
 input group "=== Edge proof ==="
 input bool         InpRequireEdge    = true;  // Proof na ho to us model se trade nahi
@@ -119,6 +139,7 @@ input double       InpDailyLossPct   = 10.0;  // Din ki equity se itna % loss = 
 input group "=== Other ==="
 input long         InpMagic          = 2611302; // Magic
 input bool         InpPush           = false;   // Mobile alert (din ka loss limit par)
+input bool         InpDailyReport    = true;    // Din khatam hone par report mobile par (MetaQuotes ID chahiye)
 input bool         InpJournal        = true;    // Har trade CSV me (MQL5/Files)
 input string       InpJournalFile    = "QuantDesk_Journal.csv";
 input bool         InpDashboard      = true;    // Graphics dashboard dikhaye (HIDE button bhi hai)
@@ -141,7 +162,15 @@ int      dashSym = 0;
 uint     lastDraw = 0;
 int      fillBuf[40];
 int      fillN = 0, fillPos = 0;
-string   FNAME[NF] = {"vwap", "vol", "h1min", "press", "mom5", "rsi", "e21", "e200", "hour", "pdRng", "round"};
+string   FNAME[NF] = {"vwap", "vol", "h1m", "prs", "mom", "rsi", "e21", "e200", "hr", "pdr", "rnd", "tk1", "tk5"};
+datetime newsT[];
+string   newsN[], newsC[];
+int      newsCnt = 0;
+datetime newsRefresh = 0;
+bool     newsNow = false;
+string   newsWhy = "";
+double   mdPL[NM], dPL[MAXSYM];
+int      mdW[NM], mdL[NM], dW[MAXSYM], dL[MAXSYM];
 color    OC[4] = {C'250,210,70', C'80,200,230', C'200,120,255', C'120,230,120'};
 
 void PushFill(int v)
@@ -151,7 +180,7 @@ void PushFill(int v)
    if(fillN < 40) fillN++;
   }
 
-struct SerT { double atr[], atrL[], e21[], e200[], rsi[], vw[], pdh[], pdl[]; };
+struct SerT { double atr[], atrL[], e21[], e200[], rsi[], vw[], pdh[], pdl[], tf[]; };
 
 //==================== HELPERS ====================
 double Clp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -181,6 +210,8 @@ void BuildSeries(const MqlRates &r[], int n, SerT &s)
    ArrayResize(s.vw, n);
    ArrayResize(s.pdh, n);
    ArrayResize(s.pdl, n);
+   ArrayResize(s.tf, n);
+   ArrayInitialize(s.tf, 0);
    double ag = 0, al = 0, cpv = 0, cv = 0, curH = 0, curL = 0, prH = -1, prL = -1;
    long day = -1;
    for(int i = 0; i < n; i++)
@@ -269,7 +300,64 @@ bool Feat(const MqlRates &r[], const SerT &s, int i, double pt, double &X[], int
    X[off + 9] = prg > pt * 10 ? Clp((c - s.pdl[i]) / prg, -1, 2) : 0.5;
    double step = 5.0 * MathPow(10, MathFloor(MathLog10(MathMax(c, 1e-6))) - 2);
    X[off + 10] = step > 0 ? Clp((c - MathRound(c / step) * step) / a, -20, 20) : 0;
+   X[off + 11] = s.tf[i];
+   X[off + 12] = (s.tf[i] + s.tf[i - 1] + s.tf[i - 2] + s.tf[i - 3] + s.tf[i - 4]) / 5.0;
    return true;
+  }
+
+// tick flow per M1 bar = (bid up-ticks - down-ticks) / (up + down), written to tf[].
+// returns the share of bars i0..i1 that had ticks
+double TickFlow(string sym, const MqlRates &r[], int i0, int i1, double &tf[], uint maxMs)
+  {
+   if(i0 < 0) i0 = 0;
+   if(i1 < i0) return 0;
+   int have = 0, need = i1 - i0 + 1;
+   uint t0 = GetTickCount();
+   MqlTick tk[];
+   int i = i0;
+   while(i <= i1)
+     {
+      int j = i + 1439 < i1 ? i + 1439 : i1;
+      ulong from = (ulong)r[i].time * 1000, to = (ulong)r[j].time * 1000 + 59999;
+      int got = CopyTicksRange(sym, tk, COPY_TICKS_INFO, from, to);
+      if(got > 0)
+        {
+         int b = i, cu = 0, cd = 0, cn = 0;
+         double prev = tk[0].bid;
+         for(int k = 0; k < got; k++)
+           {
+            long tm = tk[k].time_msc;
+            while(b < j && tm >= (long)r[b + 1].time * 1000)
+              {
+               if(cn > 0)
+                 {
+                  have++;
+                  if(cu + cd > 0) tf[b] = (double)(cu - cd) / (cu + cd);
+                 }
+               cu = 0;
+               cd = 0;
+               cn = 0;
+               b++;
+              }
+            if(tm >= (long)r[b].time * 1000)
+              {
+               cn++;
+               if(tk[k].bid > prev) cu++;
+               else
+                  if(tk[k].bid < prev) cd++;
+              }
+            prev = tk[k].bid;
+           }
+         if(cn > 0)
+           {
+            have++;
+            if(cu + cd > 0) tf[b] = (double)(cu - cd) / (cu + cd);
+           }
+        }
+      i = j + 1;
+      if(GetTickCount() - t0 > maxMs) break;
+     }
+   return (double)have / need;
   }
 
 // side 0 = BUY (entry ask = close + spread), side 1 = SELL (entry bid = close). Bars are bid.
@@ -374,6 +462,10 @@ public:
    double            lastX[NF];
    double            evM[NM], scM[NM];
    int               stM[NM];
+   bool              tickOn;
+   double            tickCov;
+   double            calN[NM * NB], calW[NM * NB], calP[NM * NB];
+   double            pU[];
 
                      CDesk(string b)
      {
@@ -433,6 +525,11 @@ public:
       ArrayInitialize(evM, 0);
       ArrayInitialize(scM, 0);
       ArrayInitialize(stM, 7);
+      tickOn = false;
+      tickCov = 0;
+      ArrayInitialize(calN, 0);
+      ArrayInitialize(calW, 0);
+      ArrayInitialize(calP, 0);
       sym = ResolveSymbol(b);
       if(sym == "")
         {
@@ -459,6 +556,31 @@ public:
      }
 
    double            PU(int m) { return InpUseKalman ? pKF[m] : pRaw[m]; }
+
+   int               CalBin(double p)
+     {
+      int b = (int)MathFloor((p - 0.30) / 0.05);
+      return b < 0 ? 0 : (b >= NB ? NB - 1 : b);
+     }
+
+   // decision p = Kalman p corrected by the real record of its bin
+   double            PD(int m)
+     {
+      double p = PU(m);
+      if(!InpCalibrate) return p;
+      int ix = m * NB + CalBin(p);
+      if(calN[ix] < 1) return p;
+      double w = calN[ix] / (calN[ix] + InpCalPrior);
+      return Clp(p + w * (calW[ix] - calP[ix]) / calN[ix], 0.01, 0.99);
+     }
+
+   void              CalUpdate(int m, double pu, int y)
+     {
+      int ix = m * NB + CalBin(pu);
+      calN[ix] = calN[ix] * 0.997 + 1;
+      calW[ix] = calW[ix] * 0.997 + y;
+      calP[ix] = calP[ix] * 0.997 + pu;
+     }
 
    double            Logit(int m, const double &X[], int off)
      {
@@ -549,7 +671,7 @@ public:
 
    void              PushHist()
      {
-      hE[hPos] = PU(1) - PU(4);
+      hE[hPos] = PD(1) - PD(4);
       hRaw[hPos] = pRaw[1];
       hKF[hPos] = pKF[1];
       hSK[hPos] = pKF[4];
@@ -587,6 +709,7 @@ public:
      {
       ArrayResize(pX, (pN + 1) * NF, 256);
       ArrayResize(pP, (pN + 1) * NM, 128);
+      ArrayResize(pU, (pN + 1) * NM, 128);
       ArrayResize(pDone, (pN + 1) * NM, 128);
       ArrayResize(pPx, pN + 1, 32);
       ArrayResize(pSp, pN + 1, 32);
@@ -595,7 +718,8 @@ public:
       for(int j = 0; j < NF; j++) pX[pN * NF + j] = x[j];
       for(int m = 0; m < NM; m++)
         {
-         pP[pN * NM + m] = PU(m);
+         pP[pN * NM + m] = PD(m);
+         pU[pN * NM + m] = PU(m);
          pDone[pN * NM + m] = 0;
         }
       pPx[pN] = px;
@@ -613,6 +737,7 @@ public:
          for(int m = 0; m < NM; m++)
            {
             pP[t * NM + m] = pP[(t + 1) * NM + m];
+            pU[t * NM + m] = pU[(t + 1) * NM + m];
             pDone[t * NM + m] = pDone[(t + 1) * NM + m];
            }
          pPx[t] = pPx[t + 1];
@@ -644,6 +769,7 @@ public:
             if(y >= 0)
               {
                AddHit(m, pP[q * NM + m], y);
+               CalUpdate(m, pU[q * NM + m], y);
                if(learnOn) Learn(m, pX, q * NF, y, InpLiveRate);
                avgHold[m] += (pAge[q] - avgHold[m]) * 0.02;
                learned++;
@@ -670,6 +796,14 @@ public:
       BuildSeries(r, n, s);
       int last = n - 2, s0 = 250;
       int mm = last - s0 + 1;
+      tickOn = false;
+      tickCov = 0;
+      if(InpTickFlow)
+        {
+         tickCov = TickFlow(sym, r, s0 - 5, last, s.tf, (uint)MathMax(InpTickMaxSec, 5) * 1000);
+         tickOn = tickCov >= InpTickMinCov;
+         if(!tickOn) ArrayInitialize(s.tf, 0);
+        }
       double X[], SPX[];
       int Y[];
       ArrayResize(X, mm * NF);
@@ -747,6 +881,11 @@ public:
       ArrayInitialize(hitPos, 0);
       ArrayInitialize(hitSum, 0);
       for(int m = 0; m < NM; m++) kInit[m] = false;
+      ArrayInitialize(calN, 0);
+      ArrayInitialize(calW, 0);
+      ArrayInitialize(calP, 0);
+      double PUA[];
+      ArrayResize(PUA, (cnt - nTr) * NM);
       hCnt = 0;
       hPos = 0;
       for(int t = nTr; t < cnt; t++)
@@ -757,10 +896,15 @@ public:
             double z = Logit(m, X, t * NF);
             pRaw[m] = Sigm(z);
             pKF[m] = Sigm(KF(m, z));
+            PUA[(t - nTr) * NM + m] = PU(m);
             int y = Y[t * NM + m];
-            if(t >= nTr + H && y >= 0) AddHit(m, PU(m), y);
+            if(t >= nTr + H && y >= 0) AddHit(m, PD(m), y);
             int u = t - H;
-            if(u >= nTr && Y[u * NM + m] >= 0) Learn(m, X, u * NF, Y[u * NM + m], InpLearnRate);
+            if(u >= nTr && Y[u * NM + m] >= 0)
+              {
+               Learn(m, X, u * NF, Y[u * NM + m], InpLearnRate);
+               CalUpdate(m, PUA[(u - nTr) * NM + m], Y[u * NM + m]);
+              }
            }
          if(t >= cnt - HN) PushHist();
         }
@@ -770,7 +914,11 @@ public:
          int H = HZ[m % 3];
          int t0 = cnt - H > nTr ? cnt - H : nTr;
          for(int t = t0; t < cnt; t++)
-            if(Y[t * NM + m] >= 0) Learn(m, X, t * NF, Y[t * NM + m], InpLearnRate);
+            if(Y[t * NM + m] >= 0)
+              {
+               Learn(m, X, t * NF, Y[t * NM + m], InpLearnRate);
+               CalUpdate(m, PUA[(t - nTr) * NM + m], Y[t * NM + m]);
+              }
          avgHold[m] = hn[m] > 0 ? hs[m] / hn[m] : H / 2.0;
         }
       learned = hn[1] + hn[4];
@@ -780,8 +928,9 @@ public:
       pN = 0;
       ready = true;
       status = "ready";
-      PrintFormat("%s: %d candle se seekha | proof BUY %s/%s/%s%% SELL %s/%s/%s%% (5/10/20 min) | spread avg %.2f",
-                  sym, cnt, ProofTxt(0), ProofTxt(1), ProofTxt(2), ProofTxt(3), ProofTxt(4), ProofTxt(5), avgSpread);
+      PrintFormat("%s: %d candle se seekha | proof BUY %s/%s/%s%% SELL %s/%s/%s%% | spread avg %.2f | tick flow %s (%.0f%%)",
+                  sym, cnt, ProofTxt(0), ProofTxt(1), ProofTxt(2), ProofTxt(3), ProofTxt(4), ProofTxt(5), avgSpread,
+                  tickOn ? "ON" : "OFF", 100.0 * tickCov);
       return true;
      }
 
@@ -798,6 +947,7 @@ public:
       double curSp = (double)SymbolInfoInteger(sym, SYMBOL_SPREAD) * point;
       int i0 = last;
       while(i0 > 300 && r[i0 - 1].time > lastDone) i0--;
+      if(tickOn) TickFlow(sym, r, i0 - 5, last, s.tf, 5000);
       double xb[NF];
       for(int i = i0; i <= last; i++)
         {
@@ -848,6 +998,11 @@ public:
          why = "time filter";
          return;
         }
+      if(newsNow)
+        {
+         why = newsWhy;
+         return;
+        }
       double ask = SymbolInfoDouble(sym, SYMBOL_ASK), bid = SymbolInfoDouble(sym, SYMBOL_BID);
       if(ask <= 0 || bid <= 0)
         {
@@ -879,7 +1034,7 @@ public:
          for(int h = 0; h < 3; h++)
            {
             int m = side * 3 + h;
-            double p = PU(m);
+            double p = PD(m);
             double b = Barrier(h), tpD = b * InpTPMult, slD = b * InpSLMult;
             if(slD <= 0) continue;
             double ev = (p * tpD - (1.0 - p) * slD - extra) / slD;
@@ -939,7 +1094,7 @@ public:
         }
       bool agree = true;
       for(int h = 0; h < 3; h++)
-         if(PU(sigSide * 3 + h) < InpAgreeProb) agree = false;
+         if(PD(sigSide * 3 + h) < InpAgreeProb) agree = false;
       sigA = agree || sigP >= InpHighProb;
       candTime = lastDone;
       why = StringFormat("%s%d signal (%s)", sigSide == 0 ? "BUY" : "SELL", HZ[sigH], sigA ? "A" : "B");
@@ -954,6 +1109,79 @@ CDesk *FindDesk(string sym)
    for(int d = 0; d < ND; d++)
       if(Desk[d].ok && Desk[d].sym == sym) return Desk[d];
    return NULL;
+  }
+
+int FindDeskIdx(string sym)
+  {
+   for(int d = 0; d < ND; d++)
+      if(Desk[d].ok && Desk[d].sym == sym) return d;
+   return -1;
+  }
+
+//==================== NEWS (MT5 calendar) ====================
+void RefreshNews()
+  {
+   if(!InpNewsFilter || MQLInfoInteger(MQL_TESTER)) return;
+   datetime now = TimeTradeServer();
+   if(now < newsRefresh) return;
+   newsRefresh = now + 600;
+   newsCnt = 0;
+   ArrayResize(newsT, 0);
+   ArrayResize(newsN, 0);
+   ArrayResize(newsC, 0);
+   string cur[];
+   int nc = StringSplit(InpNewsCurrencies, ',', cur);
+   for(int c = 0; c < nc; c++)
+     {
+      string cc = cur[c];
+      StringTrimLeft(cc);
+      StringTrimRight(cc);
+      if(cc == "") continue;
+      MqlCalendarValue v[];
+      int got = CalendarValueHistory(v, now - 3600, now + 86400, NULL, cc);
+      for(int i = 0; i < got; i++)
+        {
+         MqlCalendarEvent ev;
+         if(!CalendarEventById(v[i].event_id, ev)) continue;
+         bool imp = ev.importance == CALENDAR_IMPORTANCE_HIGH ||
+                    (!InpNewsHighOnly && ev.importance == CALENDAR_IMPORTANCE_MODERATE);
+         if(!imp) continue;
+         ArrayResize(newsT, newsCnt + 1);
+         ArrayResize(newsN, newsCnt + 1);
+         ArrayResize(newsC, newsCnt + 1);
+         newsT[newsCnt] = v[i].time;
+         newsN[newsCnt] = ev.name;
+         newsC[newsCnt] = cc;
+         newsCnt++;
+        }
+     }
+   for(int a = 0; a < newsCnt - 1; a++)
+      for(int b = a + 1; b < newsCnt; b++)
+         if(newsT[b] < newsT[a])
+           {
+            datetime tt = newsT[a];
+            newsT[a] = newsT[b];
+            newsT[b] = tt;
+            string tn = newsN[a];
+            newsN[a] = newsN[b];
+            newsN[b] = tn;
+            string tc = newsC[a];
+            newsC[a] = newsC[b];
+            newsC[b] = tc;
+           }
+  }
+
+bool NewsBlock(string &why)
+  {
+   if(!InpNewsFilter || newsCnt == 0) return false;
+   datetime now = TimeTradeServer();
+   for(int i = 0; i < newsCnt; i++)
+      if(now >= newsT[i] - (long)InpNewsBefore * 60 && now <= newsT[i] + (long)InpNewsAfter * 60)
+        {
+         why = StringFormat("NEWS %s %s %s", newsC[i], TimeToString(newsT[i], TIME_MINUTES), StringSubstr(newsN[i], 0, 28));
+         return true;
+        }
+   return false;
   }
 
 //==================== POSITIONS / ORDERS ====================
@@ -1063,7 +1291,7 @@ void CloseAll(string reason)
 void FlipExit(CDesk *D)
   {
    if(InpFlipProb <= 0) return;
-   double pB = D.PU(1), pS = D.PU(4);
+   double pB = D.PD(1), pS = D.PD(4);
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
       ulong tk = PositionGetTicket(i);
@@ -1085,6 +1313,16 @@ void FlipExit(CDesk *D)
       bool buy = (ot == ORDER_TYPE_BUY_LIMIT || ot == ORDER_TYPE_BUY_STOP);
       double opp = buy ? pS : pB;
       if(opp >= InpFlipProb) DeleteOrder(tk, "model palta");
+     }
+  }
+
+void CancelLimits(string reason)
+  {
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = OrderGetTicket(i);
+      if(tk == 0 || OrderGetInteger(ORDER_MAGIC) != InpMagic) continue;
+      DeleteOrder(tk, reason);
      }
   }
 
@@ -1298,7 +1536,7 @@ bool OpenTrade(CDesk *D, int rank)
 
 void Execute()
   {
-   if(paused || dayStopped) return;
+   if(paused || dayStopped || newsNow) return;
    int ord[];
    ArrayResize(ord, 0);
    for(int d = 0; d < ND; d++)
@@ -1326,6 +1564,37 @@ void Execute()
   }
 
 //==================== DAY / WEEK ====================
+string ReportText(string title)
+  {
+   double wr = closedToday > 0 ? 100.0 * winsToday / closedToday : 0;
+   string s = StringFormat("QuantDesk %s: P/L %+.2f | trade %d W%d L%d %.0f%% | hold %.1fm", title, plToday,
+                           closedToday, winsToday, lossToday, wr, closedToday > 0 ? holdToday / closedToday : 0);
+   for(int d = 0; d < ND; d++)
+     {
+      if(!Desk[d].ok || dW[d] + dL[d] == 0) continue;
+      s += StringFormat(" | %s %+.0f", StringSubstr(Desk[d].sym, 0, 3), dPL[d]);
+     }
+   int bm = -1, wm = -1;
+   for(int m = 0; m < NM; m++)
+     {
+      if(mdW[m] + mdL[m] == 0) continue;
+      if(bm < 0 || mdPL[m] > mdPL[bm]) bm = m;
+      if(wm < 0 || mdPL[m] < mdPL[wm]) wm = m;
+     }
+   if(bm >= 0) s += StringFormat(" | best %s %+.0f", MName(bm), mdPL[bm]);
+   if(wm >= 0 && wm != bm) s += StringFormat(" | worst %s %+.0f", MName(wm), mdPL[wm]);
+   return StringSubstr(s, 0, 255);
+  }
+
+void SendReport(string title)
+  {
+   string s = ReportText(title);
+   Print(s);
+   AddTrace(TS() + " report: " + title);
+   if(!MQLInfoInteger(MQL_TESTER) && !SendNotification(s))
+      AddTrace(TS() + " push nahi gaya: MT5 me MetaQuotes ID set karo");
+  }
+
 void CheckDay()
   {
    MqlDateTime t;
@@ -1334,6 +1603,13 @@ void CheckDay()
    double eq = AccountInfoDouble(ACCOUNT_EQUITY);
    if(key != dayKey)
      {
+      if(dayKey != -1 && InpDailyReport && (ordersToday > 0 || closedToday > 0)) SendReport("kal ka din");
+      ArrayInitialize(mdPL, 0);
+      ArrayInitialize(mdW, 0);
+      ArrayInitialize(mdL, 0);
+      ArrayInitialize(dPL, 0);
+      ArrayInitialize(dW, 0);
+      ArrayInitialize(dL, 0);
       dayKey = key;
       dayStartEq = eq;
       dayStopped = false;
@@ -1412,7 +1688,7 @@ string MName(int m) { return StringFormat("%s%d", m / 3 == 0 ? "BUY" : "SELL", H
 int ShowModel(CDesk *D)
   {
    if(D.sig != 0) return D.sigSide * 3 + D.sigH;
-   return D.PU(1) >= D.PU(4) ? 1 : 4;
+   return D.PD(1) >= D.PD(4) ? 1 : 4;
   }
 
 string StTxt(int s)
@@ -1436,8 +1712,8 @@ void DrawHeader()
    cv.Line(0, 31, DW - 1, 31, CA(C'110,50,35'));
    cv.FontSet("Consolas", -110, FW_BOLD);
    cv.TextOut(10, 7, TITLE + "  //  MT5 DESK", CA(C'255,140,90'));
-   string st = dayStopped ? "DAY STOP" : (paused ? "PAUSED" : "LIVE");
-   color sc = dayStopped ? C'240,80,80' : (paused ? C'250,210,70' : C'80,210,120');
+   string st = dayStopped ? "DAY STOP" : (paused ? "PAUSED" : (newsNow ? "NEWS" : "LIVE"));
+   color sc = dayStopped ? C'240,80,80' : (paused || newsNow ? C'250,210,70' : C'80,210,120');
    cv.FillRectangle(400, 8, 476, 24, CA(sc));
    DTxt(438, 9, st, C'16,9,9', -80, TA_CENTER);
    string bs = "-";
@@ -1559,7 +1835,7 @@ void DrawRing(int x, int y, int w, int h, CDesk *D)
      }
    cv.FillCircle(cx, cy, r0 - 2, CA(C'40,20,18'));
    cv.Circle(cx, cy, r0 - 2, CA(C'110,50,35'));
-   double p = D.PU(m);
+   double p = D.PD(m);
    double z = MathLog(MathMax(p, 1e-6) / MathMax(1 - p, 1e-6));
    DTxt(cx, cy - 12, StringFormat("logit %+.2f", z), C'220,210,200', -65, TA_CENTER);
    DTxt(cx, cy + 1, StringFormat("p %.3f", p), p >= InpMinProb ? C'80,210,120' : C'220,210,200', -75, TA_CENTER);
@@ -1569,13 +1845,13 @@ void DrawRing(int x, int y, int w, int h, CDesk *D)
 void DrawFeat(int x, int y, int w, int h, CDesk *D)
   {
    int m = ShowModel(D);
-   DBox(x, y, w, h, StringFormat("GRADIENT STUMP ENSEMBLE | p BUY vs p SELL | %s", D.sym));
+   DBox(x, y, w, h, StringFormat("GRADIENT STUMP ENSEMBLE | p BUY vs p SELL | %s | tick flow %s", D.sym, D.tickOn ? "ON" : "OFF"));
    DTxt(x + 10, y + 20, "ln(p/(1-p)) = F0 + eta * sum f(x)", C'250,210,70', -80);
    int bx = x + 10, by = y + 42, bw = 140;
    for(int k = 0; k < NM; k++)
      {
       int yy = by + k * 19;
-      double p = D.PU(k);
+      double p = D.PD(k);
       DTxt(bx, yy, MName(k), C'140,118,108', -72);
       int x0 = bx + 58;
       cv.FillRectangle(x0, yy + 2, x0 + bw, yy + 11, CA(C'45,28,25'));
@@ -1624,7 +1900,7 @@ void DrawRank(int x, int y, int w, int h)
          ArrayResize(key, n + 1);
          rd[n] = d;
          rm[n] = m;
-         key[n] = Desk[d].stM[m] == 1 ? 1000.0 + Desk[d].scM[m] * 1e4 : Desk[d].PU(m);
+         key[n] = Desk[d].stM[m] == 1 ? 1000.0 + Desk[d].scM[m] * 1e4 : Desk[d].PD(m);
          n++;
         }
      }
@@ -1645,7 +1921,7 @@ void DrawRank(int x, int y, int w, int h)
       color c = s == 1 ? C'80,210,120' : (s == 2 ? C'250,210,70' : (s == 3 ? C'240,80,80' : C'140,118,108'));
       if(i == 0 && s == 1) cv.Rectangle(x + 4, yy - 2, x + w - 5, yy + 12, CA(C'255,160,60'));
       DTxt(x + 8, yy, StringFormat("%-8s %-5s %3d  %.3f  %5s  %+6.2fR  %7.3f   %s",
-                                   StringSubstr(D.sym, 0, 8), m / 3 == 0 ? "BUY" : "SELL", HZ[m % 3], D.PU(m), D.ProofTxt(m),
+                                   StringSubstr(D.sym, 0, 8), m / 3 == 0 ? "BUY" : "SELL", HZ[m % 3], D.PD(m), D.ProofTxt(m),
                                    D.evM[m], 100.0 * D.scM[m], StTxt(s)), c, -72);
      }
   }
@@ -1737,6 +2013,75 @@ void DrawKalman(int x, int y, int w, int h, CDesk *D)
    DTxt(px + pw + 8, py + 42, StringFormat("--- %.2f", InpMinProb), C'250,210,70', -68);
   }
 
+void DrawCalib(int x, int y, int w, int h, CDesk *D)
+  {
+   DBox(x, y, w, h, StringFormat("CALIBRATION | %s | p bola vs sach me jeeta | %s", D.sym, InpCalibrate ? "ON" : "OFF"));
+   int px = x + 10, py = y + 22, pw = 170, ph = h - 32;
+   cv.FillRectangle(px, py, px + pw, py + ph, CA(C'22,12,12'));
+   cv.LineAA(px, py + ph, px + pw, py, CA(C'90,70,65'));
+   for(int side = 0; side < 2; side++)
+     {
+      int m = side * 3 + 1;
+      for(int b = 0; b < NB; b++)
+        {
+         int ix = m * NB + b;
+         if(D.calN[ix] < 5) continue;
+         double pa = D.calP[ix] / D.calN[ix], wa = D.calW[ix] / D.calN[ix];
+         int cx = px + (int)MathRound(Clp((pa - 0.30) / 0.40, 0, 1) * pw);
+         int cy = py + ph - (int)MathRound(Clp((wa - 0.30) / 0.40, 0, 1) * ph);
+         int rr = 2 + (int)MathMin(4.0, D.calN[ix] / 50.0);
+         cv.FillCircle(cx, cy, rr, CA(side == 0 ? C'80,210,120' : C'240,80,80'));
+        }
+     }
+   int tx = px + pw + 12;
+   for(int side = 0; side < 2; side++)
+     {
+      int m = side * 3 + 1;
+      double pu = D.PU(m);
+      int ix = m * NB + D.CalBin(pu);
+      string t1 = MName(m) + ": abhi data nahi";
+      if(D.calN[ix] >= 1)
+         t1 = StringFormat("%s: bola %.2f -> jeeta %.2f (n %.0f)", MName(m), D.calP[ix] / D.calN[ix],
+                           D.calW[ix] / D.calN[ix], D.calN[ix]);
+      DTxt(tx, py + side * 30, t1, side == 0 ? C'80,210,120' : C'240,80,80', -72);
+      DTxt(tx, py + side * 30 + 14, StringFormat("   raw %.3f -> sudhra %.3f", pu, D.PD(m)), C'140,118,108', -70);
+     }
+   DTxt(tx, py + 62, "graph: 0.30 se 0.70, line = sahi andaaza", C'140,118,108', -65);
+   DTxt(tx, py + 74, "line se upar = sach me zyada jeeta", C'140,118,108', -65);
+  }
+
+void DrawNews(int x, int y, int w, int h)
+  {
+   DBox(x, y, w, h, StringFormat("NEWS FILTER | %s | %s | -%d / +%d min", InpNewsFilter ? "ON" : "OFF", InpNewsCurrencies,
+                                 InpNewsBefore, InpNewsAfter));
+   int ly = y + 20;
+   if(MQLInfoInteger(MQL_TESTER)) DTxt(x + 8, ly, "tester me calendar nahi milta, filter band", C'140,118,108', -75);
+   else
+      if(!InpNewsFilter) DTxt(x + 8, ly, "news filter band hai", C'140,118,108', -75);
+      else
+         if(newsNow) DTxt(x + 8, ly, "ABHI BAND: " + newsWhy, C'250,210,70', -75);
+         else DTxt(x + 8, ly, "abhi koi news window nahi", C'80,210,120', -75);
+   ly += 15;
+   datetime now = TimeTradeServer();
+   int shown = 0;
+   for(int i = 0; i < newsCnt && shown < 4; i++)
+     {
+      if(newsT[i] + (long)InpNewsAfter * 60 < now) continue;
+      int mins = (int)((newsT[i] - now) / 60);
+      DTxt(x + 8, ly, StringFormat("%s %s %-34s %s", TimeToString(newsT[i], TIME_MINUTES), newsC[i], StringSubstr(newsN[i], 0, 34),
+                                   mins >= 0 ? IntegerToString(mins) + " min me" : "abhi"), C'220,210,200', -72);
+      ly += 13;
+      shown++;
+     }
+   if(shown == 0 && InpNewsFilter && !MQLInfoInteger(MQL_TESTER))
+      DTxt(x + 8, ly, "agle 24 ghante me bada news nahi", C'140,118,108', -72);
+   string ts = "TICK FLOW:";
+   for(int d = 0; d < ND; d++)
+      if(Desk[d].ok && Desk[d].ready)
+         ts += StringFormat("  %s %s %.0f%%", StringSubstr(Desk[d].sym, 0, 3), Desk[d].tickOn ? "ON" : "off", 100.0 * Desk[d].tickCov);
+   DTxt(x + 8, y + h - 16, ts, C'140,118,108', -70);
+  }
+
 void DrawTrace(int x, int y, int w, int h)
   {
    DBox(x, y, w, h, "DECISION TRACE");
@@ -1762,6 +2107,7 @@ void DrawDash()
       DrawRing(8, 194, 380, 180, D);
       DrawFeat(394, 194, 598, 180, D);
       DrawKalman(8, 526, 480, 106, D);
+      DrawCalib(8, 638, 480, 114, D);
      }
    else
      {
@@ -1770,10 +2116,12 @@ void DrawDash()
       if(D != NULL) msg = (D.ok ? D.sym : D.base) + ": " + D.status;
       DTxt(20, 240, msg, C'250,210,70', -110);
       DBox(8, 526, 480, 106, "STATE-SPACE ESTIMATOR");
+      DBox(8, 638, 480, 114, "CALIBRATION");
      }
    DrawRank(8, 380, 560, 140);
    DrawTrades(574, 380, 418, 140);
    DrawTrace(494, 526, 498, 106);
+   DrawNews(494, 638, 498, 114);
    cv.Update(false);
   }
 
@@ -1828,6 +2176,7 @@ void Panel(bool force = false)
    Btn("B_CLOSE", x + 172, by, 90, 20, "CLOSE ALL", C'130,30,30');
    Btn("B_LEARN", x + 268, by, 100, 20, learnOn ? "LEARN: ON" : "LEARN: OFF", learnOn ? C'30,90,50' : C'60,40,35');
    Btn("B_SYM", x + 374, by, 130, 20, "SYMBOL: " + StringSubstr(sn, 0, 8), C'60,40,35');
+   Btn("B_REPORT", x + 510, by, 90, 20, "REPORT", C'60,40,35');
    ChartRedraw();
   }
 
@@ -1836,6 +2185,9 @@ void Process()
   {
    CheckDay();
    CheckRetrain();
+   RefreshNews();
+   newsNow = NewsBlock(newsWhy);
+   if(newsNow && InpNewsCancelLimits && OrdersTotal() > 0) CancelLimits("news");
    bool fresh = false;
    for(int d = 0; d < ND; d++)
      {
@@ -1977,6 +2329,8 @@ void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest 
    long why = HistoryDealGetInteger(dl, DEAL_REASON);
    long pid = HistoryDealGetInteger(dl, DEAL_POSITION_ID);
    datetime tOut = (datetime)HistoryDealGetInteger(dl, DEAL_TIME), tIn = tOut;
+   string ecm = "";
+   long etp = DEAL_TYPE_BUY;
    if(HistorySelectByPosition(pid))
       for(int i = 0; i < HistoryDealsTotal(); i++)
         {
@@ -1984,8 +2338,27 @@ void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest 
          if(HistoryDealGetInteger(d2, DEAL_ENTRY) != DEAL_ENTRY_IN) continue;
          tIn = (datetime)HistoryDealGetInteger(d2, DEAL_TIME);
          pr += HistoryDealGetDouble(d2, DEAL_COMMISSION);
+         ecm = HistoryDealGetString(d2, DEAL_COMMENT);
+         etp = HistoryDealGetInteger(d2, DEAL_TYPE);
          break;
         }
+   int di = FindDeskIdx(sym);
+   if(di >= 0)
+     {
+      dPL[di] += pr;
+      if(pr > 0) dW[di]++;
+      else dL[di]++;
+     }
+   if(StringFind(ecm, "QD ") == 0)
+     {
+      int H = HoldBars(ecm), hh = 1;
+      for(int h = 0; h < 3; h++)
+         if(HZ[h] == H) hh = h;
+      int md = (etp == DEAL_TYPE_BUY ? 0 : 3) + hh;
+      mdPL[md] += pr;
+      if(pr > 0) mdW[md]++;
+      else mdL[md]++;
+     }
    double hold = (double)(tOut - tIn) / 60.0;
    string rs = why == DEAL_REASON_TP ? "TP" : (why == DEAL_REASON_SL ? "SL" : "EA");
    closedToday++;
@@ -2008,6 +2381,8 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
          else
             if(sparam == PFX + "B_SYM") dashSym = ND > 0 ? (dashSym + 1) % ND : 0;
             else
+               if(sparam == PFX + "B_REPORT") SendReport("aaj abhi tak");
+               else
                if(sparam == PFX + "B_HIDE")
                  {
                   dashOn = !dashOn;

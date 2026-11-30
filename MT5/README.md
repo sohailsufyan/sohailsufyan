@@ -191,7 +191,7 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 - Assistant v1.21: breakeven trigger **+$1**, lock +$0.20, side ki sab positions par
 - Assistant v1.22: fix – breakeven ke baad nayi position judne par purana SL hata kar naye average se breakeven; panel me struct copy hataya (compile safe)
 
-# QuantDeskEA (`Experts/`) – XAUUSD + BTCUSD ek EA me, M1 quant desk, v1.20, 30 Nov 2026
+# QuantDeskEA (`Experts/`) – XAUUSD + BTCUSD + ETHUSD + XAGUSD ek EA me, M1 quant desk, v1.30, 30 Nov 2026
 - Ek hi chart par lagao, EA dono symbol khud trade karta hai (broker suffix khud dhoondhta hai)
 - Har symbol ke 6 model (BUY / SELL x 5 / 10 / 20 min), har ek 220 stumps (11 feature x 20), spread kaat kar seekhte hain; Kalman smooth; live learning + har Saturday retraining
 - Features: VWAP, volatility, H1 close tak minute, candle pressure, momentum, RSI, EMA 21 slope, EMA 200, session ghanta, pichhle din high / low, round number
@@ -199,6 +199,7 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 - Ranking: fayda $ / (margin x expected minute); limit order entry (1 candle me na bhare to cancel)
 - Exit: TP / SL barrier, breakeven, ulta model = band, time stop (horizon x 2); din ka loss 10%; USD guard (lot aadha)
 - Manual trades: SL / TP na ho to lagaye, breakeven (model palta / time stop option)
+- v1.30: tick order flow (2 feature), calibration (p bola vs jeeta), MT5 calendar news filter (USD high, 15 min), ETHUSD + XAGUSD, din ki report mobile par + REPORT button
 - v1.20 dashboard (canvas): wallet, edge oscillator, fill arrival, stump ring, p bars + feature asar, ranked entries, live trades, Kalman graph, decision trace; HIDE / SHOW, SYMBOL button
 - Guide: `Guides/QuantDeskEA_Guide.md`, set files: `Presets/QuantDesk/` (Default, Aggressive, Safe, Fixed lot)
 
