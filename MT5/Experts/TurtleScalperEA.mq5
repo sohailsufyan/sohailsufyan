@@ -3,8 +3,8 @@
 //|        Donchian Channel breakout scalper - XAUUSD / BTCUSD        |
 //+------------------------------------------------------------------+
 #property copyright "sohailsufyan"
-#property version   "1.00"
-#property description "Donchian breakout scalper. SL/TP/trailing in % of price - same inputs work on gold and BTC."
+#property version   "1.10"
+#property description "Donchian breakout scalper. SL/TP/trailing/spread as $ price moves (gold 5.0 = $5, BTC 150 = $150)."
 
 /*
  WHAT IT DOES
@@ -18,11 +18,13 @@
  Donchian-TF bar). One trade per direction per Donchian bar, and by default only one
  open position at a time.
 
- EXITS (all % of the open price, so they scale with price - gold and BTC alike)
-   SL  = InpSLPct  (always set - every trade has a stop loss)
-   TP  = InpTPPct  (0 = no TP, let the trailing stop exit)
-   Trailing: once profit >= InpTSLTriggerPct, SL follows price at InpTSLPct distance,
-             moved only when it improves by >= InpTSLStepPct.
+ EXITS (all as $ PRICE MOVES: gold 5.0 = gold moves $5, BTC 150 = BTC moves $150)
+   SL  = InpSLUSD  (always set - every trade has a stop loss)
+   TP  = InpTPUSD  (0 = no TP, let the trailing stop exit)
+   Trailing: once profit >= InpTSLTriggerUSD, SL follows price at InpTSLUSD distance,
+             moved only when it improves by >= InpTSLStepUSD.
+   Money = price move x lots x contract size (gold 1 lot: $1 move = $100, BTC 1 lot: $1 move = $1).
+   The chart panel shows the money value of SL / trailing for the current lot.
    Optional: close on opposite signal.
 
  LOT
@@ -31,7 +33,7 @@
               (skipped if that is below the broker minimum lot)
 
  FILTERS / PROTECTION
-   Max spread (% of price), SL must be >= InpMinSLSpreadX x spread (tight-scalp sanity),
+   Max spread ($), SL must be >= InpMinSLSpreadX x spread (tight-scalp sanity),
    session hours (server time), Friday cut-off, max trades per day,
    max daily loss % (stops new trades for the day), close-all switch.
 
@@ -57,11 +59,11 @@ enum ENUM_SIGNAL_TRIGGER { TRIG_TICK = 0,     // Every tick
 input group "Trade Settings"
 input ENUM_VOLUME_MODE InpVolumeMode = VM_LOTS; // Volume mode
 input double InpVolume        = 0.01;   // Lots (VM_LOTS) or money risked (VM_MONEY)
-input double InpTPPct         = 0.0;    // TP % of open price (0 = no TP)
-input double InpSLPct         = 0.20;   // SL % of open price
-input double InpTSLTriggerPct = 0.05;   // Trailing starts at this profit % (0 = no trailing)
-input double InpTSLPct        = 0.03;   // Trailing distance % of price
-input double InpTSLStepPct    = 0.01;   // Move SL only if it improves by this %
+input double InpTPUSD         = 0.0;    // TP distance, $ price move (0 = no TP)
+input double InpSLUSD         = 5.0;    // SL distance, $ price move (gold 5 = $5, BTC 150 = $150)
+input double InpTSLTriggerUSD = 1.8;    // Trailing starts at this profit, $ price move (0 = off)
+input double InpTSLUSD        = 1.1;    // Trailing distance behind price, $ price move
+input double InpTSLStepUSD    = 0.2;    // Move SL only if it improves by this, $ price move
 input bool   InpCloseOpposite = true;   // Close position on opposite breakout
 
 input group "Signal Settings"
@@ -73,7 +75,7 @@ input bool   InpAllowSell     = true;   // Allow sells
 input bool   InpOnePosition   = true;   // Only one open position at a time
 
 input group "Filters"
-input double InpMaxSpreadPct  = 0.03;   // Max spread, % of price (gold ~0.01, BTC ~0.02 typical)
+input double InpMaxSpreadUSD  = 0.60;   // Max spread, $ (gold ~0.30, BTC ~20 typical)
 input double InpMinSLSpreadX  = 3.0;    // SL must be >= this x current spread
 input bool   InpUseSession    = false;  // Trade only inside session hours
 input int    InpSessionStart  = 8;      // Session start hour (server time)
@@ -106,12 +108,12 @@ string   g_status = "";
 int OnInit()
   {
    if(InpVolume <= 0.0)                       return Fail("InpVolume must be > 0");
-   if(InpSLPct <= 0.0)                        return Fail("InpSLPct must be > 0 (every trade has a stop loss)");
-   if(InpTPPct < 0.0)                         return Fail("InpTPPct must be >= 0");
-   if(InpTSLTriggerPct < 0.0 || InpTSLPct <= 0.0 || InpTSLStepPct < 0.0)
+   if(InpSLUSD <= 0.0)                        return Fail("InpSLUSD must be > 0 (every trade has a stop loss)");
+   if(InpTPUSD < 0.0)                         return Fail("InpTPUSD must be >= 0");
+   if(InpTSLTriggerUSD < 0.0 || InpTSLUSD <= 0.0 || InpTSLStepUSD < 0.0)
                                               return Fail("Invalid trailing settings");
    if(InpDCPeriod < 2)                        return Fail("InpDCPeriod must be >= 2");
-   if(InpMaxSpreadPct <= 0.0)                 return Fail("InpMaxSpreadPct must be > 0");
+   if(InpMaxSpreadUSD <= 0.0)                 return Fail("InpMaxSpreadUSD must be > 0");
    if(InpSessionStart < 0 || InpSessionStart > 23 || InpSessionEnd < 1 || InpSessionEnd > 24)
                                               return Fail("Session hours out of range");
    if(InpFridayStopHour > 23)                 return Fail("InpFridayStopHour must be <= 23");
@@ -122,8 +124,8 @@ int OnInit()
    trade.SetTypeFillingBySymbol(_Symbol);
 
    ResetDay();
-   Log(StringFormat("Started on %s | DC %s/%d | SL %.3f%% TP %.3f%% TSL %.3f%%/%.3f%%",
-                    _Symbol, EnumToString(InpDCTF), InpDCPeriod, InpSLPct, InpTPPct, InpTSLTriggerPct, InpTSLPct));
+   Log(StringFormat("Started on %s | DC %s/%d | SL $%.2f TP $%.2f TSL $%.2f after $%.2f",
+                    _Symbol, EnumToString(InpDCTF), InpDCPeriod, InpSLUSD, InpTPUSD, InpTSLUSD, InpTSLTriggerUSD));
    return INIT_SUCCEEDED;
   }
 
@@ -256,13 +258,13 @@ bool EntryAllowed(const MqlTick &tk)
    double mid = (tk.ask + tk.bid) / 2.0;
    double spread = tk.ask - tk.bid;
    if(mid <= 0.0) return false;
-   if(spread / mid * 100.0 > InpMaxSpreadPct)
+   if(spread > InpMaxSpreadUSD)
      {
-      g_status = StringFormat("Spread %.3f%% too wide", spread / mid * 100.0);
+      g_status = StringFormat("Spread $%.2f too wide (max $%.2f)", spread, InpMaxSpreadUSD);
       Log(g_status);
       return false;
      }
-   double slDist = mid * InpSLPct / 100.0;
+   double slDist = InpSLUSD;
    if(InpMinSLSpreadX > 0.0 && slDist < spread * InpMinSLSpreadX)
      {
       g_status = "SL too tight for current spread";
@@ -279,8 +281,8 @@ bool Open(const ENUM_ORDER_TYPE type, const MqlTick &tk)
    double price = isBuy ? tk.ask : tk.bid;
    double minD  = StopsMinDist() + (tk.ask - tk.bid);
 
-   double slDist = MathMax(price * InpSLPct / 100.0, minD);
-   double tpDist = (InpTPPct > 0.0) ? MathMax(price * InpTPPct / 100.0, minD) : 0.0;
+   double slDist = MathMax(InpSLUSD, minD);
+   double tpDist = (InpTPUSD > 0.0) ? MathMax(InpTPUSD, minD) : 0.0;
    double sl = NormPrice(isBuy ? price - slDist : price + slDist);
    double tp = (tpDist > 0.0) ? NormPrice(isBuy ? price + tpDist : price - tpDist) : 0.0;
 
@@ -337,11 +339,11 @@ double CalcLots(const double slDist)
   }
 
 //+------------------------------------------------------------------+
-//| Trailing stop in % of price                                       |
+//| Trailing stop in $ price moves                                    |
 //+------------------------------------------------------------------+
 void ManageTrailing()
   {
-   if(InpTSLTriggerPct <= 0.0) return;
+   if(InpTSLTriggerUSD <= 0.0) return;
    MqlTick tk;
    if(!SymbolInfoTick(_Symbol, tk)) return;
    double stopMin = StopsMinDist();
@@ -355,9 +357,9 @@ void ManageTrailing()
       double open  = PositionGetDouble(POSITION_PRICE_OPEN);
       double curSL = PositionGetDouble(POSITION_SL);
       double curTP = PositionGetDouble(POSITION_TP);
-      double step  = open * InpTSLStepPct / 100.0;
-      double dist  = open * InpTSLPct / 100.0;
-      double trig  = open * InpTSLTriggerPct / 100.0;
+      double step  = InpTSLStepUSD;
+      double dist  = InpTSLUSD;
+      double trig  = InpTSLTriggerUSD;
       double newSL;
 
       if(PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY)
@@ -448,6 +450,15 @@ double NormalizeVol(const double v)
    return NormalizeDouble(r, d);
   }
 
+// Money value of a $ price move for the given lots (uses broker tick value)
+double MoveMoney(const double move, const double lots)
+  {
+   double ts = TickSize();
+   double tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   if(ts <= 0.0 || tv <= 0.0) return 0.0;
+   return move / ts * tv * lots;
+  }
+
 double TickSize()
   {
    double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
@@ -489,12 +500,15 @@ void ShowPanel()
       pl   += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
       lots += PositionGetDouble(POSITION_VOLUME);
      }
-   double mid = (SymbolInfoDouble(_Symbol, SYMBOL_ASK) + SymbolInfoDouble(_Symbol, SYMBOL_BID)) / 2.0;
-   string s = "==== TurtleScalperEA v1.00 ====\n";
+   string s = "==== TurtleScalperEA v1.10 ====\n";
    s += StringFormat("%s | DC %s(%d)  Upper %s  Lower %s\n", _Symbol, StringSubstr(EnumToString(InpDCTF), 7),
                      InpDCPeriod, DoubleToString(g_dcUpper, _Digits), DoubleToString(g_dcLower, _Digits));
-   s += StringFormat("SL %.3f%% (~%.2f)  TP %s  TSL %.3f%% after %.3f%%\n", InpSLPct, mid * InpSLPct / 100.0,
-                     InpTPPct > 0.0 ? DoubleToString(InpTPPct, 3) + "%" : "off", InpTSLPct, InpTSLTriggerPct);
+   double lotsNow = (InpVolumeMode == VM_LOTS) ? NormalizeVol(InpVolume) : CalcLots(InpSLUSD);
+   s += StringFormat("SL $%.2f move = -$%.0f | TP %s | Lot %.2f\n", InpSLUSD, MoveMoney(InpSLUSD, lotsNow),
+                     InpTPUSD > 0.0 ? StringFormat("$%.2f = +$%.0f", InpTPUSD, MoveMoney(InpTPUSD, lotsNow)) : "off", lotsNow);
+   s += StringFormat("Trail after $%.2f (+$%.0f), $%.2f behind -> lock +$%.0f\n", InpTSLTriggerUSD,
+                     MoveMoney(InpTSLTriggerUSD, lotsNow), InpTSLUSD,
+                     MoveMoney(MathMax(0.0, InpTSLTriggerUSD - InpTSLUSD), lotsNow));
    s += StringFormat("Open: B %d  S %d | Lots %.2f | P/L $%.2f\n",
                      CountPositions(POSITION_TYPE_BUY), CountPositions(POSITION_TYPE_SELL), lots, pl);
    s += StringFormat("Trades today: %d%s\n", TradesToday(), g_dayHalted ? "  | HALTED (daily loss)" : "");

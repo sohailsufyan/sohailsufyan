@@ -1,12 +1,12 @@
-; TurtleScalperEA - XAUUSD M1 - $1M account, FIXED 10 lots
-; SL 0.3% (~$10.95 move = ~-$10,950 = ~1.1% of $1M). Trailing locks profit from +0.05%.
+; TurtleScalperEA v1.10 - XAUUSD M1 - $1M account, FIXED 10 lots (gold 10 lot: $1 move = $1,000)
+; SL $11 move = -$11,000 (~1.1%). Trailing from +$1.80 (+$1,800), $1.10 behind -> locks +$700. Max spread $0.55.
 InpVolumeMode=0
 InpVolume=10.0
-InpTPPct=0.0
-InpSLPct=0.3
-InpTSLTriggerPct=0.05
-InpTSLPct=0.03
-InpTSLStepPct=0.005
+InpTPUSD=0.0
+InpSLUSD=11.0
+InpTSLTriggerUSD=1.8
+InpTSLUSD=1.1
+InpTSLStepUSD=0.2
 InpCloseOpposite=true
 InpTrigger=0
 InpDCTF=1
@@ -14,7 +14,7 @@ InpDCPeriod=15
 InpAllowBuy=true
 InpAllowSell=true
 InpOnePosition=false
-InpMaxSpreadPct=0.015
+InpMaxSpreadUSD=0.55
 InpMinSLSpreadX=3.0
 InpUseSession=false
 InpSessionStart=8

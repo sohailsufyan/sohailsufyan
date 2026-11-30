@@ -279,9 +279,9 @@ Strategy Tester: *Every tick based on real ticks*, 2–3 saal, phir demo.
 
 - **Entry:** Donchian Channel (default M5, 20 bars, sirf closed bars) – Ask upper band ke upar → BUY, Bid lower band ke neeche → SELL
 - **Signal check:** Har tick / har M1 bar / har Donchian bar (input)
-- **Exit (sab % of price me – gold aur BTC dono par same kaam):** SL 0.20% (hamesha), TP optional, trailing 0.05% profit ke baad 0.03% distance
+- **Exit (v1.10: sab $ price move me – gold 5.0 = $5, BTC 150 = $150):** SL hamesha, TP optional, trailing (start, distance, step) $ me
 - **Lot:** Fixed lot ya fixed $ risk per trade
-- **Filters:** Max spread %, SL ≥ 3× spread, session hours, Friday cut-off, max trades/day, daily loss 3%
+- **Filters:** Max spread $, SL ≥ 3× spread, session hours, Friday cut-off, max trades/day, daily loss 3%
 - Opposite breakout par position close (ON/OFF). Koi DCA / grid / hedge nahi.
 
 **Install:** `MQL5/Experts/` → F7 → XAUUSD ya BTCUSD chart par lagayein (har symbol par alag magic).

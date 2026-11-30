@@ -1,11 +1,12 @@
-; TurtleScalperEA - AGGRESSIVE - XAUUSD. Every trade has SL. FIXED 10 lots per trade.
+; TurtleScalperEA v1.10 - XAUUSD - AGGRESSIVE, FIXED 10 lots. Every trade has SL.
+; SL $5.50 move, trailing from +$1.50, $0.90 behind, max spread $0.80 (all $ price moves).
 InpVolumeMode=0
 InpVolume=10.0
-InpTPPct=0.0
-InpSLPct=0.15
-InpTSLTriggerPct=0.04
-InpTSLPct=0.025
-InpTSLStepPct=0.005
+InpTPUSD=0.0
+InpSLUSD=5.5
+InpTSLTriggerUSD=1.5
+InpTSLUSD=0.9
+InpTSLStepUSD=0.2
 InpCloseOpposite=true
 InpTrigger=0
 InpDCTF=1
@@ -13,7 +14,7 @@ InpDCPeriod=15
 InpAllowBuy=true
 InpAllowSell=true
 InpOnePosition=false
-InpMaxSpreadPct=0.03
+InpMaxSpreadUSD=0.8
 InpMinSLSpreadX=3.0
 InpUseSession=false
 InpFridayStopHour=20

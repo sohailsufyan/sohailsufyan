@@ -1,14 +1,12 @@
-; TurtleScalperEA - BTCUSD M1 - $1M account - AGGRESSIVE, FIXED 30 lots (1 lot = 1 BTC, $1 move = $30)
-; At BTC ~$59,400: SL 0.25% (~$148 move = ~-$4,450 = ~0.45% of $1M).
-; Trailing from +0.06% (~$36 = +$1,070), 0.04% (~$24) behind -> locks ~+$360 at start.
-; Faster channel (10 bars). Spread ~$17 on BTC: max spread 0.05%, slippage 3000 points ($30).
+; TurtleScalperEA v1.10 - BTCUSD M1 - $1M account, AGGRESSIVE, FIXED 30 lots (BTC 30 lot: $1 move = $30)
+; SL $150 move = -$4,500 (~0.45%). Trailing from +$35 (+$1,050), $25 behind -> locks +$300. 10-bar channel. Max spread $30.
 InpVolumeMode=0
 InpVolume=30.0
-InpTPPct=0.0
-InpSLPct=0.25
-InpTSLTriggerPct=0.06
-InpTSLPct=0.04
-InpTSLStepPct=0.005
+InpTPUSD=0.0
+InpSLUSD=150.0
+InpTSLTriggerUSD=35.0
+InpTSLUSD=25.0
+InpTSLStepUSD=3.0
 InpCloseOpposite=true
 InpTrigger=0
 InpDCTF=1
@@ -16,7 +14,7 @@ InpDCPeriod=10
 InpAllowBuy=true
 InpAllowSell=true
 InpOnePosition=false
-InpMaxSpreadPct=0.05
+InpMaxSpreadUSD=30.0
 InpMinSLSpreadX=3.0
 InpUseSession=false
 InpSessionStart=8
