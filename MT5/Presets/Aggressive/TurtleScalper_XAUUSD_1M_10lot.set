@@ -1,0 +1,30 @@
+; TurtleScalperEA - XAUUSD M1 - $1M account, FIXED 10 lots
+; SL 0.3% (~$10.95 move = ~-$10,950 = ~1.1% of $1M). Trailing locks profit from +0.05%.
+InpVolumeMode=0
+InpVolume=10.0
+InpTPPct=0.0
+InpSLPct=0.3
+InpTSLTriggerPct=0.05
+InpTSLPct=0.03
+InpTSLStepPct=0.005
+InpCloseOpposite=true
+InpTrigger=0
+InpDCTF=1
+InpDCPeriod=15
+InpAllowBuy=true
+InpAllowSell=true
+InpOnePosition=false
+InpMaxSpreadPct=0.015
+InpMinSLSpreadX=3.0
+InpUseSession=false
+InpSessionStart=8
+InpSessionEnd=22
+InpFridayStopHour=20
+InpMaxTradesDay=0
+InpMaxDailyLossPct=0.0
+InpCloseAllNow=false
+InpMagic=880101
+InpComment=TurtleScalper
+InpDeviationPts=30
+InpSendLogs=true
+InpShowPanel=true
