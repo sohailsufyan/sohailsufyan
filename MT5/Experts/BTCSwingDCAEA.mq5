@@ -228,7 +228,9 @@ void CheckM1Entry()
  if(!LG.act || h1Trend == 0) return;
 
  double m1EMA = iMAGet(hM1EMA, 0);
- double m1Price = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+ double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+ double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+ double m1Price = (ask + bid) / 2.0;
 
  // Check if price near/touched EMA 21
  if(MathAbs(m1Price - m1EMA) > iATRGet(hATRM1, 0) * 0.5)
@@ -296,6 +298,9 @@ void ManageTrades()
 {
  if(!TR.act) return;
 
+ double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+ double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+
  // Read open positions
  ReadPositions();
 
@@ -307,14 +312,14 @@ void ManageTrades()
    if(closeQty > 0)
      trade.PositionClosePartial(0, closeQty);
    TR.stage = 1;
-   TR.tp1 = Bid;
+   TR.tp1 = bid;
   }
 
  // Check TP2
  if(TR.stage < 2 && TR.tp1 > 0)
   {
    double tp2Price = Fib(InpTP2Ext);
-   if((TR.dir > 0 && Bid >= tp2Price) || (TR.dir < 0 && Ask <= tp2Price))
+   if((TR.dir > 0 && bid >= tp2Price) || (TR.dir < 0 && ask <= tp2Price))
     {
      double closeQty = P.lots / 2;
      if(closeQty > 0)
@@ -327,7 +332,7 @@ void ManageTrades()
  if(TR.stage >= 2)
   {
    double tp3Price = Fib(InpTP3Ext);
-   if((TR.dir > 0 && Bid >= tp3Price) || (TR.dir < 0 && Ask <= tp3Price))
+   if((TR.dir > 0 && bid >= tp3Price) || (TR.dir < 0 && ask <= tp3Price))
     {
      trade.PositionClose(0);
      TR.act = false;
@@ -340,7 +345,7 @@ void ManageTrades()
 
  // Check hard SL
  double hardSL = Fib(1.0);
- if((TR.dir > 0 && Bid <= hardSL) || (TR.dir < 0 && Ask >= hardSL))
+ if((TR.dir > 0 && bid <= hardSL) || (TR.dir < 0 && ask >= hardSL))
   {
    trade.PositionClose(0);
    TR.act = false;
@@ -352,6 +357,9 @@ void ManageDCAHedge()
 {
  if(!TR.act || P.n == 0) return;
 
+ double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+ double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+
  // Monitor unrealized loss
  double currentLoss = P.profit;
 
@@ -359,7 +367,6 @@ void ManageDCAHedge()
  int dcaSteps = (int)(-currentLoss / InpDCALossStep);
  if(dcaSteps > TR.dcaCnt && TR.dcaCnt < InpMaxDCA)
   {
-   double dcaPrice = (TR.dir > 0) ? Ask : Bid;
    double dcaLevel = Fib(0.786 + (TR.dcaCnt * 0.03));  // Dynamic DCA levels
 
    if(TR.dir > 0)
@@ -374,9 +381,9 @@ void ManageDCAHedge()
  if(dcaSteps > TR.dcaCnt + 2 && TR.hedgeCnt < InpMaxHedges)
   {
    if(TR.dir > 0)
-     trade.Sell(InpDCALot, _Symbol, 0, Bid, 0);  // Hedge SELL
+     trade.Sell(InpDCALot, _Symbol, 0, bid, 0);  // Hedge SELL
    else
-     trade.Buy(InpDCALot, _Symbol, 0, Ask, 0);  // Hedge BUY
+     trade.Buy(InpDCALot, _Symbol, 0, ask, 0);  // Hedge BUY
 
    TR.hedgeCnt++;
   }
@@ -391,7 +398,9 @@ void UpdateChandelierSL()
 
  TR.trailSL = swing - (InpChandelierATR * iATRGet(hATRH1, 0));
 
- if((TR.dir > 0 && Bid <= TR.trailSL) || (TR.dir < 0 && Ask >= TR.trailSL))
+ double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+ double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+ if((TR.dir > 0 && bid <= TR.trailSL) || (TR.dir < 0 && ask >= TR.trailSL))
   {
    trade.PositionClose(0);
    TR.act = false;
