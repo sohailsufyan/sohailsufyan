@@ -17,6 +17,6 @@ InpMaxSpreadPct=0.03
 InpMinSLSpreadX=3.0
 InpUseSession=false
 InpFridayStopHour=20
-InpMaxTradesDay=60
+InpMaxTradesDay=0
 InpMaxDailyLossPct=6.0
 InpMagic=880101
