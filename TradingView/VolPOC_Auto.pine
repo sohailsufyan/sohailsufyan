@@ -1,0 +1,163 @@
+//@version=5
+// Vol POC Auto – range-block volume profile (POC + value area) with volume-surge retest signals.
+// Settings adjust automatically to the chart timeframe (Auto mode), or use the manual inputs.
+//
+// How it works
+//  - The chart is cut into blocks of N bars. When a block closes, its volume profile is built
+//    (each bar's volume spread over the price bins it covers) -> POC, Value Area High / Low.
+//  - Those levels are projected into the next block.
+//  - BUY : price closed above the previous VAH, comes back to retest it (low <= VAH) and closes
+//          above it again, bullish candle, volume >= average x surge %, trend filter agrees.
+//  - SELL: mirror around VAL.
+//  - One BUY and one SELL at most per block. Signals only on confirmed (closed) bars.
+//  On CFD symbols (spot gold, BTC CFD) volume is TICK volume, not exchange volume.
+
+indicator("Vol POC Auto", shorttitle="VolPOC Auto", overlay=true, max_boxes_count=500, max_lines_count=500, max_labels_count=500, max_bars_back=1000)
+
+// ─── Inputs ──────────────────────────────────────────────────────────
+grpA = "Auto settings"
+autoMode = input.bool(true, "Auto-set by chart timeframe", group=grpA, tooltip="ON: Range Block and Volume Surge are chosen from the chart timeframe. OFF: the manual values below are used.")
+
+grpM = "Manual settings (used when Auto is OFF)"
+mBlock = input.int(24, "Range Block Length (Bars)", minval=5, maxval=300, group=grpM)
+mSurge = input.float(140.0, "Min Volume Surge (%)", minval=100.0, step=5.0, group=grpM)
+
+grpC = "Volume profile & signals"
+bins     = input.int(24, "Volume Profile Bins", minval=8, maxval=100, group=grpC)
+vaPct    = input.float(70.0, "Value Area (%)", minval=50.0, maxval=95.0, group=grpC)
+volLen   = input.int(50, "Volume Average Length", minval=5, group=grpC)
+showSig  = input.bool(true, "Show BUY / SELL Retest Signals", group=grpC)
+useTrend = input.bool(true, "Trend filter (signals only with EMA trend)", group=grpC)
+trendLen = input.int(200, "Trend EMA length", minval=10, group=grpC)
+
+grpV = "Visuals"
+showBox = input.bool(true, "Show Range Box, POC & Value Area", group=grpV)
+showTbl = input.bool(true, "Show Status Table", group=grpV)
+bullCol = input.color(color.teal, "Bullish Color", group=grpV)
+bearCol = input.color(color.red, "Bearish Color", group=grpV)
+boxCol  = input.color(color.new(color.gray, 88), "Range Box Fill", group=grpV)
+vaCol   = input.color(color.new(color.gray, 78), "Value Area Fill", group=grpV)
+pocCol  = input.color(color.new(color.gray, 15), "POC Line", group=grpV)
+
+// ─── Auto presets by timeframe ───────────────────────────────────────
+// Block ≈ one trading session / day for the timeframe; stricter surge on fast charts.
+tfSec = timeframe.in_seconds(timeframe.period)
+autoBlock = tfSec <= 60 ? 60 :        // 1m  -> 1 hour
+            tfSec <= 180 ? 40 :       // 3m  -> 2 hours
+            tfSec <= 300 ? 48 :       // 5m  -> 4 hours
+            tfSec <= 900 ? 32 :       // 15m -> 8 hours (one session)
+            tfSec <= 1800 ? 16 :      // 30m -> 8 hours (one session)
+            tfSec <= 3600 ? 24 :      // 1h  -> 1 day
+            tfSec <= 7200 ? 12 :      // 2h  -> 1 day
+            tfSec <= 14400 ? 12 :     // 4h  -> 2 days
+            tfSec <= 43200 ? 10 :     // 12h -> 5 days
+            tfSec <= 86400 ? 20 : 13  // D   -> 1 month, W+ -> 1 quarter
+autoSurge = tfSec <= 60 ? 160.0 : tfSec <= 300 ? 150.0 : tfSec <= 1800 ? 140.0 : 150.0
+
+blockLen = autoMode ? autoBlock : mBlock
+surgePct = autoMode ? autoSurge : mSurge
+
+// ─── Volume & trend ──────────────────────────────────────────────────
+avgVol   = ta.sma(volume, volLen)
+volRatio = avgVol > 0 ? volume / avgVol * 100.0 : 0.0
+surge    = volRatio >= surgePct
+ema      = ta.ema(close, trendLen)
+trendUp  = close > ema
+trendDn  = close < ema
+
+// ─── State ───────────────────────────────────────────────────────────
+var float poc = na
+var float vah = na
+var float val = na
+var bool brokeUp  = false
+var bool brokeDn  = false
+var bool buyDone  = false
+var bool sellDone = false
+
+newBlock = bar_index >= blockLen and bar_index % blockLen == 0
+
+// ─── Build the profile of the block that just closed ─────────────────
+if newBlock
+    hi = high[1]
+    lo = low[1]
+    for i = 1 to blockLen
+        hi := math.max(hi, high[i])
+        lo := math.min(lo, low[i])
+    rowH = (hi - lo) / bins
+    if rowH > 0
+        prof = array.new_float(bins, 0.0)
+        for i = 1 to blockLen
+            b0 = math.max(0, math.min(bins - 1, math.floor((low[i] - lo) / rowH)))
+            b1 = math.max(0, math.min(bins - 1, math.floor((high[i] - lo) / rowH)))
+            v = nz(volume[i]) / (b1 - b0 + 1)
+            for b = b0 to b1
+                array.set(prof, b, array.get(prof, b) + v)
+        pocIdx = array.indexof(prof, array.max(prof))
+        target = array.sum(prof) * vaPct / 100.0
+        acc = array.get(prof, pocIdx)
+        up = pocIdx
+        dn = pocIdx
+        while acc < target and (up < bins - 1 or dn > 0)
+            vUp = up < bins - 1 ? array.get(prof, up + 1) : -1.0
+            vDn = dn > 0 ? array.get(prof, dn - 1) : -1.0
+            if vUp >= vDn
+                up += 1
+                acc += vUp
+            else
+                dn -= 1
+                acc += vDn
+        poc := lo + (pocIdx + 0.5) * rowH
+        vah := lo + (up + 1) * rowH
+        val := lo + dn * rowH
+        if showBox
+            box.new(bar_index - blockLen, hi, bar_index - 1, lo, border_color=color.new(color.gray, 50), border_style=line.style_dashed, bgcolor=boxCol)
+            box.new(bar_index - blockLen, vah, bar_index - 1, val, border_color=color.new(color.gray, 100), bgcolor=vaCol)
+            line.new(bar_index - blockLen, poc, bar_index - 1, poc, color=pocCol, width=3)
+            line.new(bar_index, poc, bar_index + blockLen - 1, poc, color=pocCol, style=line.style_dashed, width=1)
+            box.new(bar_index, vah, bar_index + blockLen - 1, val, border_color=color.new(color.gray, 70), border_style=line.style_dotted, bgcolor=color.new(color.gray, 94))
+    brokeUp  := false
+    brokeDn  := false
+    buyDone  := false
+    sellDone := false
+
+// ─── Retest signals (use the break state from previous bars) ─────────
+buySig = showSig and not na(vah) and brokeUp and not buyDone and low <= vah and close > vah and close > open and surge and (not useTrend or trendUp) and barstate.isconfirmed
+
+sellSig = showSig and not na(val) and brokeDn and not sellDone and high >= val and close < val and close < open and surge and (not useTrend or trendDn) and barstate.isconfirmed
+
+if buySig
+    label.new(bar_index, low, "BUY", style=label.style_label_up, color=bullCol, textcolor=color.white, size=size.small)
+    buyDone := true
+if sellSig
+    label.new(bar_index, high, "SELL", style=label.style_label_down, color=bearCol, textcolor=color.white, size=size.small)
+    sellDone := true
+
+if not na(vah) and close > vah
+    brokeUp := true
+if not na(val) and close < val
+    brokeDn := true
+
+alertcondition(buySig, "Vol POC BUY", "Vol POC BUY retest on {{ticker}} at {{close}}")
+alertcondition(sellSig, "Vol POC SELL", "Vol POC SELL retest on {{ticker}} at {{close}}")
+
+// ─── Status table ────────────────────────────────────────────────────
+var table tbl = table.new(position.top_right, 2, 8, bgcolor=color.new(color.black, 15), border_width=1, border_color=color.new(color.gray, 60))
+if showTbl and barstate.islast
+    biasTxt = na(poc) ? "-" : close > poc ? "ABOVE POC" : "BELOW POC"
+    biasCol = na(poc) ? color.gray : close > poc ? bullCol : bearCol
+    table.cell(tbl, 0, 0, "Vol POC Auto", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 0, autoMode ? "AUTO" : "MANUAL", text_color=autoMode ? bullCol : color.orange, text_size=size.small)
+    table.cell(tbl, 0, 1, "Timeframe", text_color=color.silver, text_size=size.small)
+    table.cell(tbl, 1, 1, timeframe.period, text_color=color.white, text_size=size.small)
+    table.cell(tbl, 0, 2, "Range block", text_color=color.silver, text_size=size.small)
+    table.cell(tbl, 1, 2, str.tostring(blockLen) + " bars", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 0, 3, "Volume surge", text_color=color.silver, text_size=size.small)
+    table.cell(tbl, 1, 3, str.tostring(surgePct, "#") + "%", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 0, 4, "Volume now", text_color=color.silver, text_size=size.small)
+    table.cell(tbl, 1, 4, str.tostring(volRatio, "#") + "%", text_color=surge ? color.yellow : color.white, text_size=size.small)
+    table.cell(tbl, 0, 5, "POC", text_color=color.silver, text_size=size.small)
+    table.cell(tbl, 1, 5, na(poc) ? "-" : str.tostring(poc, format.mintick), text_color=color.white, text_size=size.small)
+    table.cell(tbl, 0, 6, "VAH / VAL", text_color=color.silver, text_size=size.small)
+    table.cell(tbl, 1, 6, na(vah) ? "-" : str.tostring(vah, format.mintick) + " / " + str.tostring(val, format.mintick), text_color=color.white, text_size=size.small)
+    table.cell(tbl, 0, 7, "Bias", text_color=color.silver, text_size=size.small)
+    table.cell(tbl, 1, 7, biasTxt, text_color=biasCol, text_size=size.small)
