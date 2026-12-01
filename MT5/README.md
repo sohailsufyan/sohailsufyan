@@ -191,6 +191,14 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 - Assistant v1.21: breakeven trigger **+$1**, lock +$0.20, side ki sab positions par
 - Assistant v1.22: fix – breakeven ke baad nayi position judne par purana SL hata kar naye average se breakeven; panel me struct copy hataya (compile safe)
 
+# GoldSmartAssistantEA (`Experts/`) – XAUUSD assistant: smart hedging + trade management, v1.00, 1 Dec 2026
+- Alag XAUUSD chart par; manual, ICTZoneScalperEA (2612010 / 2612011) aur apne one-click trades sambhalta hai (magic 2612020)
+- Smart hedge: SL ka 50% ulta = 50% hedge, M15 fail = 100%; hedge SL entry par, TP agle zone se pehle, breakeven, M5 smart unlock, max 3 hedge
+- Pair close (+$5), basket close (+$10), smart recovery (hedge profit se loss kaatna), basket max loss 2%
+- One-click BUY / SELL, close buttons, manual SL / TP / breakeven / trailing, smart DCA (off), zones panel, risk panel, alerts, Friday close, daily report, CSV journal
+- EA trades ka SL / TP nahi badalta; EA trade band karte waqt usi EA ka magic use karta hai
+- Guide: `Guides/GoldSmartAssistantEA_Guide.md`
+
 # ICTZoneScalperEA (`Experts/`) – XAUUSD / BTCUSD HTF zones + M1 sweep / BOS scalper, v1.20, 1 Dec 2026
 - H1 trend (EMA21/34 + last H1 BOS, closed bars) decides BUY only / SELL only
 - Zones: previous Y / 6M / Q / M / W / 3D / D OHLC + current opens (Y / 6M / Q from MN1, 3D from D1 blocks), EMA21/34 on H1 / H4 / D1, H1 Fib 50-61.8%, unfilled M15 / M5 FVGs; merged within 0.25 ATR(H1), weighted score
