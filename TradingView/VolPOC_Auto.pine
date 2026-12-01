@@ -5,10 +5,11 @@
 // How it works
 //  - The chart is cut into blocks of N bars. When a block closes, its volume profile is built
 //    (each bar's volume spread over the price bins it covers) -> POC, Value Area High / Low.
-//  - Those levels are projected into the next block.
-//  - BUY : price closed above the previous VAH, comes back to retest it (low <= VAH) and closes
-//          above it again, bullish candle, volume >= average x surge %, trend filter agrees.
-//  - SELL: mirror around VAL.
+//  - The POC band and the retest zone of the last closed block are projected over the live block.
+//  - POC Direction: Bullish when the new POC is above the previous POC, Bearish when below.
+//  - Range: "In Range" while price is inside the last value area, otherwise "Out Range".
+//  - BUY : price closed above the VAH, retests it (low <= VAH) and closes above it again,
+//          bullish candle, volume >= average x surge %, trend filter agrees.  SELL: mirror at VAL.
 //  - One BUY and one SELL at most per block. Signals only on confirmed (closed) bars.
 //  On CFD symbols (spot gold, BTC CFD) volume is TICK volume, not exchange volume.
 
@@ -31,13 +32,17 @@ useTrend = input.bool(true, "Trend filter (signals only with EMA trend)", group=
 trendLen = input.int(200, "Trend EMA length", minval=10, group=grpC)
 
 grpV = "Visuals"
-showBox = input.bool(true, "Show Range Box, POC & Value Area", group=grpV)
-showTbl = input.bool(true, "Show Status Table", group=grpV)
-bullCol = input.color(color.teal, "Bullish Color", group=grpV)
-bearCol = input.color(color.red, "Bearish Color", group=grpV)
-boxCol  = input.color(color.new(color.gray, 88), "Range Box Fill", group=grpV)
-vaCol   = input.color(color.new(color.gray, 78), "Value Area Fill", group=grpV)
-pocCol  = input.color(color.new(color.gray, 15), "POC Line", group=grpV)
+showBox   = input.bool(true, "Show Range Box, POC Band & Retest Zone", group=grpV)
+showDiag  = input.bool(true, "Show block trend line", group=grpV)
+showScale = input.bool(true, "Show levels on price scale", group=grpV)
+showTbl   = input.bool(true, "Show POC Direction / Range table", group=grpV)
+showVolT  = input.bool(true, "Show Volume table", group=grpV)
+bullCol   = input.color(color.new(#26a69a, 0), "Bullish Color", group=grpV)
+bearCol   = input.color(color.new(#ef5350, 0), "Bearish Color", group=grpV)
+boxCol    = input.color(color.new(color.gray, 82), "Live Range Box", group=grpV)
+oldBoxCol = input.color(color.new(color.gray, 90), "Past Range Box", group=grpV)
+pocBandCol = input.color(color.new(#c8812f, 55), "POC Band", group=grpV)
+zoneCol   = input.color(color.new(#7a1f24, 50), "Retest Zone", group=grpV)
 
 // ─── Auto presets by timeframe ───────────────────────────────────────
 // Block ≈ one trading session / day for the timeframe; stricter surge on fast charts.
@@ -59,9 +64,23 @@ trendUp  = close > ema
 trendDn  = close < ema
 
 // ─── State ───────────────────────────────────────────────────────────
-var float poc = na
-var float vah = na
-var float val = na
+var float poc     = na
+var float prevPoc = na
+var float vah     = na
+var float val     = na
+var float pocTop  = na
+var float pocBot  = na
+var float zoneTop = na
+var float zoneBot = na
+var bool  pocBull = true
+var int   blkStart = na
+var float blkOpen  = na
+var float liveHi   = na
+var float liveLo   = na
+var box   liveBox  = na
+var box   pocBand  = na
+var box   zoneBox  = na
+var line  diagLine = na
 var bool brokeUp  = false
 var bool brokeDn  = false
 var bool buyDone  = false
@@ -69,7 +88,7 @@ var bool sellDone = false
 
 newBlock = bar_index >= blockLen and bar_index % blockLen == 0
 
-// ─── Build the profile of the block that just closed ─────────────────
+// ─── Block close: build the profile of the block that just ended ─────
 if newBlock
     hi = high[1]
     lo = low[1]
@@ -99,19 +118,44 @@ if newBlock
             else
                 dn -= 1
                 acc += vDn
-        poc := lo + (pocIdx + 0.5) * rowH
-        vah := lo + (up + 1) * rowH
-        val := lo + dn * rowH
+        prevPoc := poc
+        poc    := lo + (pocIdx + 0.5) * rowH
+        pocTop := lo + (pocIdx + 1) * rowH
+        pocBot := lo + pocIdx * rowH
+        vah    := lo + (up + 1) * rowH
+        val    := lo + dn * rowH
+        pocBull := na(prevPoc) ? close >= poc : poc >= prevPoc
+        // Retest zone: the value area on the side price should come back to
+        zoneTop := pocBull ? pocBot : vah
+        zoneBot := pocBull ? val : pocTop
         if showBox
-            box.new(bar_index - blockLen, hi, bar_index - 1, lo, border_color=color.new(color.gray, 50), border_style=line.style_dashed, bgcolor=boxCol)
-            box.new(bar_index - blockLen, vah, bar_index - 1, val, border_color=color.new(color.gray, 100), bgcolor=vaCol)
-            line.new(bar_index - blockLen, poc, bar_index - 1, poc, color=pocCol, width=3)
-            line.new(bar_index, poc, bar_index + blockLen - 1, poc, color=pocCol, style=line.style_dashed, width=1)
-            box.new(bar_index, vah, bar_index + blockLen - 1, val, border_color=color.new(color.gray, 70), border_style=line.style_dotted, bgcolor=color.new(color.gray, 94))
+            line.new(bar_index - blockLen, poc, bar_index - 1, poc, color=color.new(color.gray, 30), width=2)
+            if not na(liveBox)
+                box.set_bgcolor(liveBox, oldBoxCol)
+                box.set_border_color(liveBox, color.new(color.gray, 75))
+            pocBand := box.new(bar_index, pocTop, bar_index + blockLen - 1, pocBot, border_color=color.new(#c8812f, 20), bgcolor=pocBandCol)
+            zoneBox := box.new(bar_index, zoneTop, bar_index + blockLen - 1, zoneBot, border_color=color.new(color.black, 100), bgcolor=zoneCol)
+    // start the live block
+    blkStart := bar_index
+    blkOpen  := open
+    liveHi   := high
+    liveLo   := low
+    if showBox
+        liveBox := box.new(bar_index, high, bar_index + blockLen - 1, low, border_color=color.new(color.gray, 60), bgcolor=boxCol)
+    if showDiag
+        diagLine := line.new(bar_index, open, bar_index, close, color=color.new(color.gray, 30), style=line.style_dashed, width=1)
     brokeUp  := false
     brokeDn  := false
     buyDone  := false
     sellDone := false
+else if not na(blkStart)
+    liveHi := math.max(liveHi, high)
+    liveLo := math.min(liveLo, low)
+    if showBox and not na(liveBox)
+        box.set_top(liveBox, liveHi)
+        box.set_bottom(liveBox, liveLo)
+    if showDiag and not na(diagLine)
+        line.set_xy2(diagLine, bar_index, close)
 
 // ─── Retest signals (use the break state from previous bars) ─────────
 buySig = showSig and not na(vah) and brokeUp and not buyDone and low <= vah and close > vah and close > open and surge and (not useTrend or trendUp) and barstate.isconfirmed
@@ -133,24 +177,29 @@ if not na(val) and close < val
 alertcondition(buySig, "Vol POC BUY", "Vol POC BUY retest on {{ticker}} at {{close}}")
 alertcondition(sellSig, "Vol POC SELL", "Vol POC SELL retest on {{ticker}} at {{close}}")
 
-// ─── Status table ────────────────────────────────────────────────────
-var table tbl = table.new(position.top_right, 2, 8, bgcolor=color.new(color.black, 15), border_width=1, border_color=color.new(color.gray, 60))
+// ─── Levels on the price scale (right axis labels only) ──────────────
+plot(showScale ? liveHi : na, "Range High", color=color.new(color.gray, 0), display=display.price_scale)
+plot(showScale ? poc : na, "POC", color=color.new(color.gray, 0), display=display.price_scale)
+plot(showScale ? zoneBot : na, "Zone Low", color=bearCol, display=display.price_scale)
+
+// ─── POC Direction / Range table (bottom right) ──────────────────────
+inRange = not na(vah) and close <= vah and close >= val
+var table dirT = table.new(position.bottom_right, 2, 2, bgcolor=color.new(color.black, 10), border_width=1, border_color=color.new(color.gray, 40), frame_width=1, frame_color=color.new(color.gray, 40))
 if showTbl and barstate.islast
-    biasTxt = na(poc) ? "-" : close > poc ? "ABOVE POC" : "BELOW POC"
-    biasCol = na(poc) ? color.gray : close > poc ? bullCol : bearCol
-    table.cell(tbl, 0, 0, "Vol POC Auto", text_color=color.white, text_size=size.small)
-    table.cell(tbl, 1, 0, autoMode ? "AUTO" : "MANUAL", text_color=autoMode ? bullCol : color.orange, text_size=size.small)
-    table.cell(tbl, 0, 1, "Timeframe", text_color=color.silver, text_size=size.small)
-    table.cell(tbl, 1, 1, timeframe.period, text_color=color.white, text_size=size.small)
-    table.cell(tbl, 0, 2, "Range block", text_color=color.silver, text_size=size.small)
-    table.cell(tbl, 1, 2, str.tostring(blockLen) + " bars", text_color=color.white, text_size=size.small)
-    table.cell(tbl, 0, 3, "Volume surge", text_color=color.silver, text_size=size.small)
-    table.cell(tbl, 1, 3, str.tostring(surgePct, "#") + "%", text_color=color.white, text_size=size.small)
-    table.cell(tbl, 0, 4, "Volume now", text_color=color.silver, text_size=size.small)
-    table.cell(tbl, 1, 4, str.tostring(volRatio, "#") + "%", text_color=surge ? color.yellow : color.white, text_size=size.small)
-    table.cell(tbl, 0, 5, "POC", text_color=color.silver, text_size=size.small)
-    table.cell(tbl, 1, 5, na(poc) ? "-" : str.tostring(poc, format.mintick), text_color=color.white, text_size=size.small)
-    table.cell(tbl, 0, 6, "VAH / VAL", text_color=color.silver, text_size=size.small)
-    table.cell(tbl, 1, 6, na(vah) ? "-" : str.tostring(vah, format.mintick) + " / " + str.tostring(val, format.mintick), text_color=color.white, text_size=size.small)
-    table.cell(tbl, 0, 7, "Bias", text_color=color.silver, text_size=size.small)
-    table.cell(tbl, 1, 7, biasTxt, text_color=biasCol, text_size=size.small)
+    table.cell(dirT, 0, 0, "POC Direction:", text_color=color.white, text_size=size.normal)
+    table.cell(dirT, 1, 0, na(poc) ? "-" : pocBull ? "Bullish" : "Bearish", text_color=pocBull ? bullCol : bearCol, text_size=size.normal)
+    table.cell(dirT, 0, 1, "Range:", text_color=color.white, text_size=size.normal)
+    table.cell(dirT, 1, 1, na(vah) ? "-" : inRange ? "In Range" : "Out Range", text_color=inRange ? bullCol : bearCol, text_size=size.normal)
+
+// ─── Volume table (top) ──────────────────────────────────────────────
+var table volT = table.new(position.top_center, 4, 2, bgcolor=color.new(color.black, 30), border_width=1, border_color=color.new(color.gray, 70))
+if showVolT and barstate.islast
+    sessTxt = session.ismarket ? "Open" : "Closed"
+    table.cell(volT, 0, 0, "Session", text_color=color.silver, text_size=size.small)
+    table.cell(volT, 1, 0, "Cur", text_color=color.silver, text_size=size.small)
+    table.cell(volT, 2, 0, "Avg(" + str.tostring(volLen) + ")", text_color=color.silver, text_size=size.small)
+    table.cell(volT, 3, 0, "%", text_color=color.silver, text_size=size.small)
+    table.cell(volT, 0, 1, sessTxt, text_color=session.ismarket ? bullCol : color.gray, text_size=size.small)
+    table.cell(volT, 1, 1, str.tostring(volume, "#.#"), text_color=color.orange, text_size=size.small)
+    table.cell(volT, 2, 1, str.tostring(avgVol, "#.#"), text_color=color.white, text_size=size.small)
+    table.cell(volT, 3, 1, str.tostring(volRatio, "#") + "%", text_color=surge ? color.yellow : color.orange, text_size=size.small)
