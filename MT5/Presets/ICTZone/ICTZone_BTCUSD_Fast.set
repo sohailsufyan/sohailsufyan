@@ -1,4 +1,4 @@
-; ICTZoneScalperEA v1.10 - FAST: BTCUSD, every M1 candle in H1 EMA trend, 24/7 incl. weekend, max 10 open, risk 0.1%, magic 2612011
+; ICTZoneScalperEA v1.20 - SCALPING: BTCUSD, every M1 candle in H1 EMA trend, 24/7, max 10 open, risk 0.1%, spread 0.4, BE 50%, time stop 1 min, magic 2612011
 InpMode=1
 InpStrategy=1
 InpMagic=2612011
@@ -66,6 +66,7 @@ InpRiskPct=1.0
 InpFixedLot=0.0
 InpMaxSplit=5
 InpMaxTradesDay=5
+InpMaxOpenICT=1
 InpMaxDailyLossPct=3.0
 InpEquityStopPct=5.0
 InpCooldownMin=15
@@ -82,6 +83,9 @@ InpNewsCurrencies=USD
 InpNewsBefore=30
 InpNewsAfter=30
 InpFastTrend=0
+InpFastEntry=0
+InpFastEMA=21
+InpFastPullTolATR=0.10
 InpFastCandleDir=false
 InpFastUseZone=false
 InpFastMinScore=2
@@ -89,6 +93,9 @@ InpFastMaxOpen=10
 InpFastRiskPct=0.10
 InpFastSLATR=1.5
 InpFastTPATR=1.0
+InpFastBEFrac=0.5
+InpFastMaxMinutes=1
+InpFastMaxSpreadATR=0.40
 InpFastMaxTradesDay=1000
 InpFastCooldownMin=0
 InpAlertPopup=false

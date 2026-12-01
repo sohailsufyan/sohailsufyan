@@ -1,4 +1,4 @@
-# ICT Zone Scalper EA v1.10 — Guide
+# ICT Zone Scalper EA v1.20 — Guide
 
 File: `MT5/Experts/ICTZoneScalperEA.mq5` (one EA, attach once on an XAUUSD chart and once on a BTCUSD chart).
 Presets: `MT5/Presets/ICTZone/` — `ICTZone_XAUUSD.set`, `ICTZone_BTCUSD.set` (ICT), `ICTZone_XAUUSD_Fast.set`, `ICTZone_BTCUSD_Fast.set` (FAST).
@@ -35,25 +35,28 @@ Presets: `MT5/Presets/ICTZone/` — `ICTZone_XAUUSD.set`, `ICTZone_BTCUSD.set` (
 - The equity stop measures account-wide equity, so manual trades and other EAs count too. It only closes this EA's trades.
 - Use a hedging account. On a netting account, other trades on the same symbol merge with this EA's position.
 
-## FAST mode (v1.10)
+## SCALPING mode (default since v1.20)
 
-Set **Strategy = FAST every M1 candle** (or load a `_Fast` preset).
+**Strategy = FAST scalping** is now the default. ICT sweep + BOS is still available (Strategy = ICT).
 
-| What | How |
-|---|---|
-| Direction | H1 EMA21 vs EMA34 only (input `Trend` can switch to strict EMA + structure) |
-| Entry | Every closed M1 candle, market order, in the trend direction |
-| Open at once | Max 10 trades on this symbol |
-| SL / TP | 1.5 × ATR(M1) / 1.0 × ATR(M1) |
-| Risk | 0.1% of balance per trade |
-| Per day | Max 1000 trades, no cooldown |
-| Optional filters | Candle must close in the trend direction; price must be inside a zone (score ≥ 2) |
-| Still active | Daily loss 3%, equity stop 5%, spread, news, session (presets: 24 h) |
+| What | Default | Input |
+|---|---|---|
+| Direction | H1 EMA21 vs EMA34 | `Trend` (EMA only / strict) |
+| Entry | Every closed M1 candle (or only an M1 EMA21 pullback: candle touches the EMA and closes back in the trend direction) | `Entry` |
+| Open at once | 10 trades on this symbol (split parts of one entry count once) | `Max open trades at once` |
+| SL / TP | 1.5 / 1.0 × ATR(M1) | `SL x ATR(M1)`, `TP x ATR(M1)` |
+| Breakeven | After 50% of the TP distance, SL to entry + 0.1 × ATR(M1) | `Breakeven after this part of the TP distance` |
+| Time stop | **1 minute**: close if TP / SL has not been hit | `Time stop: close after N minutes` |
+| Spread | Max 0.30 × ATR(M1) (BTC preset 0.40) | `Max spread x ATR(M1) for scalping` |
+| Risk | 0.1% per trade, max 1000 trades / day | `Risk per trade`, `Max trades per day` |
+| Hours | 24 h, BTC also on weekends | `Session filter` = false |
+| Still active | Daily loss 3%, equity stop 5%, news filter | |
 
-- The `_Fast` presets use **magic 2612011**, so FAST and ICT can run on two different charts of the same symbol without blocking each other.
-- In FAST mode the 1R partial never triggers with the default TP (1.0 ATR) below 1R (1.5 ATR); trades end at TP or SL.
-- Expect many trades and a large spread cost: gold spread ≈ 0.28 vs ATR(M1) ≈ 1.5, so about 19% of every TP goes to the spread. Test on demo first.
-- 10 open trades × 0.1% = up to 1% open risk; the 3% daily loss lock can trigger in a bad hour.
+**ICT mode** now also has `ICT: max open trades at once` (default 1).
+
+**About the 1-minute time stop:** in one minute price rarely travels a full 1 × ATR(M1), so most trades will close by the time stop near entry and pay the spread. If the results are negative, try 3–5 minutes.
+
+Presets: `_Fast` = scalping (magic 2612011), without `_Fast` = ICT (magic 2612010). Both are 24 h.
 
 ## What to check on the chart first
 
