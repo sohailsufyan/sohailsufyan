@@ -191,13 +191,14 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 - Assistant v1.21: breakeven trigger **+$1**, lock +$0.20, side ki sab positions par
 - Assistant v1.22: fix – breakeven ke baad nayi position judne par purana SL hata kar naye average se breakeven; panel me struct copy hataya (compile safe)
 
-# ICTZoneScalperEA (`Experts/`) – XAUUSD / BTCUSD HTF zones + M1 sweep / BOS scalper, v1.00, 1 Dec 2026
+# ICTZoneScalperEA (`Experts/`) – XAUUSD / BTCUSD HTF zones + M1 sweep / BOS scalper, v1.10, 1 Dec 2026
 - H1 trend (EMA21/34 + last H1 BOS, closed bars) decides BUY only / SELL only
 - Zones: previous Y / 6M / Q / M / W / 3D / D OHLC + current opens (Y / 6M / Q from MN1, 3D from D1 blocks), EMA21/34 on H1 / H4 / D1, H1 Fib 50-61.8%, unfilled M15 / M5 FVGs; merged within 0.25 ATR(H1), weighted score
 - Signal: M1 / M5 liquidity sweep inside a zone with score >= 4, then M1 BOS within 10 bars; arrow + alert + push
 - Entry market or limit at the M1 FVG; SL beyond the sweep wick; TP at the next opposite zone (min R:R 2); 1R partial + breakeven + M1 swing trail
 - Risk %, split above max lot, margin check, 1 trade per symbol, max trades / day, daily loss lock, equity stop, cooldown, one trade per zone, spread / session / news filters, dashboard, debug log
-- Guide: `Guides/ICTZoneScalperEA_Guide.md`, presets: `Presets/ICTZone/` (XAUUSD, BTCUSD)
+- v1.10 FAST mode: every M1 candle in the H1 EMA trend, max 10 open, SL 1.5 / TP 1.0 x ATR(M1), risk 0.1%, optional candle / zone filters, magic 2612011 in its presets
+- Guide: `Guides/ICTZoneScalperEA_Guide.md`, presets: `Presets/ICTZone/` (XAUUSD, BTCUSD, XAUUSD_Fast, BTCUSD_Fast)
 
 # QuantDeskEA (`Experts/`) – XAUUSD + BTCUSD + ETHUSD + XAGUSD ek EA me, M1 quant desk, v1.30, 30 Nov 2026
 - Ek hi chart par lagao, EA dono symbol khud trade karta hai (broker suffix khud dhoondhta hai)

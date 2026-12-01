@@ -1,5 +1,6 @@
-; ICTZoneScalperEA v1.00 - BTCUSD: 24/7, weekend off, spread max 0.8 x ATR(M1), max SL 15 x ATR(M1)
+; ICTZoneScalperEA v1.10 - ICT: BTCUSD, 24/7 weekend off, spread 0.8, max SL 15, zone width 0.5 ATR
 InpMode=1
+InpStrategy=0
 InpMagic=2612010
 InpDeviation=30
 InpAsset=2
@@ -15,7 +16,7 @@ InpUseDay=true
 Inp3DAnchor=2024.01.01 00:00
 InpLevelPadATR=0.05
 InpMergeATR=0.25
-InpMaxZoneATR=1.50
+InpMaxZoneATR=0.50
 InpDrawLevels=true
 InpDrawZones=true
 InpWYear6M=3
@@ -80,6 +81,16 @@ InpUseNews=true
 InpNewsCurrencies=USD
 InpNewsBefore=30
 InpNewsAfter=30
+InpFastTrend=0
+InpFastCandleDir=false
+InpFastUseZone=false
+InpFastMinScore=2
+InpFastMaxOpen=10
+InpFastRiskPct=0.10
+InpFastSLATR=1.5
+InpFastTPATR=1.0
+InpFastMaxTradesDay=1000
+InpFastCooldownMin=0
 InpAlertPopup=true
 InpAlertPush=true
 InpDrawArrows=true

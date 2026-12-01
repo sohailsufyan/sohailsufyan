@@ -26,6 +26,11 @@
 //|     SL beyond the sweep wick + spread + 0.1 x ATR(M1). TP at the next opposite zone
 //|     (or fixed R). Trade skipped if R:R < InpMinRR. At 1R: partial close + breakeven,
 //|     then the SL trails behind confirmed M1 swings.
+//|  9. FAST MODE (InpStrategy = FAST, v1.10): on every closed M1 candle, enter in the H1 trend
+//|     direction (EMA21/34 only by default, or the strict trend). Up to InpFastMaxOpen trades
+//|     open at once, SL / TP = ATR(M1) multiples, small risk per trade. Optional filters:
+//|     candle must close in the trend direction, price must be inside a zone. All protections
+//|     (daily loss, equity stop, spread, session, news) still apply.
 //|
 //| ASSUMPTIONS
 //|  - Analysis uses closed bars only (index >= 1). A fractal at bar k with N bars per side
@@ -55,7 +60,7 @@
 //|    Tester because the calendar is not available there.
 //+------------------------------------------------------------------+
 #property copyright   "ICTZoneScalperEA"
-#property version     "1.00"
+#property version     "1.10"
 #property description "HTF key-level zones + M1 liquidity sweep / BOS scalper for XAUUSD and BTCUSD"
 
 #include <Trade/Trade.mqh>
@@ -81,10 +86,13 @@ enum ENUM_RUN_MODE   { MODE_SIGNALS = 0, MODE_AUTO = 1 };
 enum ENUM_ENTRY_TYPE { ENTRY_MARKET = 0, ENTRY_LIMIT_FVG = 1 };
 enum ENUM_TP_MODE    { TP_ZONE = 0, TP_FIXED_R = 1 };
 enum ENUM_ASSET      { ASSET_AUTO = 0, ASSET_GOLD = 1, ASSET_CRYPTO = 2, ASSET_OTHER = 3 };
+enum ENUM_STRATEGY   { STRAT_ICT = 0, STRAT_FAST = 1 };
+enum ENUM_FAST_TREND { FTREND_EMA = 0, FTREND_STRICT = 1 };
 
 //==================== INPUTS ====================
 input group "=== General ==="
 input ENUM_RUN_MODE   InpMode              = MODE_AUTO;      // Mode: signals only / auto trade
+input ENUM_STRATEGY   InpStrategy          = STRAT_ICT;      // Strategy: ICT sweep + BOS / FAST every M1 candle
 input long            InpMagic             = 2612010;        // Magic number
 input int             InpDeviation         = 30;             // Max slippage (points)
 input ENUM_ASSET      InpAsset             = ASSET_AUTO;     // Asset type (decides the session filter)
@@ -184,6 +192,18 @@ input string          InpNewsCurrencies    = "USD";          // Currencies (comm
 input int             InpNewsBefore        = 30;             // Minutes before news
 input int             InpNewsAfter         = 30;             // Minutes after news
 
+input group "=== Fast mode (Strategy = FAST) ==="
+input ENUM_FAST_TREND InpFastTrend         = FTREND_EMA;     // Trend: H1 EMA21/34 only / strict (EMA + structure)
+input bool            InpFastCandleDir     = false;          // Only if the M1 candle closed in the trend direction
+input bool            InpFastUseZone       = false;          // Only if price is inside a zone
+input int             InpFastMinScore      = 2;              // Zone filter: min zone score
+input int             InpFastMaxOpen       = 10;             // Max open trades at once (this symbol)
+input double          InpFastRiskPct       = 0.10;           // Risk per trade (% of balance)
+input double          InpFastSLATR         = 1.5;            // SL x ATR(M1)
+input double          InpFastTPATR         = 1.0;            // TP x ATR(M1)
+input int             InpFastMaxTradesDay  = 1000;           // Max trades per day
+input int             InpFastCooldownMin   = 0;              // Cooldown after a loss (minutes, 0 = off)
+
 input group "=== Alerts & display ==="
 input bool            InpAlertPopup        = true;           // Alert popup on signal
 input bool            InpAlertPush         = true;           // Push notification on signal
@@ -214,7 +234,12 @@ LevelT          gLv[];
 int             gNLv = 0;
 double          gEmaF[3], gEmaS[3];
 double          gAtrH1 = 0, gAtrM1 = 0, gAtrM5 = 0, gAtrM15 = 0;
-int             gH1Trend = 0, gH1Struct = 0;
+int             gH1Trend = 0, gH1Struct = 0, gH1TrendEMA = 0;
+int             gFastDir = 0, gFastScore = 0, gFastN = 0, gFastIdx = 0;
+bool            gFastPlanned = false;
+double          gFastLots[MAXCHUNK];
+double          gFastSL = 0, gFastTP = 0;
+datetime        gFastLastEntry = 0;
 datetime        gH1BosT = 0;
 double          gH1SH = 0, gH1SL = 0;
 bool            gFibOK = false;
@@ -272,6 +297,9 @@ double FreezeDist() { return (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FRE
 double Spread()     { return SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID); }
 string Px(double p) { return DoubleToString(p, _Digits); }
 string Dir(int d)   { return d > 0 ? "BUY" : (d < 0 ? "SELL" : "-"); }
+
+// trend used by the active strategy
+int StratTrend() { return (InpStrategy == STRAT_FAST && InpFastTrend == FTREND_EMA) ? gH1TrendEMA : gH1Trend; }
 
 double NormVolDown(double v)
   {
@@ -726,6 +754,7 @@ void AnalyzeH1()
    gH1SL = nsl > 0 ? slP[nsl - 1] : 0;
    bool emaUp = gEmaF[0] > gEmaS[0], emaDn = gEmaF[0] < gEmaS[0];
    gH1Trend = (emaUp && st == 1) ? 1 : ((emaDn && st == -1) ? -1 : 0);
+   gH1TrendEMA = emaUp ? 1 : (emaDn ? -1 : 0);
    // Fibonacci: last confirmed H1 leg in the trend direction
    gFibOK = false;
    if(gH1Trend > 0 && nsh > 0)
@@ -820,12 +849,12 @@ bool UpdateH1()
       gEmaS[t] = es[t];
      }
    gAtrH1 = a;
-   int oldTrend = gH1Trend;
+   int oldTrend = StratTrend();
    AnalyzeH1();
    gT_H1 = h0;
    gH1OK = true;
    gZonesDirty = true;
-   if(oldTrend != gH1Trend) PrintFormat("H1 trend now %s", gH1Trend > 0 ? "UP" : (gH1Trend < 0 ? "DOWN" : "UNCLEAR"));
+   if(oldTrend != StratTrend()) PrintFormat("H1 trend now %s", StratTrend() > 0 ? "UP" : (StratTrend() < 0 ? "DOWN" : "UNCLEAR"));
    DrawLevels();
    DrawFib();
    return true;
@@ -1585,26 +1614,76 @@ void UpdateM1()
   {
    datetime t1 = iTime(_Symbol, PERIOD_M1, 0);
    if(t1 == 0 || t1 == gT_M1) return;
-   if(!gLevelsOK || !gH1OK || gNZone == 0) return;
+   if(!gH1OK) return;
+   bool needZones = InpStrategy == STRAT_ICT || InpFastUseZone;
+   if(needZones && (!gLevelsOK || gNZone == 0)) return;
    if(CopyRates(_Symbol, PERIOD_M1, 0, 200, gM1) < 60) return;
    double a = 0;
    if(!GetBuf(gHAtrM1, 1, a) || a <= 0) return;
    gAtrM1 = a;
    gT_M1 = t1;
    gHistDirty = true;
-   SignalCheck();
+   if(InpStrategy == STRAT_FAST) FastCheck();
+   else SignalCheck();
   }
 
 //==================== TRADING ====================
-double LotForRisk(double slDist)
+double LotForRisk(double slDist, double pct)
   {
    double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
    double tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
    if(tv <= 0) tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
    if(ts <= 0 || tv <= 0 || slDist <= 0) return 0;
-   double risk = AccountInfoDouble(ACCOUNT_BALANCE) * InpRiskPct / 100.0;
+   double risk = AccountInfoDouble(ACCOUNT_BALANCE) * pct / 100.0;
    double lossPerLot = slDist / ts * tv;
    return lossPerLot > 0 ? risk / lossPerLot : 0;
+  }
+
+// margin, volume limit, broker min / max and split into orders (max InpMaxSplit)
+bool SizeLots(double total, bool buy, double entry, double &lots[], int &n, double &used, string &why)
+  {
+   double vmin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double vmax = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   double m1 = 0;
+   n = 0;
+   used = 0;
+   if(!OrderCalcMargin(buy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, _Symbol, 1.0, entry, m1) || m1 <= 0)
+     {
+      why = "margin calculation failed";
+      return false;
+     }
+   double byMargin = AccountInfoDouble(ACCOUNT_MARGIN_FREE) * 0.95 / m1;
+   if(total > byMargin)
+     {
+      PrintFormat("Lot %.2f reduced to %.2f (free margin)", total, byMargin);
+      total = byMargin;
+     }
+   double vlim = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_LIMIT);
+   if(vlim > 0 && total > vlim) total = vlim;
+   total = NormVolDown(total);
+   if(total < vmin)
+     {
+      why = StringFormat("lot %.4f below broker min %.4f (risk too small for this SL)", total, vmin);
+      return false;
+     }
+   int maxSplit = InpMaxSplit < 1 ? 1 : (InpMaxSplit > MAXCHUNK ? MAXCHUNK : InpMaxSplit);
+   double rem = total;
+   while(rem >= vmin - 1e-9 && n < maxSplit)
+     {
+      double c = NormVolDown(vmax > 0 ? MathMin(vmax, rem) : rem);
+      if(c < vmin) break;
+      lots[n] = c;
+      n++;
+      rem = NormVolDown(rem - c);
+     }
+   if(n == 0)
+     {
+      why = "lot could not be split into valid orders";
+      return false;
+     }
+   if(rem >= vmin) PrintFormat("Lot capped by max split orders: %.2f not used", rem);
+   used = total - rem;
+   return true;
   }
 
 // 0 = ok, 1 = wait (retry next tick), 2 = rejected
@@ -1766,52 +1845,15 @@ bool PlanTrade(const SignalT &sg, string &why)
       return false;
      }
    // lot
-   double vmin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
-   double vmax = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
-   double total = InpFixedLot > 0 ? InpFixedLot : LotForRisk(slDist);
-   double m1 = 0;
-   if(!OrderCalcMargin(buy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, _Symbol, 1.0, entry, m1) || m1 <= 0)
-     {
-      why = "margin calculation failed";
-      return false;
-     }
-   double byMargin = AccountInfoDouble(ACCOUNT_MARGIN_FREE) * 0.95 / m1;
-   if(total > byMargin)
-     {
-      PrintFormat("Lot %.2f reduced to %.2f (free margin)", total, byMargin);
-      total = byMargin;
-     }
-   double vlim = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_LIMIT);
-   if(vlim > 0 && total > vlim) total = vlim;
-   total = NormVolDown(total);
-   if(total < vmin)
-     {
-      why = StringFormat("lot %.4f below broker min %.4f (risk too small for this SL)", total, vmin);
-      return false;
-     }
-   int maxSplit = InpMaxSplit < 1 ? 1 : (InpMaxSplit > MAXCHUNK ? MAXCHUNK : InpMaxSplit);
-   gPlanN = 0;
-   double rem = total;
-   while(rem >= vmin - 1e-9 && gPlanN < maxSplit)
-     {
-      double c = NormVolDown(vmax > 0 ? MathMin(vmax, rem) : rem);
-      if(c < vmin) break;
-      gPlanLots[gPlanN] = c;
-      gPlanN++;
-      rem = NormVolDown(rem - c);
-     }
-   if(gPlanN == 0)
-     {
-      why = "lot could not be split into valid orders";
-      return false;
-     }
-   if(rem >= vmin) PrintFormat("Lot capped by max split orders: %.2f not used", rem);
+   double total = InpFixedLot > 0 ? InpFixedLot : LotForRisk(slDist, InpRiskPct);
+   double used = 0;
+   if(!SizeLots(total, buy, entry, gPlanLots, gPlanN, used, why)) return false;
    gPlanEntry = entry;
    gPlanSL = NormP(sl);
    gPlanTP = NormP(tp);
    gPlanRR = rr;
    PrintFormat("Plan %s %s: entry %s SL %s TP %s (%s) R:R %.2f lots %.2f in %d order(s)", Dir(sg.dir),
-               gPlanLimit ? "LIMIT" : "MARKET", Px(entry), Px(gPlanSL), Px(gPlanTP), tpSrc, rr, total - rem, gPlanN);
+               gPlanLimit ? "LIMIT" : "MARKET", Px(entry), Px(gPlanSL), Px(gPlanTP), tpSrc, rr, used, gPlanN);
    return true;
   }
 
@@ -1901,6 +1943,164 @@ void TryEntry()
                gPlanN, Px(gPlanSL), Px(gPlanTP), gPlanRR);
   }
 
+//==================== FAST MODE ====================
+// 0 = ok, 1 = wait (retry this bar), 2 = skip this bar
+int FastCan(string &why)
+  {
+   if(gPaused)
+     {
+      why = "paused";
+      return 2;
+     }
+   if(gLock != 0)
+     {
+      why = gLock == 1 ? "daily loss lock" : "equity stop lock";
+      return 2;
+     }
+   if(StratTrend() != gFastDir)
+     {
+      why = "H1 trend changed";
+      return 2;
+     }
+   string w = "";
+   if(!SessionOK(w))
+     {
+      why = w;
+      return 2;
+     }
+   if(NewsBlock(w))
+     {
+      why = w;
+      return 2;
+     }
+   if(gTradesToday >= InpFastMaxTradesDay)
+     {
+      why = StringFormat("max trades per day (%d) reached", InpFastMaxTradesDay);
+      return 2;
+     }
+   if(CountMine() >= InpFastMaxOpen)
+     {
+      why = StringFormat("max open trades (%d)", InpFastMaxOpen);
+      return 2;
+     }
+   if(InpFastCooldownMin > 0 && gLastLoss > 0 && TimeCurrent() - gLastLoss < (long)InpFastCooldownMin * 60)
+     {
+      why = StringFormat("cooldown after a loss (%d min)", InpFastCooldownMin);
+      return 2;
+     }
+   double sp = Spread();
+   if(gAtrM1 > 0 && sp > InpMaxSpreadATR * gAtrM1)
+     {
+      why = StringFormat("spread %s > max %s", Px(sp), Px(InpMaxSpreadATR * gAtrM1));
+      return 1;
+     }
+   return 0;
+  }
+
+// called once per closed M1 candle
+void FastCheck()
+  {
+   gFastDir = 0;
+   gFastPlanned = false;
+   int dir = StratTrend();
+   string why = "";
+   int score = 0;
+   if(dir == 0) why = "H1 trend unclear";
+   else
+      if(InpFastCandleDir && (dir > 0 ? gM1[1].close <= gM1[1].open : gM1[1].close >= gM1[1].open))
+         why = "M1 candle closed against the trend";
+      else
+         if(InpFastUseZone)
+           {
+            int z = ZoneAt(gM1[1].close);
+            if(z < 0 || gZone[z].score < InpFastMinScore) why = StringFormat("price not inside a zone with score >= %d", InpFastMinScore);
+            else score = gZone[z].score;
+           }
+   if(InpDebug)
+      PrintFormat("[DBG %s] FAST | H1 %s trend %s | M1 close %s | %s", TimeToString(gM1[1].time, TIME_MINUTES),
+                  InpFastTrend == FTREND_EMA ? "EMA" : "strict", dir > 0 ? "UP" : (dir < 0 ? "DOWN" : "UNCLEAR"),
+                  Px(gM1[1].close), why == "" ? (InpMode == MODE_AUTO ? "entry " + Dir(dir) : "signal " + Dir(dir) + " (signals only)") : "skip: " + why);
+   if(why != "")
+     {
+      gLastReject = why;
+      return;
+     }
+   if(InpMode != MODE_AUTO) return;
+   gFastDir = dir;
+   gFastScore = score;
+   FastTry();
+  }
+
+// every tick while the current M1 bar still allows the entry
+void FastTry()
+  {
+   if(gFastDir == 0) return;
+   if(iTime(_Symbol, PERIOD_M1, 0) != gT_M1)
+     {
+      gFastDir = 0;
+      return;
+     }
+   bool buy = gFastDir > 0;
+   if(!gFastPlanned)
+     {
+      string why = "";
+      int c = FastCan(why);
+      if(c == 1)
+        {
+         gLastReject = "waiting: " + why;
+         return;
+        }
+      if(c == 2)
+        {
+         gFastDir = 0;
+         gLastReject = why;
+         if(InpDebug) Print("[DBG] FAST skip: ", why);
+         return;
+        }
+      double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK), bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      if(ask <= 0 || bid <= 0 || gAtrM1 <= 0) return;
+      double sp = ask - bid;
+      double slD = InpFastSLATR * gAtrM1, tpD = InpFastTPATR * gAtrM1;
+      double minStop = StopsDist() + Pt() + sp;
+      if(slD < minStop) slD = minStop;
+      if(tpD < StopsDist() + Pt()) tpD = StopsDist() + Pt();
+      double entry = buy ? ask : bid;
+      double total = InpFixedLot > 0 ? InpFixedLot : LotForRisk(slD, InpFastRiskPct);
+      double used = 0;
+      if(!SizeLots(total, buy, entry, gFastLots, gFastN, used, why))
+        {
+         gFastDir = 0;
+         Reject("FAST: " + why);
+         return;
+        }
+      gFastSL = NormP(buy ? entry - slD : entry + slD);
+      gFastTP = NormP(buy ? entry + tpD : entry - tpD);
+      gFastIdx = 0;
+      gFastPlanned = true;
+     }
+   string cm = StringFormat("ICTZS F%s", buy ? "B" : "S");
+   for(int c = gFastIdx; c < gFastN; c++)
+     {
+      bool ok = buy ? trade.Buy(gFastLots[c], _Symbol, 0.0, gFastSL, gFastTP, cm) : trade.Sell(gFastLots[c], _Symbol, 0.0, gFastSL, gFastTP, cm);
+      uint rc = trade.ResultRetcode();
+      if(ok && (rc == TRADE_RETCODE_DONE || rc == TRADE_RETCODE_DONE_PARTIAL || rc == TRADE_RETCODE_PLACED))
+        {
+         gFastIdx = c + 1;
+         continue;
+        }
+      PrintFormat("FAST order %d/%d failed: %u %s", c + 1, gFastN, rc, trade.ResultRetcodeDescription());
+      if(Transient(rc)) return;
+      gFastDir = 0;
+      Reject(StringFormat("FAST: broker rejected the order (%u %s)", rc, trade.ResultRetcodeDescription()));
+      return;
+     }
+   gFastDir = 0;
+   gFastLastEntry = TimeCurrent();
+   gHistDirty = true;
+   gLastReject = "-";
+   if(InpDebug) PrintFormat("[DBG] FAST %s placed: %d order(s), SL %s TP %s", buy ? "BUY" : "SELL", gFastN, Px(gFastSL), Px(gFastTP));
+  }
+
 //==================== MANAGEMENT ====================
 bool ModifySL(ulong tk, bool buy, double nsl, double sl, double tp, double bid, double ask)
   {
@@ -1939,7 +2139,7 @@ void ManagePositions()
       double tp = PositionGetDouble(POSITION_TP);
       double vol = PositionGetDouble(POSITION_VOLUME);
       string tks = IntegerToString((long)tk);
-      if(InpCloseOnTrendFlip && gH1OK && gH1Trend == (buy ? -1 : 1))
+      if(InpCloseOnTrendFlip && gH1OK && StratTrend() == (buy ? -1 : 1))
         {
          if(trade.PositionClose(tk)) PrintFormat("Closed #%s: H1 trend flipped", tks);
          else PrintFormat("Close #%s failed: %u %s", tks, trade.ResultRetcode(), trade.ResultRetcodeDescription());
@@ -2006,7 +2206,7 @@ void ManagePending()
       string reason = "";
       if(TimeCurrent() - setup >= (long)InpLimitCancelBars * 60) reason = StringFormat("not filled in %d M1 bars", InpLimitCancelBars);
       else
-         if(gH1OK && gH1Trend != (buy ? 1 : -1)) reason = "H1 trend changed";
+         if(gH1OK && StratTrend() != (buy ? 1 : -1)) reason = "H1 trend changed";
          else
             if(gLock != 0 || gPaused) reason = "lock / paused";
       if(reason == "") continue;
@@ -2101,7 +2301,7 @@ void Panel(bool force)
       ObjectSetInteger(0, bg, OBJPROP_CORNER, CORNER_LEFT_UPPER);
       ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, InpPanelX);
       ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, InpPanelY);
-      ObjectSetInteger(0, bg, OBJPROP_XSIZE, 640);
+      ObjectSetInteger(0, bg, OBJPROP_XSIZE, 720);
       ObjectSetInteger(0, bg, OBJPROP_YSIZE, PLINES * 16 + 40);
       ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, C'18,22,30');
       ObjectSetInteger(0, bg, OBJPROP_BORDER_TYPE, BORDER_FLAT);
@@ -2111,10 +2311,12 @@ void Panel(bool force)
      }
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    string mode = InpMode == MODE_AUTO ? (gPaused ? "AUTO (PAUSED)" : "AUTO TRADE") : "SIGNALS ONLY";
-   PLabel(0, StringFormat("ICT ZONE SCALPER | %s | %s | magic %s", _Symbol, mode, IntegerToString(InpMagic)), clrOrange);
-   string tr = gH1Trend > 0 ? "UP (BUY only)" : (gH1Trend < 0 ? "DOWN (SELL only)" : "UNCLEAR (no trades)");
-   color tc = gH1Trend > 0 ? clrLime : (gH1Trend < 0 ? clrTomato : clrGold);
-   PLabel(1, StringFormat("H1 trend: %s | EMA21 %s / EMA34 %s | last BOS %s", tr, Px(gEmaF[0]), Px(gEmaS[0]),
+   bool fast = InpStrategy == STRAT_FAST;
+   PLabel(0, StringFormat("ICT ZONE SCALPER | %s | %s | %s | magic %s", _Symbol, fast ? "FAST" : "ICT", mode, IntegerToString(InpMagic)), clrOrange);
+   int stt = StratTrend();
+   string tr = stt > 0 ? "UP (BUY only)" : (stt < 0 ? "DOWN (SELL only)" : "UNCLEAR (no trades)");
+   color tc = stt > 0 ? clrLime : (stt < 0 ? clrTomato : clrGold);
+   PLabel(1, StringFormat("H1 trend%s: %s | EMA21 %s / EMA34 %s | last BOS %s", (fast && InpFastTrend == FTREND_EMA) ? " (EMA)" : "", tr, Px(gEmaF[0]), Px(gEmaS[0]),
                           gH1Struct > 0 ? "up" : (gH1Struct < 0 ? "down" : "-")), tc);
    PLabel(2, gFibOK ? StringFormat("Fib zone: %s - %s (leg %s -> %s)", Px(gFibLo), Px(gFibHi), Px(gLegA), Px(gLegB)) : "Fib zone: none", clrSilver);
    PLabel(3, "Support   : " + ZoneText(NearestZone(1, bid)), clrMediumSeaGreen);
@@ -2122,8 +2324,13 @@ void Panel(bool force)
    double sp = ask - bid;
    PLabel(5, StringFormat("Spread %s (max %s) | ATR H1 %s | ATR M1 %s | zones %d", Px(sp), Px(InpMaxSpreadATR * gAtrM1),
                           Px(gAtrH1), Px(gAtrM1), gNZone), (gAtrM1 > 0 && sp > InpMaxSpreadATR * gAtrM1) ? clrTomato : clrSilver);
-   PLabel(6, gSw.on ? StringFormat("Sweep: %s on M%d, wick %s, level %s, %d/%d bars, zone score %d", Dir(gSw.dir), gSw.tf,
-                                   Px(gSw.extreme), Px(gSw.ref), gSw.bars, InpBOSWithinBars, gSw.zscore) : "Sweep: none", clrSilver);
+   if(fast)
+      PLabel(6, StringFormat("Fast: open %d/%d | risk %.2f%% | SL %.1f / TP %.1f ATR | candle %s | zone %s | last %s",
+                             CountMine(), InpFastMaxOpen, InpFastRiskPct, InpFastSLATR, InpFastTPATR, InpFastCandleDir ? "on" : "off",
+                             InpFastUseZone ? "on" : "off", gFastLastEntry > 0 ? TimeToString(gFastLastEntry, TIME_MINUTES) : "-"), clrSilver);
+   else
+      PLabel(6, gSw.on ? StringFormat("Sweep: %s on M%d, wick %s, level %s, %d/%d bars, zone score %d", Dir(gSw.dir), gSw.tf,
+                                      Px(gSw.extreme), Px(gSw.ref), gSw.bars, InpBOSWithinBars, gSw.zscore) : "Sweep: none", clrSilver);
    PLabel(7, gLastSig.on ? StringFormat("Last signal: %s %s score %d | signals today %d", TimeToString(gLastSig.t, TIME_DATE | TIME_MINUTES),
                                         Dir(gLastSig.dir), gLastSig.score, gSignalsToday)
           : StringFormat("Last signal: - | signals today %d", gSignalsToday), clrWhite);
@@ -2133,7 +2340,8 @@ void Panel(bool force)
    string cd = "-";
    if(InpCooldownMin > 0 && gLastLoss > 0 && TimeCurrent() - gLastLoss < (long)InpCooldownMin * 60)
       cd = IntegerToString((int)(((long)gLastLoss + (long)InpCooldownMin * 60 - (long)TimeCurrent()) / 60) + 1) + " min";
-   PLabel(9, StringFormat("Today P/L %+.2f (%+.2f%%) | trades %d/%d | cooldown %s", dayPL, pct, gTradesToday, InpMaxTradesDay, cd),
+   PLabel(9, StringFormat("Today P/L %+.2f (%+.2f%%) | trades %d/%d | cooldown %s", dayPL, pct, gTradesToday,
+                          fast ? InpFastMaxTradesDay : InpMaxTradesDay, cd),
           dayPL >= 0 ? clrLime : clrTomato);
    string lk = gLock == 1 ? "DAILY LOSS LOCK" : (gLock == 2 ? "EQUITY STOP" : "none");
    string w = "";
@@ -2158,7 +2366,8 @@ int OnInit()
    if((InpRiskPct <= 0 && InpFixedLot <= 0) || InpSwingH1 < 1 || InpSwingM15 < 1 || InpSwingM5 < 1 || InpSwingM1 < 1 ||
       InpFibA <= 0 || InpFibB <= InpFibA || (InpFibUse786 && InpFib786 <= InpFibB) || InpMinSLATR <= 0 ||
       InpMaxSLATR <= InpMinSLATR || InpMinRR <= 0 || InpFixedRR <= 0 || InpEMAFast < 1 || InpEMASlow <= InpEMAFast ||
-      InpBOSWithinBars < 1 || InpLimitCancelBars < 1 || InpMergeATR < 0 || InpMaxZoneATR <= 0 || InpH1Lookback < 50)
+      InpBOSWithinBars < 1 || InpLimitCancelBars < 1 || InpMergeATR < 0 || InpMaxZoneATR <= 0 || InpH1Lookback < 50 ||
+      InpFastMaxOpen < 1 || (InpFastRiskPct <= 0 && InpFixedLot <= 0) || InpFastSLATR <= 0 || InpFastTPATR <= 0 || InpFastMaxTradesDay < 1)
      {
       Print("Inputs invalid: check risk / lot, swings >= 1, Fib A < B (< 78.6), min SL < max SL, R values > 0, EMA fast < slow");
       return(INIT_PARAMETERS_INCORRECT);
@@ -2213,8 +2422,8 @@ int OnInit()
    ZeroMemory(gPendSig);
    gDayKey = -1;
    CheckDay();
-   PrintFormat("ICTZoneScalperEA started on %s | asset %s | mode %s | digits %d | tick size %s | min lot %.4f | max lot %.2f | step %.4f",
-               _Symbol, gAsset == ASSET_GOLD ? "GOLD" : (gAsset == ASSET_CRYPTO ? "CRYPTO" : "OTHER"),
+   PrintFormat("ICTZoneScalperEA started on %s | strategy %s | asset %s | mode %s | digits %d | tick size %s | min lot %.4f | max lot %.2f | step %.4f",
+               _Symbol, InpStrategy == STRAT_FAST ? "FAST" : "ICT", gAsset == ASSET_GOLD ? "GOLD" : (gAsset == ASSET_CRYPTO ? "CRYPTO" : "OTHER"),
                InpMode == MODE_AUTO ? "AUTO" : "SIGNALS", _Digits, DoubleToString(TickSize(), _Digits),
                SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN), SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX),
                SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP));
@@ -2256,6 +2465,7 @@ void OnTick()
    if(gZonesDirty) BuildZones();
    UpdateM1();
    TryEntry();
+   FastTry();
    ManagePositions();
    ManagePending();
    Panel(false);
