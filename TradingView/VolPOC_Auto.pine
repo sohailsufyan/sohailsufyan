@@ -41,17 +41,10 @@ pocCol  = input.color(color.new(color.gray, 15), "POC Line", group=grpV)
 
 // ─── Auto presets by timeframe ───────────────────────────────────────
 // Block ≈ one trading session / day for the timeframe; stricter surge on fast charts.
+// 1m=60 (1h) | 3m=40 (2h) | 5m=48 (4h) | 15m=32 (8h) | 30m=16 (8h) | 1h=24 (1d)
+// 2h=12 (1d) | 4h=12 (2d) | 12h=10 (5d) | D=20 (1 month) | W and above=13 (1 quarter)
 tfSec = timeframe.in_seconds(timeframe.period)
-autoBlock = tfSec <= 60 ? 60 :        // 1m  -> 1 hour
-            tfSec <= 180 ? 40 :       // 3m  -> 2 hours
-            tfSec <= 300 ? 48 :       // 5m  -> 4 hours
-            tfSec <= 900 ? 32 :       // 15m -> 8 hours (one session)
-            tfSec <= 1800 ? 16 :      // 30m -> 8 hours (one session)
-            tfSec <= 3600 ? 24 :      // 1h  -> 1 day
-            tfSec <= 7200 ? 12 :      // 2h  -> 1 day
-            tfSec <= 14400 ? 12 :     // 4h  -> 2 days
-            tfSec <= 43200 ? 10 :     // 12h -> 5 days
-            tfSec <= 86400 ? 20 : 13  // D   -> 1 month, W+ -> 1 quarter
+autoBlock = tfSec <= 60 ? 60 : tfSec <= 180 ? 40 : tfSec <= 300 ? 48 : tfSec <= 900 ? 32 : tfSec <= 1800 ? 16 : tfSec <= 3600 ? 24 : tfSec <= 7200 ? 12 : tfSec <= 14400 ? 12 : tfSec <= 43200 ? 10 : tfSec <= 86400 ? 20 : 13
 autoSurge = tfSec <= 60 ? 160.0 : tfSec <= 300 ? 150.0 : tfSec <= 1800 ? 140.0 : 150.0
 
 blockLen = autoMode ? autoBlock : mBlock
