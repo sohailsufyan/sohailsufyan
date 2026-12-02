@@ -4,7 +4,7 @@
 //|         Standard USD Hedging Account | No Hard SL/TP | Profit-Only|
 //+------------------------------------------------------------------+
 #property copyright "Gold M1 Hedge-Fund Style Scalper"
-#property version   "1.03"
+#property version   "1.04"
 #property description "M1 Primary Gold Scalper: Independent Trend Pyramiding, $5 Fixed-Lot DCA, Dynamic Hedge, Capital-Adaptive Virtual Trailing, Strict Slippage-Safe Profit-Only Exits."
 
 #include <Trade\Trade.mqh>
@@ -63,12 +63,8 @@ input double                  InpDCAStepUSD           = 5.00;              // DC
 input int                     InpMaxDCAOrders         = 20;                // Max DCA Orders Per Side
 input double                  InpDCABasketProfitUSD   = 10.00;             // Min Retracement Profit ($) to Trail/Close DCA Basket
 
-input group "=== 5. Engine C: Dynamic Hedge & Profit-Offset ==="
-input bool                    InpUseAutoHedge         = true;              // Enable Dynamic Auto-Hedge
-input int                     InpHedgeTriggerDCALevel = 3;                 // Trigger Hedge After X DCA Levels
-input double                  InpHedgeTriggerUSD      = 15.00;             // OR Trigger Hedge After $ Price Adverse Move
+input group "=== 5. Manual Hedge Button & Profit-Offset (auto hedge removed in v1.04 - Recovery Manager hedges) ==="
 input double                  InpHedgeLotRatio        = 0.50;              // Hedge Lot Ratio of Net Imbalance (0.50 = 50%)
-input int                     InpMaxHedgeOrders       = 5;                 // Max Active Hedge Orders
 input bool                    InpUseProfitOffset      = false;             // Profit-Offset Pruning (OFF by default: never close single losing leg early)
 input double                  InpOffsetMinNetUSD      = 1000.00;           // Min Net Profit Buffer ($) if Offset Pruning is ON
 
@@ -99,7 +95,6 @@ input bool                    InpShowDashboard        = true;              // Sh
 
 input group "=== 9. Optional Extras (defaults = original v1.01 behaviour) ==="
 input bool                    InpSignalOnClosedBar    = false;             // Engine A: read signals on closed M1 bar (true) or live bar (false)
-input bool                    InpHedgeIncludeTrend    = false;             // Engine C: count Trend lots too when sizing/triggering hedge
 input double                  InpEquityStopPct        = 0.0;               // Equity stop: close all EA trades at this % below balance (0 = OFF)
 
 input group "=== 10. Smart DCA (v1.03 - always ON, DCA never pauses) ==="
@@ -244,7 +239,7 @@ int OnInit()
    if(InpShowDashboard)
       CreateDashboard();
 
-   Print("Gold M1 HedgeFund Scalper v1.03 initialized on ", _Symbol, " (No Hard SL/TP | Strict Profit-Only Exit).");
+   Print("Gold M1 HedgeFund Scalper v1.04 initialized on ", _Symbol, " (No Hard SL/TP | Strict Profit-Only Exit).");
    return(INIT_SUCCEEDED);
   }
 
@@ -314,9 +309,7 @@ void OnTick()
       // Engine B: Independent $5 Fixed-Lot DCA Engine
       ManageEngineB_FixedLotDCA();
 
-      // Engine C: Dynamic Delta-Hedge Engine
-      if(InpUseAutoHedge)
-         ManageEngineC_DynamicHedge();
+      // Engine C (auto hedge) removed in v1.04 - hedging is done by RecoveryHedgeManager
      }
 
    if(InpShowDashboard)
@@ -604,68 +597,6 @@ void ManageEngineB_FixedLotDCA()
          double lot = InpDCALot * ExposureFactor(net, -1);
          if(OpenOrderNoSLTP(ORDER_TYPE_SELL, lot, InpMagicDCA, StringFormat("DCA_Sell_L%d", sellDCA.count + 1)))
             g_lastDCASellBar = m1Bar;
-        }
-     }
-  }
-
-//+------------------------------------------------------------------+
-//| ENGINE C: Dynamic Delta-Hedge Manager                            |
-//+------------------------------------------------------------------+
-void ManageEngineC_DynamicHedge()
-  {
-   SBasketStats buyDCA, sellDCA, buyHedge, sellHedge, buyTr, sellTr;
-   GetBasketStats(InpMagicDCA,   POSITION_TYPE_BUY,  buyDCA);
-   GetBasketStats(InpMagicDCA,   POSITION_TYPE_SELL, sellDCA);
-   GetBasketStats(InpMagicHedge, POSITION_TYPE_BUY,  buyHedge);
-   GetBasketStats(InpMagicHedge, POSITION_TYPE_SELL, sellHedge);
-   GetBasketStats(InpMagicTrend, POSITION_TYPE_BUY,  buyTr);
-   GetBasketStats(InpMagicTrend, POSITION_TYPE_SELL, sellTr);
-
-   // v1.02 option: treat Trend + DCA as one exposure per side when sizing / triggering the hedge
-   if(InpHedgeIncludeTrend)
-     {
-      if(buyTr.count > 0)
-        {
-         buyDCA.totalLots += buyTr.totalLots;
-         buyDCA.highestPrice = MathMax(buyDCA.highestPrice, buyTr.highestPrice);
-         buyDCA.count += buyTr.count;
-        }
-      if(sellTr.count > 0)
-        {
-         sellDCA.totalLots += sellTr.totalLots;
-         sellDCA.lowestPrice = MathMin(sellDCA.lowestPrice, sellTr.lowestPrice);
-         sellDCA.count += sellTr.count;
-        }
-     }
-
-   int totalHedges = buyHedge.count + sellHedge.count;
-   if(totalHedges >= InpMaxHedgeOrders)
-      return;
-
-   double bid = g_sym.Bid();
-   double ask = g_sym.Ask();
-
-   if(buyDCA.count > 0)
-     {
-      double adverseBuyMove = buyDCA.highestPrice - bid;
-      if((buyDCA.count >= InpHedgeTriggerDCALevel || adverseBuyMove >= InpHedgeTriggerUSD) &&
-         sellHedge.totalLots < buyDCA.totalLots * InpHedgeLotRatio)
-        {
-         double neededLot = (buyDCA.totalLots * InpHedgeLotRatio) - sellHedge.totalLots;
-         if(neededLot >= g_sym.LotsMin())
-            OpenOrderNoSLTP(ORDER_TYPE_SELL, neededLot, InpMagicHedge, "Hedge_Sell_Auto");
-        }
-     }
-
-   if(sellDCA.count > 0)
-     {
-      double adverseSellMove = ask - sellDCA.lowestPrice;
-      if((sellDCA.count >= InpHedgeTriggerDCALevel || adverseSellMove >= InpHedgeTriggerUSD) &&
-         buyHedge.totalLots < sellDCA.totalLots * InpHedgeLotRatio)
-        {
-         double neededLot = (sellDCA.totalLots * InpHedgeLotRatio) - buyHedge.totalLots;
-         if(neededLot >= g_sym.LotsMin())
-            OpenOrderNoSLTP(ORDER_TYPE_BUY, neededLot, InpMagicHedge, "Hedge_Buy_Auto");
         }
      }
   }
@@ -1086,7 +1017,7 @@ void CreateDashboard()
    ObjectSetInteger(0, HUD_PREFIX + "BG", OBJPROP_BORDER_TYPE, BORDER_FLAT);
    ObjectSetInteger(0, HUD_PREFIX + "BG", OBJPROP_COLOR, C'65,75,95');
 
-   CreateLabel(HUD_PREFIX + "TITLE", 22, 32,  "GOLD M1 HEDGE-FUND SCALPER v1.03", clrGold, 10);
+   CreateLabel(HUD_PREFIX + "TITLE", 22, 32,  "GOLD M1 HEDGE-FUND SCALPER v1.04", clrGold, 10);
    CreateLabel(HUD_PREFIX + "L1",    22, 54,  "", clrWhite);
    CreateLabel(HUD_PREFIX + "L2",    22, 72,  "", clrSilver);
    CreateLabel(HUD_PREFIX + "L3",    22, 92,  "", clrDodgerBlue);

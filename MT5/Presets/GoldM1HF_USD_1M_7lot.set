@@ -1,4 +1,4 @@
-; Gold_M1_HedgeFund_Scalper.mq5 (v1.03) - Final Calibrated MT5 Preset (.set)
+; Gold_M1_HedgeFund_Scalper.mq5 (v1.04) - Final Calibrated MT5 Preset (.set)
 ; Account: ~$1,000,000 USD Hedging | Fixed Lot: 7.00 | Global Target: 1.5% (~$15k-$16k) | Pullback: $2,500
 ; Instructions: Rename this file from .txt to .set, place in MQL5/Presets/, and click Inputs -> Load in MT5.
 
@@ -31,11 +31,7 @@ InpDCAStepUSD=5.0
 InpMaxDCAOrders=20
 InpDCABasketProfitUSD=1500.0
 
-InpUseAutoHedge=true
-InpHedgeTriggerDCALevel=3
-InpHedgeTriggerUSD=15.0
 InpHedgeLotRatio=0.5
-InpMaxHedgeOrders=50
 InpUseProfitOffset=false
 InpOffsetMinNetUSD=1000.0
 
@@ -63,7 +59,6 @@ InpShowDashboard=true
 
 ; v1.02 optional extras - all OFF = same behaviour as v1.01
 InpSignalOnClosedBar=false
-InpHedgeIncludeTrend=false
 InpEquityStopPct=0.0
 
 ; v1.03 smart DCA (always ON)
