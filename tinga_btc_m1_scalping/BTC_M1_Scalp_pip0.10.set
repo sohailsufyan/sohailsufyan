@@ -1,4 +1,4 @@
-Lot_Fix=0.01
+Lot_Fix=1.0
 Lot_Divide=20000
 Distance_pips=600
 Close_pips=400
