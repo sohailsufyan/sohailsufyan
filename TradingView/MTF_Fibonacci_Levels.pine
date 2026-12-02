@@ -1,0 +1,99 @@
+//@version=6
+// MTF Fibonacci Levels – 1H / 4H / Daily
+// Har timeframe ki candle (High/Low) par Fibonacci levels draw karta hai.
+// Labels chart par "1H 0.618", "4H 0.5", "D 1.27" jaise dikhenge.
+indicator("MTF Fibonacci Levels (1H / 4H / D)", "MTF Fib", overlay = true, max_lines_count = 500, max_labels_count = 500)
+
+// ───────────── General ─────────────
+grpG       = "General"
+srcMode    = input.string("Previous Candle", "Fib Source", options = ["Previous Candle", "Current Candle"], group = grpG, tooltip = "Previous Candle = last closed 1H/4H/D candle (fixed, no repaint). Current Candle = running candle (moves live).")
+dirMode    = input.string("Auto", "Direction", options = ["Auto", "0 = Low (levels upar)", "0 = High (levels neeche)"], group = grpG, tooltip = "Auto: bullish candle -> 0 at High, bearish candle -> 0 at Low (jaise TradingView fib tool high se low kheenchne par).")
+showLabels = input.bool(true, "Show Labels", group = grpG)
+showPrice  = input.bool(true, "Show Price", group = grpG)
+lblOffset  = input.int(10, "Label Offset (bars)", minval = 0, group = grpG)
+lblSize    = input.string("Small", "Label Size", options = ["Tiny", "Small", "Normal"], group = grpG)
+
+// ───────────── Timeframes ─────────────
+grpT  = "Timeframes"
+en1   = input.bool(true, "TF 1", inline = "t1", group = grpT)
+tf1   = input.timeframe("60", "", inline = "t1", group = grpT)
+nm1   = input.string("1H", "", inline = "t1", group = grpT)
+st1   = input.string("Dotted", "", options = ["Solid", "Dashed", "Dotted"], inline = "t1", group = grpT)
+w1    = input.int(1, "", minval = 1, maxval = 4, inline = "t1", group = grpT)
+
+en2   = input.bool(true, "TF 2", inline = "t2", group = grpT)
+tf2   = input.timeframe("240", "", inline = "t2", group = grpT)
+nm2   = input.string("4H", "", inline = "t2", group = grpT)
+st2   = input.string("Dashed", "", options = ["Solid", "Dashed", "Dotted"], inline = "t2", group = grpT)
+w2    = input.int(1, "", minval = 1, maxval = 4, inline = "t2", group = grpT)
+
+en3   = input.bool(true, "TF 3", inline = "t3", group = grpT)
+tf3   = input.timeframe("D", "", inline = "t3", group = grpT)
+nm3   = input.string("D", "", inline = "t3", group = grpT)
+st3   = input.string("Solid", "", options = ["Solid", "Dashed", "Dotted"], inline = "t3", group = grpT)
+w3    = input.int(2, "", minval = 1, maxval = 4, inline = "t3", group = grpT)
+
+// ───────────── Fib Levels (aapki setting) ─────────────
+grpF = "Fibonacci Levels"
+e01 = input.bool(true, "", inline = "f01", group = grpF), v01 = input.float(0.0,   "", inline = "f01", group = grpF), c01 = input.color(color.gray,           "", inline = "f01", group = grpF)
+e02 = input.bool(true, "", inline = "f02", group = grpF), v02 = input.float(0.382, "", inline = "f02", group = grpF), c02 = input.color(#2962FF,              "", inline = "f02", group = grpF)
+e03 = input.bool(true, "", inline = "f03", group = grpF), v03 = input.float(0.5,   "", inline = "f03", group = grpF), c03 = input.color(#880E4F,              "", inline = "f03", group = grpF)
+e04 = input.bool(true, "", inline = "f04", group = grpF), v04 = input.float(0.618, "", inline = "f04", group = grpF), c04 = input.color(#F23645,              "", inline = "f04", group = grpF)
+e05 = input.bool(true, "", inline = "f05", group = grpF), v05 = input.float(0.65,  "", inline = "f05", group = grpF), c05 = input.color(color.gray,           "", inline = "f05", group = grpF)
+e06 = input.bool(true, "", inline = "f06", group = grpF), v06 = input.float(0.786, "", inline = "f06", group = grpF), c06 = input.color(#4CAF50,              "", inline = "f06", group = grpF)
+e07 = input.bool(true, "", inline = "f07", group = grpF), v07 = input.float(1.0,   "", inline = "f07", group = grpF), c07 = input.color(color.gray,           "", inline = "f07", group = grpF)
+e08 = input.bool(true, "", inline = "f08", group = grpF), v08 = input.float(1.27,  "", inline = "f08", group = grpF), c08 = input.color(color.gray,           "", inline = "f08", group = grpF)
+e09 = input.bool(true, "", inline = "f09", group = grpF), v09 = input.float(2.618, "", inline = "f09", group = grpF), c09 = input.color(color.gray,           "", inline = "f09", group = grpF)
+e10 = input.bool(true, "", inline = "f10", group = grpF), v10 = input.float(3.618, "", inline = "f10", group = grpF), c10 = input.color(color.gray,           "", inline = "f10", group = grpF)
+e11 = input.bool(true, "", inline = "f11", group = grpF), v11 = input.float(4.236, "", inline = "f11", group = grpF), c11 = input.color(color.gray,           "", inline = "f11", group = grpF)
+
+// ───────────── Data ─────────────
+// lookahead_on + [1] = previous closed candle (no repaint)
+f_get(tf) =>
+    request.security(syminfo.tickerid, tf, [high[1], low[1], open[1], close[1], time[1], high, low, open, close, time], lookahead = barmerge.lookahead_on)
+
+[ph1, pl1, po1, pc1, pt1, ch1, cl1, co1, cc1, ct1] = f_get(tf1)
+[ph2, pl2, po2, pc2, pt2, ch2, cl2, co2, cc2, ct2] = f_get(tf2)
+[ph3, pl3, po3, pc3, pt3, ch3, cl3, co3, cc3, ct3] = f_get(tf3)
+
+// ───────────── Drawing ─────────────
+var line[]  allLines  = array.new<line>()
+var label[] allLabels = array.new<label>()
+
+f_style(s) => s == "Solid" ? line.style_solid : s == "Dashed" ? line.style_dashed : line.style_dotted
+f_size()   => lblSize == "Tiny" ? size.tiny : lblSize == "Normal" ? size.normal : size.small
+
+f_draw(string name, float hi, float lo, float o, float c, int t0, string st, int w, bool[] ens, float[] vals, color[] cols) =>
+    if not na(hi) and not na(lo) and hi > lo
+        rng        = hi - lo
+        zeroAtHigh = dirMode == "Auto" ? c >= o : dirMode == "0 = High (levels neeche)"
+        x2         = time + lblOffset * timeframe.in_seconds() * 1000
+        for i = 0 to vals.size() - 1
+            if ens.get(i)
+                r   = vals.get(i)
+                p   = zeroAtHigh ? hi - rng * r : lo + rng * r
+                col = cols.get(i)
+                allLines.push(line.new(t0, p, x2, p, xloc.bar_time, extend.none, col, f_style(st), w))
+                if showLabels
+                    txt = name + " " + str.tostring(r) + (showPrice ? " (" + str.tostring(p, format.mintick) + ")" : "")
+                    allLabels.push(label.new(x2, p, txt, xloc.bar_time, yloc.price, color(na), label.style_label_left, col, f_size()))
+
+if barstate.islast
+    for l in allLines
+        l.delete()
+    allLines.clear()
+    for lb in allLabels
+        lb.delete()
+    allLabels.clear()
+
+    ens  = array.from(e01, e02, e03, e04, e05, e06, e07, e08, e09, e10, e11)
+    vals = array.from(v01, v02, v03, v04, v05, v06, v07, v08, v09, v10, v11)
+    cols = array.from(c01, c02, c03, c04, c05, c06, c07, c08, c09, c10, c11)
+    usePrev = srcMode == "Previous Candle"
+
+    if en1
+        f_draw(nm1, usePrev ? ph1 : ch1, usePrev ? pl1 : cl1, usePrev ? po1 : co1, usePrev ? pc1 : cc1, usePrev ? pt1 : ct1, st1, w1, ens, vals, cols)
+    if en2
+        f_draw(nm2, usePrev ? ph2 : ch2, usePrev ? pl2 : cl2, usePrev ? po2 : co2, usePrev ? pc2 : cc2, usePrev ? pt2 : ct2, st2, w2, ens, vals, cols)
+    if en3
+        f_draw(nm3, usePrev ? ph3 : ch3, usePrev ? pl3 : cl3, usePrev ? po3 : co3, usePrev ? pc3 : cc3, usePrev ? pt3 : ct3, st3, w3, ens, vals, cols)
