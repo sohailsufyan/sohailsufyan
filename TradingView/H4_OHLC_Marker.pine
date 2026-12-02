@@ -1,0 +1,92 @@
+//@version=6
+// 4H OHLC Marker
+// Har 4H candle close hote hi uska Open / High / Low / Close mark karta hai.
+// Sequence: pichhle session ki aakhri 4H candle ("Prev")  ->  din ki pehli candle (#1, jo 7:30 par close hoti hai)
+//           -> #2 -> #3 ... jaise jaise candles close hoti hain.
+// Naya trading day shuru hote hi purane marks hat jaate hain, sirf pichhle session ki aakhri candle rehti hai.
+indicator("4H OHLC Marker", "4H OHLC", overlay = true, max_lines_count = 500, max_labels_count = 500)
+
+// ───────────── Settings ─────────────
+grpG      = "General"
+htf       = input.timeframe("240", "Candle Timeframe", group = grpG)
+keepDays  = input.int(1, "Days to Show", minval = 1, maxval = 10, group = grpG, tooltip = "1 = sirf aaj ka din (+ pichhle session ki aakhri candle).")
+extRight  = input.bool(true, "Extend Lines to Right", group = grpG)
+showPrice = input.bool(true, "Show Price in Label", group = grpG)
+lblSize   = input.string("Small", "Label Size", options = ["Tiny", "Small", "Normal"], group = grpG)
+
+grpM   = "Levels"
+showO  = input.bool(true, "Open", group = grpM, inline = "o")
+colO   = input.color(#2962FF, "", group = grpM, inline = "o")
+showH  = input.bool(true, "High", group = grpM, inline = "h")
+colH   = input.color(#089981, "", group = grpM, inline = "h")
+showL  = input.bool(true, "Low", group = grpM, inline = "l")
+colL   = input.color(#F23645, "", group = grpM, inline = "l")
+showC  = input.bool(true, "Close", group = grpM, inline = "c")
+colC   = input.color(#FF9800, "", group = grpM, inline = "c")
+lStyle = input.string("Solid", "Line Style", options = ["Solid", "Dashed", "Dotted"], group = grpM)
+lWidth = input.int(1, "Line Width", minval = 1, maxval = 4, group = grpM)
+prevW  = input.int(2, "Prev Session Candle Width", minval = 1, maxval = 4, group = grpM, tooltip = "Pichhle session ki aakhri candle ki lines thodi moti.")
+
+// ───────────── Data ─────────────
+// lookahead_on + [1] = abhi-abhi close hui 4H candle (no repaint)
+[o4, h4, l4, c4, t4] = request.security(syminfo.tickerid, htf, [open[1], high[1], low[1], close[1], time[1]], lookahead = barmerge.lookahead_on)
+
+newH4  = timeframe.change(htf)
+newDay = timeframe.change("D")
+
+// ───────────── Storage ─────────────
+var line[]  lns      = array.new<line>()
+var label[] lbs      = array.new<label>()
+var int[]   dayIdx   = array.new<int>()   // har line/label kis din ka hai
+var int     dayCount = 0
+var int     candleNo = 0
+
+f_style() => lStyle == "Solid" ? line.style_solid : lStyle == "Dashed" ? line.style_dashed : line.style_dotted
+f_size()  => lblSize == "Tiny" ? size.tiny : lblSize == "Normal" ? size.normal : size.small
+
+f_mark(float p, string tag, string name, color col, int t0, int w, int d) =>
+    x2 = time
+    ln = line.new(t0, p, x2, p, xloc.bar_time, extRight ? extend.right : extend.none, col, f_style(), w)
+    txt = tag + " " + name + (showPrice ? " " + str.tostring(p, format.mintick) : "")
+    lb = label.new(t0, p, txt, xloc.bar_time, yloc.price, color(na), label.style_label_right, col, f_size())
+    lns.push(ln)
+    lbs.push(lb)
+    dayIdx.push(d)
+
+f_cleanup() =>
+    // keepDays se purane din hatao
+    while dayIdx.size() > 0 and dayIdx.get(0) <= dayCount - keepDays
+        lns.shift().delete()
+        lbs.shift().delete()
+        dayIdx.shift()
+
+// ───────────── Logic ─────────────
+if timeframe.in_seconds() <= timeframe.in_seconds(htf) and newH4 and not na(h4)
+    string tag = ""
+    int    w   = lWidth
+    if newDay
+        // naya trading day: jo candle abhi close hui wo pichhle session ki aakhri candle hai
+        dayCount += 1
+        candleNo := 0
+        tag      := "Prev"
+        w        := prevW
+        f_cleanup()
+    else
+        candleNo += 1
+        tag      := "#" + str.tostring(candleNo)
+    if showH
+        f_mark(h4, tag, "H", colH, t4, w, dayCount)
+    if showL
+        f_mark(l4, tag, "L", colL, t4, w, dayCount)
+    if showO
+        f_mark(o4, tag, "O", colO, t4, w, dayCount)
+    if showC
+        f_mark(c4, tag, "C", colC, t4, w, dayCount)
+
+// Lines ko current bar tak khinchte raho (jab extend right off ho)
+if not extRight and barstate.islast
+    for ln in lns
+        ln.set_x2(time)
+
+if barstate.islast and timeframe.in_seconds() > timeframe.in_seconds(htf)
+    var label warn = label.new(bar_index, high, "4H OHLC: chart timeframe 4H ya usse chhota rakho", style = label.style_label_down, color = color.orange, textcolor = color.white)
