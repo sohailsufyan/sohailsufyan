@@ -4,7 +4,7 @@
 //|         Standard USD Hedging Account | No Hard SL/TP | Profit-Only|
 //+------------------------------------------------------------------+
 #property copyright "Gold M1 Hedge-Fund Style Scalper"
-#property version   "1.04"
+#property version   "1.05"
 #property description "M1 Primary Gold Scalper: Independent Trend Pyramiding, $5 Fixed-Lot DCA, Dynamic Hedge, Capital-Adaptive Virtual Trailing, Strict Slippage-Safe Profit-Only Exits."
 
 #include <Trade\Trade.mqh>
@@ -104,6 +104,8 @@ input double                  InpCounterRSI           = 75.0;              // DC
 input double                  InpExpoFullLots         = 20.0;              // Full DCA lot while net exposure on that side <= this
 input double                  InpExpoMinLots          = 60.0;              // Smallest DCA lot from this net exposure
 input double                  InpExpoMinFactor        = 0.2;               // Smallest DCA lot = DCA lot x this (never 0)
+input double                  InpDCAMaxStepUSD        = 15.0;              // v1.05: DCA step never larger than this ($)
+input double                  InpTrendReentryGapUSD   = 3.0;               // v1.05: new trend scalp if no same-side trend trade within this $ (0 = off)
 
 //+------------------------------------------------------------------+
 //| Structures & Global State                                        |
@@ -143,6 +145,8 @@ int           g_hFast_M15   = INVALID_HANDLE;
 int           g_hSlow_M15   = INVALID_HANDLE;
 datetime      g_lastDCABuyBar  = 0;
 datetime      g_lastDCASellBar = 0;
+datetime      g_lastTrendBuyBar  = 0;
+datetime      g_lastTrendSellBar = 0;
 
 STrailItem    g_trails[];
 bool          g_pausedEntries       = false;
@@ -239,7 +243,7 @@ int OnInit()
    if(InpShowDashboard)
       CreateDashboard();
 
-   Print("Gold M1 HedgeFund Scalper v1.04 initialized on ", _Symbol, " (No Hard SL/TP | Strict Profit-Only Exit).");
+   Print("Gold M1 HedgeFund Scalper v1.05 initialized on ", _Symbol, " (No Hard SL/TP | Strict Profit-Only Exit).");
    return(INIT_SUCCEEDED);
   }
 
@@ -462,6 +466,21 @@ bool OpenOrderNoSLTP(ENUM_ORDER_TYPE orderType, double lot, long magic, string c
   }
 
 //+------------------------------------------------------------------+
+//| Helper: is there a same-side trend trade within gap $ of price?  |
+//+------------------------------------------------------------------+
+bool TrendTradeNear(const ENUM_POSITION_TYPE type, const double price, const double gap)
+  {
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      if(!g_pos.SelectByIndex(i)) continue;
+      if(g_pos.Symbol() != _Symbol || g_pos.Magic() != InpMagicTrend) continue;
+      if(g_pos.PositionType() != type) continue;
+      if(MathAbs(g_pos.PriceOpen() - price) < gap) return true;
+     }
+   return false;
+  }
+
+//+------------------------------------------------------------------+
 //| ENGINE A: Primary M1 Continuous Trend-Riding Scalper             |
 //+------------------------------------------------------------------+
 void ManageEngineA_M1TrendScalper()
@@ -503,6 +522,12 @@ void ManageEngineA_M1TrendScalper()
         {
          if(ask >= buyTrend.highestPrice + InpTrendStepUSD)
             OpenOrderNoSLTP(ORDER_TYPE_BUY, InpTrendLot, InpMagicTrend, "M1_Trend_Buy_Pyr");
+         else if(InpTrendReentryGapUSD > 0.0 && g_lastTrendBuyBar != iTime(_Symbol, PERIOD_M1, 0) &&
+                 !TrendTradeNear(POSITION_TYPE_BUY, ask, InpTrendReentryGapUSD))
+           {
+            if(OpenOrderNoSLTP(ORDER_TYPE_BUY, InpTrendLot, InpMagicTrend, "M1_Trend_Buy_Re"))
+               g_lastTrendBuyBar = iTime(_Symbol, PERIOD_M1, 0);
+           }
         }
      }
 
@@ -517,6 +542,12 @@ void ManageEngineA_M1TrendScalper()
         {
          if(bid <= sellTrend.lowestPrice - InpTrendStepUSD)
             OpenOrderNoSLTP(ORDER_TYPE_SELL, InpTrendLot, InpMagicTrend, "M1_Trend_Sell_Pyr");
+         else if(InpTrendReentryGapUSD > 0.0 && g_lastTrendSellBar != iTime(_Symbol, PERIOD_M1, 0) &&
+                 !TrendTradeNear(POSITION_TYPE_SELL, bid, InpTrendReentryGapUSD))
+           {
+            if(OpenOrderNoSLTP(ORDER_TYPE_SELL, InpTrendLot, InpMagicTrend, "M1_Trend_Sell_Re"))
+               g_lastTrendSellBar = iTime(_Symbol, PERIOD_M1, 0);
+           }
         }
      }
   }
@@ -567,7 +598,7 @@ void ManageEngineB_FixedLotDCA()
       double refBuyPrice = 0.0;
       if(buyDCA.count > 0)        refBuyPrice = buyDCA.lowestPrice;
       else if(buyTrend.count > 0) refBuyPrice = buyTrend.lowestPrice;
-      double step     = baseStep * MathPow(InpDCAStepGrowth, buyDCA.count);
+      double step     = MathMax(InpDCAStepUSD, MathMin(InpDCAMaxStepUSD, baseStep * MathPow(InpDCAStepGrowth, buyDCA.count)));
       bool   far      = refBuyPrice > 0.0 && ask <= refBuyPrice - step;
       bool   reversal = c1 > o1;                                     // last M1 candle closed up
       bool   allowed  = (tr15 >= 0) || (rsi15 <= 100.0 - InpCounterRSI);
@@ -588,7 +619,7 @@ void ManageEngineB_FixedLotDCA()
       double refSellPrice = 0.0;
       if(sellDCA.count > 0)        refSellPrice = sellDCA.highestPrice;
       else if(sellTrend.count > 0) refSellPrice = sellTrend.highestPrice;
-      double step     = baseStep * MathPow(InpDCAStepGrowth, sellDCA.count);
+      double step     = MathMax(InpDCAStepUSD, MathMin(InpDCAMaxStepUSD, baseStep * MathPow(InpDCAStepGrowth, sellDCA.count)));
       bool   far      = refSellPrice > 0.0 && bid >= refSellPrice + step;
       bool   reversal = c1 < o1;                                     // last M1 candle closed down
       bool   allowed  = (tr15 <= 0) || (rsi15 >= InpCounterRSI);
@@ -1017,7 +1048,7 @@ void CreateDashboard()
    ObjectSetInteger(0, HUD_PREFIX + "BG", OBJPROP_BORDER_TYPE, BORDER_FLAT);
    ObjectSetInteger(0, HUD_PREFIX + "BG", OBJPROP_COLOR, C'65,75,95');
 
-   CreateLabel(HUD_PREFIX + "TITLE", 22, 32,  "GOLD M1 HEDGE-FUND SCALPER v1.04", clrGold, 10);
+   CreateLabel(HUD_PREFIX + "TITLE", 22, 32,  "GOLD M1 HEDGE-FUND SCALPER v1.05", clrGold, 10);
    CreateLabel(HUD_PREFIX + "L1",    22, 54,  "", clrWhite);
    CreateLabel(HUD_PREFIX + "L2",    22, 72,  "", clrSilver);
    CreateLabel(HUD_PREFIX + "L3",    22, 92,  "", clrDodgerBlue);
