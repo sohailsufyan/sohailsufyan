@@ -4,7 +4,7 @@
 //|         Standard USD Hedging Account | No Hard SL/TP | Profit-Only|
 //+------------------------------------------------------------------+
 #property copyright "Gold M1 Hedge-Fund Style Scalper"
-#property version   "1.02"
+#property version   "1.03"
 #property description "M1 Primary Gold Scalper: Independent Trend Pyramiding, $5 Fixed-Lot DCA, Dynamic Hedge, Capital-Adaptive Virtual Trailing, Strict Slippage-Safe Profit-Only Exits."
 
 #include <Trade\Trade.mqh>
@@ -102,6 +102,14 @@ input bool                    InpSignalOnClosedBar    = false;             // En
 input bool                    InpHedgeIncludeTrend    = false;             // Engine C: count Trend lots too when sizing/triggering hedge
 input double                  InpEquityStopPct        = 0.0;               // Equity stop: close all EA trades at this % below balance (0 = OFF)
 
+input group "=== 10. Smart DCA (v1.03 - always ON, DCA never pauses) ==="
+input double                  InpDCAStepGrowth        = 1.25;              // Each next DCA step = previous step x this ($5, $6.25, $7.8 ...)
+input double                  InpDCAATRMult           = 1.5;               // DCA step is at least M15 ATR x this (wider in fast markets)
+input double                  InpCounterRSI           = 75.0;              // DCA against M15 trend only when M15 RSI >= this (sell) / <= 100-this (buy)
+input double                  InpExpoFullLots         = 20.0;              // Full DCA lot while net exposure on that side <= this
+input double                  InpExpoMinLots          = 60.0;              // Smallest DCA lot from this net exposure
+input double                  InpExpoMinFactor        = 0.2;               // Smallest DCA lot = DCA lot x this (never 0)
+
 //+------------------------------------------------------------------+
 //| Structures & Global State                                        |
 //+------------------------------------------------------------------+
@@ -134,6 +142,12 @@ int           g_hRSI_M1     = INVALID_HANDLE;
 int           g_hATR_M1     = INVALID_HANDLE;
 int           g_hFastEMA_M5 = INVALID_HANDLE;
 int           g_hSlowEMA_M5 = INVALID_HANDLE;
+int           g_hATR_M15    = INVALID_HANDLE;   // v1.03 smart DCA
+int           g_hRSI_M15    = INVALID_HANDLE;
+int           g_hFast_M15   = INVALID_HANDLE;
+int           g_hSlow_M15   = INVALID_HANDLE;
+datetime      g_lastDCABuyBar  = 0;
+datetime      g_lastDCASellBar = 0;
 
 STrailItem    g_trails[];
 bool          g_pausedEntries       = false;
@@ -206,6 +220,16 @@ int OnInit()
       return(INIT_FAILED);
      }
 
+   g_hATR_M15  = iATR(_Symbol, PERIOD_M15, InpATRPeriod);
+   g_hRSI_M15  = iRSI(_Symbol, PERIOD_M15, InpRSIPeriod, PRICE_CLOSE);
+   g_hFast_M15 = iMA(_Symbol, PERIOD_M15, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
+   g_hSlow_M15 = iMA(_Symbol, PERIOD_M15, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
+   if(g_hATR_M15 == INVALID_HANDLE || g_hRSI_M15 == INVALID_HANDLE || g_hFast_M15 == INVALID_HANDLE || g_hSlow_M15 == INVALID_HANDLE)
+     {
+      Print("ERROR: Failed to create M15 smart-DCA handles.");
+      return(INIT_FAILED);
+     }
+
    if(InpUseM5Filter)
      {
       g_hFastEMA_M5 = iMA(_Symbol, PERIOD_M5, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
@@ -220,7 +244,7 @@ int OnInit()
    if(InpShowDashboard)
       CreateDashboard();
 
-   Print("Gold M1 HedgeFund Scalper v1.02 initialized on ", _Symbol, " (No Hard SL/TP | Strict Profit-Only Exit).");
+   Print("Gold M1 HedgeFund Scalper v1.03 initialized on ", _Symbol, " (No Hard SL/TP | Strict Profit-Only Exit).");
    return(INIT_SUCCEEDED);
   }
 
@@ -235,6 +259,10 @@ void OnDeinit(const int reason)
    if(g_hATR_M1     != INVALID_HANDLE) IndicatorRelease(g_hATR_M1);
    if(g_hFastEMA_M5 != INVALID_HANDLE) IndicatorRelease(g_hFastEMA_M5);
    if(g_hSlowEMA_M5 != INVALID_HANDLE) IndicatorRelease(g_hSlowEMA_M5);
+   if(g_hATR_M15    != INVALID_HANDLE) IndicatorRelease(g_hATR_M15);
+   if(g_hRSI_M15    != INVALID_HANDLE) IndicatorRelease(g_hRSI_M15);
+   if(g_hFast_M15   != INVALID_HANDLE) IndicatorRelease(g_hFast_M15);
+   if(g_hSlow_M15   != INVALID_HANDLE) IndicatorRelease(g_hSlow_M15);
 
    ObjectsDeleteAll(0, HUD_PREFIX);
   }
@@ -501,43 +529,82 @@ void ManageEngineA_M1TrendScalper()
   }
 
 //+------------------------------------------------------------------+
-//| ENGINE B: Independent $5.00 Fixed-Lot DCA Grid                   |
+//| ENGINE B: Smart DCA (v1.03) - never pauses, adds wisely          |
+//|  1) Step grows each level: step x InpDCAStepGrowth^levels        |
+//|  2) Step is at least M15 ATR x InpDCAATRMult                     |
+//|  3) Needs a closed M1 candle back in favour (reversal confirm)   |
+//|  4) Lot shrinks as net exposure on that side grows (never 0)     |
+//|  5) Against the M15 trend only at RSI extremes                   |
 //+------------------------------------------------------------------+
+double ExposureFactor(const double net, const int dir)
+  {
+   double same = net * dir;                         // exposure already on the side we are adding to
+   if(same <= InpExpoFullLots) return 1.0;
+   if(same >= InpExpoMinLots || InpExpoMinLots <= InpExpoFullLots) return InpExpoMinFactor;
+   return 1.0 - (1.0 - InpExpoMinFactor) * (same - InpExpoFullLots) / (InpExpoMinLots - InpExpoFullLots);
+  }
+
 void ManageEngineB_FixedLotDCA()
   {
    double ask = g_sym.Ask();
    double bid = g_sym.Bid();
 
+   double atr15 = 0.0, rsi15 = 50.0, f15 = 0.0, s15 = 0.0;
+   GetIndValue(g_hATR_M15, 1, atr15);
+   GetIndValue(g_hRSI_M15, 1, rsi15);
+   int tr15 = 0;
+   if(GetIndValue(g_hFast_M15, 1, f15) && GetIndValue(g_hSlow_M15, 1, s15))
+      tr15 = (f15 > s15) ? 1 : (f15 < s15 ? -1 : 0);
+   double baseStep = MathMax(InpDCAStepUSD, atr15 * InpDCAATRMult);
+
+   double   o1 = iOpen(_Symbol, PERIOD_M1, 1), c1 = iClose(_Symbol, PERIOD_M1, 1);
+   datetime m1Bar = iTime(_Symbol, PERIOD_M1, 0);
+
+   SBasketStats allBuy, allSell;
+   GetBasketStats(-1, POSITION_TYPE_BUY,  allBuy);
+   GetBasketStats(-1, POSITION_TYPE_SELL, allSell);
+   double net = allBuy.totalLots - allSell.totalLots;
+
+   //--- BUY DCA (price falling)
    SBasketStats buyTrend, buyDCA;
    GetBasketStats(InpMagicTrend, POSITION_TYPE_BUY, buyTrend);
    GetBasketStats(InpMagicDCA,   POSITION_TYPE_BUY, buyDCA);
-
-   if(buyDCA.count < InpMaxDCAOrders)
+   if(buyDCA.count < InpMaxDCAOrders && m1Bar != g_lastDCABuyBar)
      {
       double refBuyPrice = 0.0;
-      if(buyDCA.count > 0)
-         refBuyPrice = buyDCA.lowestPrice;
-      else if(buyTrend.count > 0)
-         refBuyPrice = buyTrend.lowestPrice;
-
-      if(refBuyPrice > 0.0 && ask <= refBuyPrice - InpDCAStepUSD)
-         OpenOrderNoSLTP(ORDER_TYPE_BUY, InpDCALot, InpMagicDCA, "DCA_Buy_Fixed");
+      if(buyDCA.count > 0)        refBuyPrice = buyDCA.lowestPrice;
+      else if(buyTrend.count > 0) refBuyPrice = buyTrend.lowestPrice;
+      double step     = baseStep * MathPow(InpDCAStepGrowth, buyDCA.count);
+      bool   far      = refBuyPrice > 0.0 && ask <= refBuyPrice - step;
+      bool   reversal = c1 > o1;                                     // last M1 candle closed up
+      bool   allowed  = (tr15 >= 0) || (rsi15 <= 100.0 - InpCounterRSI);
+      if(far && reversal && allowed)
+        {
+         double lot = InpDCALot * ExposureFactor(net, 1);
+         if(OpenOrderNoSLTP(ORDER_TYPE_BUY, lot, InpMagicDCA, StringFormat("DCA_Buy_L%d", buyDCA.count + 1)))
+            g_lastDCABuyBar = m1Bar;
+        }
      }
 
+   //--- SELL DCA (price rising)
    SBasketStats sellTrend, sellDCA;
    GetBasketStats(InpMagicTrend, POSITION_TYPE_SELL, sellTrend);
    GetBasketStats(InpMagicDCA,   POSITION_TYPE_SELL, sellDCA);
-
-   if(sellDCA.count < InpMaxDCAOrders)
+   if(sellDCA.count < InpMaxDCAOrders && m1Bar != g_lastDCASellBar)
      {
       double refSellPrice = 0.0;
-      if(sellDCA.count > 0)
-         refSellPrice = sellDCA.highestPrice;
-      else if(sellTrend.count > 0)
-         refSellPrice = sellTrend.highestPrice;
-
-      if(refSellPrice > 0.0 && bid >= refSellPrice + InpDCAStepUSD)
-         OpenOrderNoSLTP(ORDER_TYPE_SELL, InpDCALot, InpMagicDCA, "DCA_Sell_Fixed");
+      if(sellDCA.count > 0)        refSellPrice = sellDCA.highestPrice;
+      else if(sellTrend.count > 0) refSellPrice = sellTrend.highestPrice;
+      double step     = baseStep * MathPow(InpDCAStepGrowth, sellDCA.count);
+      bool   far      = refSellPrice > 0.0 && bid >= refSellPrice + step;
+      bool   reversal = c1 < o1;                                     // last M1 candle closed down
+      bool   allowed  = (tr15 <= 0) || (rsi15 >= InpCounterRSI);
+      if(far && reversal && allowed)
+        {
+         double lot = InpDCALot * ExposureFactor(net, -1);
+         if(OpenOrderNoSLTP(ORDER_TYPE_SELL, lot, InpMagicDCA, StringFormat("DCA_Sell_L%d", sellDCA.count + 1)))
+            g_lastDCASellBar = m1Bar;
+        }
      }
   }
 
@@ -1019,7 +1086,7 @@ void CreateDashboard()
    ObjectSetInteger(0, HUD_PREFIX + "BG", OBJPROP_BORDER_TYPE, BORDER_FLAT);
    ObjectSetInteger(0, HUD_PREFIX + "BG", OBJPROP_COLOR, C'65,75,95');
 
-   CreateLabel(HUD_PREFIX + "TITLE", 22, 32,  "GOLD M1 HEDGE-FUND SCALPER v1.02", clrGold, 10);
+   CreateLabel(HUD_PREFIX + "TITLE", 22, 32,  "GOLD M1 HEDGE-FUND SCALPER v1.03", clrGold, 10);
    CreateLabel(HUD_PREFIX + "L1",    22, 54,  "", clrWhite);
    CreateLabel(HUD_PREFIX + "L2",    22, 72,  "", clrSilver);
    CreateLabel(HUD_PREFIX + "L3",    22, 92,  "", clrDodgerBlue);
