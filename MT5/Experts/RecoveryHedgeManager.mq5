@@ -3,7 +3,7 @@
 //|   Gold basket manager: smart hedge + hedge DCA + basket trailing  |
 //+------------------------------------------------------------------+
 #property copyright "sohailsufyan"
-#property version   "1.04"
+#property version   "1.05"
 #property description "Runs on its own XAUUSD chart. Manages ALL gold positions (any EA + manual): no SL, smart hedge with $ DCA,"
 #property description "and closes everything together only when the TOTAL basket is in profit, with trend-aware smart trailing."
 
@@ -75,14 +75,18 @@
      from banked (cycle P/L unchanged, open risk removed). The main hedge also covers
      boosters because they count in the net exposure.
 
-  6) TREND GROUP CLOSE (v1.04) - part of the basket exits in profit with the trend
-     When M5 and M15 agree on a trend (BUY or SELL), positions WITH the trend that
-     are in profit (>= InpGroupMinWinnerUSD each, total >= InpGroupMinTriggerUSD)
-     are closed together with losing positions AGAINST the trend - cheapest loss per
-     lot first, last one partially - so the whole group closes at
-     +InpGroupMinNetUSD or more. Winners and losers together = profit, never a loss.
-     The group's net profit is added to "banked". This EA's own hedges are left to
-     their own trailing. Other positions stay for the cycle exit.
+  6) TREND GROUP CLOSE (v1.05) - part of the basket exits in profit with the trend
+     When M5 and M15 agree on a trend (BUY or SELL) and the positions WITH the trend
+     in profit (each >= InpGroupMinWinnerUSD) total InpGroupArmUSD, a trend-aware
+     trailing starts on that winners' profit:
+         trend still the same  -> give back InpGroupGiveTrendPct of the peak (loose)
+         trend mixed           -> InpGroupGiveNeutralPct
+         trend turned          -> InpGroupGiveAgainstPct (tight)
+     No fixed profit target: it books wherever the trailing hits ($100 or $10,000).
+     Then the winners are closed and InpGroupLoserPct % of their profit is used to
+     close losing positions AGAINST the trend (cheapest loss per lot first, last one
+     partially). The rest stays as profit, so the group always closes in profit.
+     The group's net profit is added to "banked". Own hedges keep their own trailing.
 
   The other EA keeps running and doing its own DCA. Run both on one account;
   this manager uses its own magic (InpMagic) for hedges.
@@ -166,10 +170,13 @@ input double InpBoostPayPct   = 50.0;               // Rescue: max % of banked t
 
 input group "Trend group close (winners WITH trend + losers AGAINST trend, together in profit)"
 input bool   InpUseGroupClose = true;               // Enable trend group close
-input double InpGroupMinWinnerUSD = 200.0;          // A with-trend position counts as winner from this profit ($)
-input double InpGroupMinTriggerUSD = 1000.0;        // Act only when with-trend winners total at least ($)
-input double InpGroupMinNetUSD = 200.0;             // Group must close at least this net profit ($)
-input int    InpGroupCooldownSec = 30;              // Seconds between group checks
+input double InpGroupMinWinnerUSD = 50.0;           // A with-trend position counts as winner from this profit ($)
+input double InpGroupArmUSD   = 500.0;              // Start group trailing when with-trend winners total this ($)
+input double InpGroupGiveTrendPct   = 40.0;         // Give-back % of peak: trend unchanged (loose)
+input double InpGroupGiveNeutralPct = 25.0;         // Give-back % of peak: trend mixed
+input double InpGroupGiveAgainstPct = 12.0;         // Give-back % of peak: trend turned (tight)
+input double InpGroupMinGiveUSD = 150.0;            // Minimum give-back ($)
+input double InpGroupLoserPct = 70.0;               // % of winners' profit used to close against-trend losers
 
 input group "Alerts & panel"
 input bool   InpAlerts        = true;               // Pop-up alerts
@@ -192,7 +199,9 @@ int      g_hF1 = INVALID_HANDLE, g_hS1 = INVALID_HANDLE, g_hF2 = INVALID_HANDLE,
 int      g_hF0 = INVALID_HANDLE, g_hS0 = INVALID_HANDLE;   // M1 confirm for boosters
 double   g_boostPeak = 0.0, g_boostLock = 0.0;
 bool     g_boostRescue = false;
-datetime g_lastGroup = 0;
+bool     g_grpOn = false;
+int      g_grpDir = 0;
+double   g_grpPeak = 0.0, g_grpLock = 0.0, g_grpW = 0.0;
 bool     g_autoHedge = true;
 bool     g_trailOn = false;
 double   g_peak = 0.0, g_lock = 0.0;
@@ -395,12 +404,12 @@ void OnTick()
    if(InpUseBooster && S.oCount == 0 && !g_trailOn && !g_boostRescue && (!InpBoostOnlyInDD || cycle < 0.0))
       ManageBooster();
 
-   //--- 2d) trend group close (winners with trend + losers against trend, net profit)
-   if(InpUseGroupClose && !g_trailOn && TimeCurrent() - g_lastGroup >= InpGroupCooldownSec)
+   //--- 2d) trend group close with trend-aware trailing
+   if(InpUseGroupClose && !g_trailOn)
      {
-      g_lastGroup = TimeCurrent();
       if(TrendGroupClose()) return;
      }
+   else if(g_grpOn) { g_grpOn = false; g_grpPeak = 0.0; g_grpLock = 0.0; }
 
    //--- 3) smart hedge while the basket is in drawdown
    if(g_autoHedge && total < 0.0)
@@ -622,12 +631,13 @@ void ManageBooster()
 bool TrendGroupClose()
   {
    int d1 = TFDir(g_hF1, g_hS1), d2 = TFDir(g_hF2, g_hS2);
-   int td = (d1 == d2) ? d1 : 0;
-   if(td == 0) return false;
+   int td = (d1 == d2) ? d1 : 0;                       // current trend: +1 BUY, -1 SELL, 0 mixed
+   if(td == 0 && !g_grpOn) { g_grpW = 0.0; return false; }
+   int gd = g_grpOn ? g_grpDir : td;                    // group direction (fixed once armed)
    double vmin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
 
    ulong  wT[];  double W = 0.0;
-   ulong  lT[];  double lCost[];      // loss per lot
+   ulong  lT[];  double lCost[];
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
       ulong t = PositionGetTicket(i);
@@ -637,20 +647,34 @@ bool TrendGroupClose()
       int    dir = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? 1 : -1;
       double pl  = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
       double vol = PositionGetDouble(POSITION_VOLUME);
-      if(dir == td && pl >= InpGroupMinWinnerUSD)
-        {
-         int n = ArraySize(wT); ArrayResize(wT, n + 1); wT[n] = t; W += pl;
-        }
-      else if(dir == -td && pl < 0.0 && vol > 0.0)
-        {
-         int n = ArraySize(lT); ArrayResize(lT, n + 1); ArrayResize(lCost, n + 1);
-         lT[n] = t; lCost[n] = -pl / vol;
-        }
+      if(dir == gd && pl >= InpGroupMinWinnerUSD)
+        { int n = ArraySize(wT); ArrayResize(wT, n + 1); wT[n] = t; W += pl; }
+      else if(dir == -gd && pl < 0.0 && vol > 0.0)
+        { int n = ArraySize(lT); ArrayResize(lT, n + 1); ArrayResize(lCost, n + 1); lT[n] = t; lCost[n] = -pl / vol; }
      }
+   g_grpW = W;
    int nL = ArraySize(lT);
-   if(W < InpGroupMinTriggerUSD || nL == 0) return false;
+   if(nL == 0)                                          // nothing against the trend: leave it to the cycle exit
+     { if(g_grpOn) { g_grpOn = false; g_grpPeak = 0.0; g_grpLock = 0.0; } return false; }
 
-   // cheapest loss per lot first
+   //--- arm
+   if(!g_grpOn)
+     {
+      if(td == 0 || W < InpGroupArmUSD) return false;
+      g_grpOn = true; g_grpDir = td; g_grpPeak = W;
+      Notify(StringFormat("Group trailing ON (%s trend): with-trend winners +$%.0f", td > 0 ? "BUY" : "SELL", W));
+     }
+   if(W > g_grpPeak) g_grpPeak = W;
+
+   //--- trend-aware give-back
+   double gp = (td == g_grpDir) ? InpGroupGiveTrendPct : (td == -g_grpDir ? InpGroupGiveAgainstPct : InpGroupGiveNeutralPct);
+   double give = MathMax(InpGroupMinGiveUSD, g_grpPeak * gp / 100.0);
+   g_grpLock = g_grpPeak - give;
+
+   if(W <= 0.0) { g_grpOn = false; g_grpPeak = 0.0; g_grpLock = 0.0; return false; }   // never close at a loss
+   if(W > g_grpLock) return false;
+
+   //--- execute: close winners, spend part of their profit on against-trend losers
    for(int a = 0; a < nL - 1; a++)
       for(int b = a + 1; b < nL; b++)
          if(lCost[b] < lCost[a])
@@ -658,15 +682,11 @@ bool TrendGroupClose()
             double c = lCost[a]; lCost[a] = lCost[b]; lCost[b] = c;
             ulong  x = lT[a];    lT[a] = lT[b];       lT[b] = x;
            }
-   double budget = W - InpGroupMinNetUSD;
-   if(budget < lCost[0] * vmin) return false;               // cannot even close the smallest piece in profit
-
-   // 1) close the with-trend winners
    for(int k = 0; k < ArraySize(wT); k++)
       if(!trade.PositionClose(wT[k], InpDeviationPts))
          Print("Group: close winner failed #", wT[k], ": ", trade.ResultRetcodeDescription());
 
-   // 2) close against-trend losers within the budget (last one partial)
+   double budget = W * InpGroupLoserPct / 100.0;
    double paid = 0.0, lotsClosed = 0.0;
    for(int k = 0; k < nL && budget > 0.0; k++)
      {
@@ -686,8 +706,9 @@ bool TrendGroupClose()
    double net = W - paid;
    g_banked += net;
    SaveBanked();
-   Notify(StringFormat("TREND GROUP CLOSE (%s trend): winners +$%.0f, %s losers %.2f lots -$%.0f, group net +$%.0f | banked +$%.0f",
-                       td > 0 ? "BUY" : "SELL", W, td > 0 ? "SELL" : "BUY", lotsClosed, paid, net, g_banked));
+   Notify(StringFormat("TREND GROUP CLOSE (%s): winners +$%.0f (peak +$%.0f), %s losers %.2f lots -$%.0f, group net +$%.0f | banked +$%.0f",
+                       g_grpDir > 0 ? "BUY" : "SELL", W, g_grpPeak, g_grpDir > 0 ? "SELL" : "BUY", lotsClosed, paid, net, g_banked));
+   g_grpOn = false; g_grpPeak = 0.0; g_grpLock = 0.0;
    return true;
   }
 
@@ -814,7 +835,7 @@ void Panel()
    int ts = TrendScore(netAll);
    string tr = (ts > 0) ? "WITH net side" : (ts < 0 ? "AGAINST net side" : "MIXED");
 
-   string s = "==== RECOVERY HEDGE MANAGER v1.04 ====\n";
+   string s = "==== RECOVERY HEDGE MANAGER v1.05 ====\n";
    s += StringFormat("Managed: %d pos | BUY %.2f lot | SELL %.2f lot | P/L $%.0f\n", S.wCount, S.wBuy, S.wSell, S.wPL);
    s += StringFormat("Hedge  : %d pos | BUY %.2f | SELL %.2f | P/L $%.0f | cover %.0f%%\n",
                      S.oCount, S.oBuy, S.oSell, S.oPL, MathAbs(wNet) > 0 ? MathMax(0.0, cover) / MathAbs(wNet) * 100.0 : 0.0);
@@ -828,6 +849,9 @@ void Panel()
       s += StringFormat("Booster: %d pos | BUY %.2f | SELL %.2f | P/L $%.0f | %s\n", S.bCount, S.bBuy, S.bSell, S.bPL,
                         g_boostRescue ? "RESCUE (exit at +$" + DoubleToString(InpBoostRescueUSD, 0) + ")" :
                         (g_boostLock > 0.0 ? "lock +$" + DoubleToString(g_boostLock, 0) : "trail arms at +$" + DoubleToString(InpBoostTrailStartUSD, 0)));
+   if(InpUseGroupClose)
+      s += g_grpOn ? StringFormat("Group trail (%s): winners +$%.0f | peak +$%.0f | lock +$%.0f\n", g_grpDir > 0 ? "BUY" : "SELL", g_grpW, g_grpPeak, g_grpLock)
+                   : StringFormat("Group trail: waiting (winners +$%.0f, arms at +$%.0f)\n", g_grpW, InpGroupArmUSD);
    if(S.oCount > 0)
       s += StringFormat("Hedge trail: peak +$%.0f | lock %s\n", g_hedgePeak, g_hedgeLock > 0.0 ? "+$" + DoubleToString(g_hedgeLock, 0) : "(arms at +$" + DoubleToString(InpBankStartUSD, 0) + ")");
    s += StringFormat("Trend (%s+%s): %s\n", StringSubstr(EnumToString(InpTrendTF1), 7), StringSubstr(EnumToString(InpTrendTF2), 7), tr);
