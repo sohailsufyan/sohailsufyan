@@ -1,0 +1,568 @@
+//+------------------------------------------------------------------+
+//|                                       RecoveryHedgeManager.mq5   |
+//|   Gold basket manager: smart hedge + hedge DCA + basket trailing  |
+//+------------------------------------------------------------------+
+#property copyright "sohailsufyan"
+#property version   "1.00"
+#property description "Runs on its own XAUUSD chart. Manages ALL gold positions (any EA + manual): no SL, smart hedge with $ DCA,"
+#property description "and closes everything together only when the TOTAL basket is in profit, with trend-aware smart trailing."
+
+/*
+ =====================================================================
+  WHAT IT DOES
+ =====================================================================
+  Attach to a separate XAUUSD chart. It does NOT open normal trades - it only
+  hedges and exits. It manages every position on this symbol (all magics +
+  manual) or only the magic numbers you list.
+
+  1) BASKET EXIT - SMART TRAILING (all positions together)
+     total = profit/loss of ALL managed buys + sells + this EA's hedges.
+     Losing positions stay open; nothing is ever closed alone at a loss.
+     - When total >= Trail Start, trailing turns ON and the peak is tracked.
+     - Give-back allowed from the peak depends on the trend of the net side:
+         trend WITH the net position  -> InpGiveTrendPct   (loose, let it run)
+         mixed trend                  -> InpGiveNeutralPct
+         trend AGAINST                -> InpGiveAgainstPct (tight, bank it)
+       Once the peak is 2x the start, the give-back shrinks (step lock).
+     - Lock level never goes below InpMinLockPct % of the start, so the exit is
+       always in profit. If total drops below 0 before the lock is hit (a gap),
+       trailing resets and waits again - it never closes the basket at a loss.
+     - Exit = close ALL managed positions (winners first) + hedges.
+
+  2) SMART HEDGE (no SL) while the basket is in drawdown
+     net = managed buy lots - managed sell lots (other EAs + manual).
+     - Trigger: basket loss >= trigger ($ or % of balance) AND trend (M5 + M15
+       EMA 9/21) against the net side (optional).
+     - First hedge = net x InpBaseRatio (default 50%).
+     - Hedge DCA: every further InpHedgeStepUSD ($5) price move against the net
+       side adds hedge up to +InpStepRatio, max InpMaxRatio (100%).
+     - If the other EA keeps adding DCA, the hedge is topped back up to the base
+       ratio so coverage does not fall behind.
+     - Optional auto LOCK: at InpAutoLockPct % drawdown hedge to 100%.
+     Orders are split into chunks of InpMaxOrderLot (broker max per order).
+
+  3) HEDGE PROFIT BANK (only while the basket is NOT yet in profit)
+     The hedge alone is closed only when the hedge itself is in profit:
+     - hedge profit trailing (start / give-back), or
+     - trend turns back in favour of the main side and hedge profit >= half start.
+     After banking, no new hedge for InpHedgeCooldownMin minutes.
+
+  The other EA keeps running and doing its own DCA. Run both on one account;
+  this manager uses its own magic (InpMagic) for hedges.
+  Needs a HEDGING account. MT5 must stay online (VPS) - nothing works while the
+  terminal is off. No profit is guaranteed.
+*/
+
+#include <Trade/Trade.mqh>
+CTrade trade;
+
+enum ENUM_MONEY_MODE { MM_USD = 0,  // Fixed $
+                       MM_PCT = 1   // % of balance
+                     };
+
+//=== INPUTS =========================================================
+input group "Scope"
+input bool   InpManageAll     = true;               // Manage ALL positions on this symbol (any magic + manual)
+input string InpWatchMagics   = "1001,2002,3003,0"; // If above = false: magics to manage (0 = manual)
+input long   InpMagic         = 9009;               // This EA's magic (hedges)
+input int    InpDeviationPts  = 50;                 // Max slippage (points)
+
+input group "Basket exit - smart trailing (ALL positions together)"
+input ENUM_MONEY_MODE InpTrailStartMode = MM_PCT;   // Trail start type
+input double InpTrailStartUSD = 2000.0;             // Trail start: total profit ($)
+input double InpTrailStartPct = 0.5;                // Trail start: total profit (% of balance)
+input double InpGiveTrendPct  = 40.0;               // Give-back % of peak when trend is WITH the net side
+input double InpGiveNeutralPct= 30.0;               // Give-back % of peak when trend is mixed
+input double InpGiveAgainstPct= 15.0;               // Give-back % of peak when trend is AGAINST
+input double InpMinGiveUSD    = 300.0;              // Minimum give-back ($)
+input bool   InpStepLock      = true;               // Tighten give-back when peak >= 2x start
+input double InpStepLockFactor= 0.7;                // Give-back multiplier after step lock
+input double InpMinLockPct    = 50.0;               // Lock never below this % of trail start
+
+input group "Trend filter (EMA fast/slow on two timeframes)"
+input ENUM_TIMEFRAMES InpTrendTF1 = PERIOD_M5;      // Trend timeframe 1
+input ENUM_TIMEFRAMES InpTrendTF2 = PERIOD_M15;     // Trend timeframe 2
+input int    InpFastEMA       = 9;                  // Fast EMA
+input int    InpSlowEMA       = 21;                 // Slow EMA
+
+input group "Smart hedge (no SL)"
+input bool   InpUseHedge      = true;               // Auto hedge ON
+input ENUM_MONEY_MODE InpHedgeTrigMode = MM_PCT;    // Hedge trigger type
+input double InpHedgeTrigUSD  = 5000.0;             // Hedge trigger: basket loss ($)
+input double InpHedgeTrigPct  = 2.0;                // Hedge trigger: basket loss (% of balance)
+input bool   InpNeedTrendAgainst = true;            // Hedge only when trend is against the net side
+input double InpBaseRatio     = 0.5;                // First hedge = net lots x this
+input double InpStepRatio     = 0.1;                // Hedge DCA: add this ratio per step
+input double InpMaxRatio      = 1.0;                // Max hedge ratio (1.0 = full lock)
+input double InpHedgeStepUSD  = 5.0;                // Hedge DCA step ($ price move against net side)
+input double InpMaxOrderLot   = 50.0;               // Max lots per hedge order (split larger)
+input double InpAutoLockPct   = 0.0;                // Auto LOCK 100% at this drawdown % (0 = off)
+input double InpMaxSpreadUSD  = 0.80;               // Max spread for new hedge ($)
+
+input group "Hedge profit bank (only while basket is not in profit)"
+input bool   InpBankHedge     = true;               // Close hedge alone when hedge is in profit
+input double InpBankStartUSD  = 2000.0;             // Hedge profit to arm hedge trailing ($)
+input double InpBankGiveUSD   = 700.0;              // Close hedge after it gives back this ($)
+input bool   InpBankOnTrendFlip = true;             // Also close hedge when trend turns back to main side
+input int    InpHedgeCooldownMin = 10;              // Minutes before a new hedge after banking
+
+input group "Alerts & panel"
+input bool   InpAlerts        = true;               // Pop-up alerts
+input bool   InpPush          = true;               // Push notifications
+input bool   InpShowPanel     = true;               // Show panel + buttons
+
+//=== GLOBALS ========================================================
+#define PFX "RHM_"
+struct SState
+  {
+   double wBuy, wSell, wBuyW, wSellW, wPL; int wCount;   // managed (other EAs + manual)
+   double oBuy, oSell, oBuyW, oSellW, oPL; int oCount;   // own hedges
+   double oLastPrice; long oLastMsc;
+  };
+SState   S;
+long     g_watch[];
+int      g_hF1 = INVALID_HANDLE, g_hS1 = INVALID_HANDLE, g_hF2 = INVALID_HANDLE, g_hS2 = INVALID_HANDLE;
+bool     g_autoHedge = true;
+bool     g_trailOn = false;
+double   g_peak = 0.0, g_lock = 0.0;
+double   g_hedgePeak = 0.0;
+datetime g_lastBank = 0;
+string   g_status = "Watching";
+
+//+------------------------------------------------------------------+
+int OnInit()
+  {
+   if(InpBaseRatio <= 0.0 || InpMaxRatio < InpBaseRatio || InpStepRatio <= 0.0)
+     { Print("Invalid hedge ratios"); return INIT_PARAMETERS_INCORRECT; }
+   if(InpHedgeStepUSD <= 0.0 || InpMaxOrderLot <= 0.0)
+     { Print("Invalid hedge step / max order lot"); return INIT_PARAMETERS_INCORRECT; }
+   if(InpGiveTrendPct <= 0.0 || InpGiveNeutralPct <= 0.0 || InpGiveAgainstPct <= 0.0)
+     { Print("Give-back % must be > 0"); return INIT_PARAMETERS_INCORRECT; }
+   if((ENUM_ACCOUNT_MARGIN_MODE)AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
+     { Print("Needs a HEDGING account"); return INIT_FAILED; }
+
+   ParseMagics();
+   trade.SetExpertMagicNumber((ulong)InpMagic);
+   trade.SetDeviationInPoints(InpDeviationPts);
+   trade.SetTypeFillingBySymbol(_Symbol);
+
+   g_hF1 = iMA(_Symbol, InpTrendTF1, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
+   g_hS1 = iMA(_Symbol, InpTrendTF1, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
+   g_hF2 = iMA(_Symbol, InpTrendTF2, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
+   g_hS2 = iMA(_Symbol, InpTrendTF2, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
+   if(g_hF1 == INVALID_HANDLE || g_hS1 == INVALID_HANDLE || g_hF2 == INVALID_HANDLE || g_hS2 == INVALID_HANDLE)
+     { Print("EMA handle failed"); return INIT_FAILED; }
+
+   g_autoHedge = InpUseHedge;
+   if(InpShowPanel) CreateButtons();
+   return INIT_SUCCEEDED;
+  }
+
+//+------------------------------------------------------------------+
+void OnDeinit(const int reason)
+  {
+   if(g_hF1 != INVALID_HANDLE) IndicatorRelease(g_hF1);
+   if(g_hS1 != INVALID_HANDLE) IndicatorRelease(g_hS1);
+   if(g_hF2 != INVALID_HANDLE) IndicatorRelease(g_hF2);
+   if(g_hS2 != INVALID_HANDLE) IndicatorRelease(g_hS2);
+   ObjectsDeleteAll(0, PFX);
+   Comment("");
+  }
+
+//+------------------------------------------------------------------+
+void OnTick()
+  {
+   Collect();
+   if(S.wCount + S.oCount == 0)
+     {
+      g_trailOn = false; g_peak = 0.0; g_lock = 0.0; g_hedgePeak = 0.0;
+      g_status = "No positions";
+      Panel();
+      return;
+     }
+
+   double total  = S.wPL + S.oPL;
+   double netAll = (S.wBuy + S.oBuy) - (S.wSell + S.oSell);
+   double start  = TrailStart();
+
+   //--- 1) basket smart trailing (all positions together)
+   if(total >= start)
+     {
+      if(!g_trailOn)
+        {
+         g_trailOn = true;
+         g_peak = total;
+         Notify(StringFormat("Basket in profit +$%.0f - smart trailing ON", total));
+        }
+      if(total > g_peak) g_peak = total;
+     }
+   if(g_trailOn)
+     {
+      int ts = TrendScore(netAll);
+      double givePct = (ts > 0) ? InpGiveTrendPct : (ts < 0 ? InpGiveAgainstPct : InpGiveNeutralPct);
+      if(InpStepLock && g_peak >= 2.0 * start) givePct *= InpStepLockFactor;
+      double give = MathMax(InpMinGiveUSD, g_peak * givePct / 100.0);
+      g_lock = MathMax(start * InpMinLockPct / 100.0, g_peak - give);
+      g_status = StringFormat("TRAILING  peak +$%.0f  lock +$%.0f", g_peak, g_lock);
+
+      if(total <= g_lock && total > 0.0)
+        {
+         double booked = total;
+         CloseAllManaged();
+         Notify(StringFormat("BASKET CLOSED IN PROFIT: about +$%.0f (peak +$%.0f)", booked, g_peak));
+         g_trailOn = false; g_peak = 0.0; g_lock = 0.0; g_hedgePeak = 0.0;
+         return;
+        }
+      if(total <= 0.0)
+        {
+         g_trailOn = false; g_peak = 0.0; g_lock = 0.0;   // never close at a loss - wait again
+         Notify("Basket fell back below 0 before lock - trailing reset, waiting");
+        }
+     }
+
+   //--- 2) hedge profit bank (only while the basket is not trailing)
+   if(InpBankHedge && S.oCount > 0 && !g_trailOn)
+     {
+      if(S.oPL > g_hedgePeak) g_hedgePeak = S.oPL;
+      double wNet = S.wBuy - S.wSell;
+      bool trailHit = g_hedgePeak >= InpBankStartUSD && S.oPL <= g_hedgePeak - InpBankGiveUSD && S.oPL > 0.0;
+      bool flipHit  = InpBankOnTrendFlip && TrendScore(wNet) > 0 && S.oPL >= InpBankStartUSD * 0.5;
+      if(trailHit || flipHit)
+        {
+         double hp = S.oPL;
+         CloseOwn();
+         g_lastBank = TimeCurrent();
+         g_hedgePeak = 0.0;
+         Notify(StringFormat("Hedge closed in profit +$%.0f (%s)", hp, trailHit ? "hedge trailing" : "trend back to main side"));
+         return;
+        }
+     }
+   if(S.oCount == 0) g_hedgePeak = 0.0;
+
+   //--- 3) smart hedge while the basket is in drawdown
+   if(g_autoHedge && total < 0.0)
+      ManageHedge(-total, false, 0.0);
+
+   if(!g_trailOn)
+      g_status = (total < 0.0) ? StringFormat("Drawdown -$%.0f", -total) : StringFormat("Profit +$%.0f (trail at +$%.0f)", total, start);
+   Panel();
+  }
+
+//+------------------------------------------------------------------+
+//| Positions                                                        |
+//+------------------------------------------------------------------+
+void ParseMagics()
+  {
+   string parts[];
+   int n = StringSplit(InpWatchMagics, ',', parts);
+   ArrayResize(g_watch, 0);
+   for(int i = 0; i < n; i++)
+     {
+      string p = parts[i];
+      StringTrimLeft(p);
+      StringTrimRight(p);
+      if(p == "") continue;
+      int sz = ArraySize(g_watch);
+      ArrayResize(g_watch, sz + 1);
+      g_watch[sz] = StringToInteger(p);
+     }
+  }
+
+bool IsWatched(const long magic)
+  {
+   if(magic == InpMagic) return false;
+   if(InpManageAll) return true;
+   for(int i = 0; i < ArraySize(g_watch); i++)
+      if(g_watch[i] == magic) return true;
+   return false;
+  }
+
+void Collect()
+  {
+   ZeroMemory(S);
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      long   mg  = PositionGetInteger(POSITION_MAGIC);
+      double v   = PositionGetDouble(POSITION_VOLUME);
+      double op  = PositionGetDouble(POSITION_PRICE_OPEN);
+      double pl  = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+      bool   buy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      if(mg == InpMagic)
+        {
+         S.oCount++;
+         S.oPL += pl;
+         if(buy) { S.oBuy += v; S.oBuyW += v * op; }
+         else    { S.oSell += v; S.oSellW += v * op; }
+         long msc = PositionGetInteger(POSITION_TIME_MSC);
+         if(msc > S.oLastMsc) { S.oLastMsc = msc; S.oLastPrice = op; }
+        }
+      else if(IsWatched(mg))
+        {
+         S.wCount++;
+         S.wPL += pl;
+         if(buy) { S.wBuy += v; S.wBuyW += v * op; }
+         else    { S.wSell += v; S.wSellW += v * op; }
+        }
+     }
+  }
+
+//+------------------------------------------------------------------+
+//| Trend: +1 both TFs with the net side, -1 both against, 0 mixed    |
+//+------------------------------------------------------------------+
+int TFDir(const int hf, const int hs)
+  {
+   double f[], s[];
+   if(CopyBuffer(hf, 0, 1, 1, f) != 1 || CopyBuffer(hs, 0, 1, 1, s) != 1) return 0;
+   return (f[0] > s[0]) ? 1 : (f[0] < s[0] ? -1 : 0);
+  }
+
+int TrendScore(const double net)
+  {
+   if(MathAbs(net) < SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN)) return 0;
+   int side = (net > 0) ? 1 : -1;
+   int d1 = TFDir(g_hF1, g_hS1), d2 = TFDir(g_hF2, g_hS2);
+   if(d1 == side && d2 == side) return 1;
+   if(d1 == -side && d2 == -side) return -1;
+   return 0;
+  }
+
+double TrailStart()
+  {
+   if(InpTrailStartMode == MM_PCT) return AccountInfoDouble(ACCOUNT_BALANCE) * InpTrailStartPct / 100.0;
+   return InpTrailStartUSD;
+  }
+
+double HedgeTrigger()
+  {
+   if(InpHedgeTrigMode == MM_PCT) return AccountInfoDouble(ACCOUNT_BALANCE) * InpHedgeTrigPct / 100.0;
+   return InpHedgeTrigUSD;
+  }
+
+//+------------------------------------------------------------------+
+//| Hedge                                                             |
+//| force = true: manual button, hedge to forceRatio right away        |
+//+------------------------------------------------------------------+
+void ManageHedge(const double loss, const bool force, const double forceRatio)
+  {
+   double vmin  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double net   = S.wBuy - S.wSell;
+   double absNet = MathAbs(net);
+   if(absNet < vmin) return;
+
+   int    hedgeDir = (net > 0) ? -1 : 1;                       // -1 = SELL hedge, +1 = BUY hedge
+   double cover = (net > 0) ? (S.oSell - S.oBuy) : (S.oBuy - S.oSell);
+   if(cover < 0.0) cover = 0.0;
+   double curRatio = cover / absNet;
+   double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+   double target;
+   string why;
+
+   MqlTick tk;
+   if(!SymbolInfoTick(_Symbol, tk)) return;
+
+   if(force)
+     {
+      target = forceRatio;
+      why = (forceRatio >= 1.0) ? "MANUAL LOCK 100%" : "MANUAL HEDGE";
+     }
+   else if(InpAutoLockPct > 0.0 && bal > 0.0 && loss >= bal * InpAutoLockPct / 100.0)
+     {
+      target = 1.0;
+      why = "AUTO LOCK";
+     }
+   else
+     {
+      if(loss < HedgeTrigger()) return;
+      if(TimeCurrent() - g_lastBank < InpHedgeCooldownMin * 60) return;
+      if(InpNeedTrendAgainst && TrendScore(net) >= 0) return;   // only when trend is against the net side
+
+      if(cover < vmin)
+        {
+         target = InpBaseRatio;
+         why = "HEDGE ON";
+        }
+      else if(curRatio < InpBaseRatio - 0.05)
+        {
+         target = InpBaseRatio;                                  // other EA added DCA - top back up
+         why = "HEDGE TOP-UP (exposure grew)";
+        }
+      else
+        {
+         bool moved = (net > 0) ? (tk.bid <= S.oLastPrice - InpHedgeStepUSD)
+                                : (tk.ask >= S.oLastPrice + InpHedgeStepUSD);
+         if(!moved) return;
+         target = MathMin(InpMaxRatio, curRatio + InpStepRatio);
+         why = StringFormat("HEDGE DCA +$%.1f", InpHedgeStepUSD);
+        }
+     }
+
+   target = MathMin(target, 1.0);
+   double add = NormVol(absNet * target - cover);
+   if(add < vmin) return;
+   if(!force && why != "AUTO LOCK" && tk.ask - tk.bid > InpMaxSpreadUSD) { g_status = "Hedge waiting: spread too wide"; return; }
+
+   double done = OpenChunks(hedgeDir, add, "RHM " + why);
+   if(done > 0.0)
+      Notify(StringFormat("%s: %s %.2f lots (net %.2f, cover %.0f%% -> %.0f%%, basket -$%.0f)",
+                          why, hedgeDir > 0 ? "BUY" : "SELL", done, absNet,
+                          curRatio * 100.0, (cover + done) / absNet * 100.0, loss));
+  }
+
+double OpenChunks(const int dir, const double lots, const string cmt)
+  {
+   double vmin  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double chunk = MathMin(SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX), InpMaxOrderLot);
+   double left = lots, done = 0.0;
+   for(int g = 0; g < 100 && left >= vmin - 1e-9; g++)
+     {
+      double v = NormVol(MathMin(left, chunk));
+      if(v < vmin) break;
+      bool ok = (dir > 0) ? trade.Buy(v, _Symbol, 0.0, 0.0, 0.0, cmt) : trade.Sell(v, _Symbol, 0.0, 0.0, 0.0, cmt);
+      uint rc = trade.ResultRetcode();
+      if(!ok || (rc != TRADE_RETCODE_DONE && rc != TRADE_RETCODE_PLACED && rc != TRADE_RETCODE_DONE_PARTIAL))
+        { Print(cmt, " failed: ", rc, " ", trade.ResultRetcodeDescription()); break; }
+      left -= v;
+      done += v;
+     }
+   return done;
+  }
+
+//+------------------------------------------------------------------+
+//| Closing                                                           |
+//+------------------------------------------------------------------+
+void CloseOwn()
+  {
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if(PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      if(!trade.PositionClose(t, InpDeviationPts))
+         Print("Close failed #", t, ": ", trade.ResultRetcodeDescription());
+     }
+  }
+
+// Close every managed position + hedges: winners first, then the rest
+void CloseAllManaged()
+  {
+   for(int pass = 0; pass < 2; pass++)
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+        {
+         ulong t = PositionGetTicket(i);
+         if(t == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+         long mg = PositionGetInteger(POSITION_MAGIC);
+         if(mg != InpMagic && !IsWatched(mg)) continue;
+         double pl = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+         if(pass == 0 && pl <= 0.0) continue;
+         if(!trade.PositionClose(t, InpDeviationPts))
+            Print("Close failed #", t, ": ", trade.ResultRetcodeDescription());
+        }
+  }
+
+//+------------------------------------------------------------------+
+//| Helpers                                                           |
+//+------------------------------------------------------------------+
+double NormVol(const double v)
+  {
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(step <= 0.0) step = 0.01;
+   double r = MathFloor(v / step + 1e-9) * step;
+   int d = (int)MathMax(0.0, MathCeil(-MathLog10(step)));
+   return NormalizeDouble(r, d);
+  }
+
+void Notify(const string msg)
+  {
+   string full = "[RHM " + _Symbol + "] " + msg;
+   Print(full);
+   if(MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_OPTIMIZATION)) return;
+   if(InpAlerts) Alert(full);
+   if(InpPush) SendNotification(full);
+  }
+
+//+------------------------------------------------------------------+
+//| Panel + buttons                                                   |
+//+------------------------------------------------------------------+
+void MakeButton(const string name, const int x, const int y, const int w, const string text, const color bg)
+  {
+   if(ObjectFind(0, name) < 0) ObjectCreate(0, name, OBJ_BUTTON, 0, 0, 0);
+   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, name, OBJPROP_XSIZE, w);
+   ObjectSetInteger(0, name, OBJPROP_YSIZE, 24);
+   ObjectSetString(0, name, OBJPROP_TEXT, text);
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 8);
+   ObjectSetInteger(0, name, OBJPROP_BGCOLOR, bg);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clrWhite);
+   ObjectSetInteger(0, name, OBJPROP_STATE, false);
+  }
+
+void CreateButtons()
+  {
+   MakeButton(PFX + "AUTO",  10, 250, 150, g_autoHedge ? "AUTO HEDGE: ON" : "AUTO HEDGE: OFF", g_autoHedge ? C'25,120,65' : C'120,40,40');
+   MakeButton(PFX + "HEDGE", 165, 250, 150, "HEDGE 50% NOW", C'120,80,20');
+   MakeButton(PFX + "LOCK",  10, 280, 150, "LOCK 100%", C'140,45,45');
+   MakeButton(PFX + "CLOSEH",165, 280, 150, "CLOSE HEDGE (profit)", C'20,95,140');
+   MakeButton(PFX + "CLOSEALL", 10, 310, 305, "CLOSE ALL (only if total in profit)", C'25,120,65');
+  }
+
+void Panel()
+  {
+   if(!InpShowPanel || MQLInfoInteger(MQL_OPTIMIZATION)) return;
+   double total = S.wPL + S.oPL;
+   double bl = S.wBuy + S.oBuy, sl = S.wSell + S.oSell;
+   double netAll = bl - sl;
+   double be = (MathAbs(netAll) > 1e-9) ? ((S.wBuyW + S.oBuyW) - (S.wSellW + S.oSellW)) / netAll : 0.0;
+   double wNet = S.wBuy - S.wSell;
+   double cover = (wNet > 0) ? (S.oSell - S.oBuy) : (S.oBuy - S.oSell);
+   int ts = TrendScore(netAll);
+   string tr = (ts > 0) ? "WITH net side" : (ts < 0 ? "AGAINST net side" : "MIXED");
+
+   string s = "==== RECOVERY HEDGE MANAGER v1.00 ====\n";
+   s += StringFormat("Managed: %d pos | BUY %.2f lot | SELL %.2f lot | P/L $%.0f\n", S.wCount, S.wBuy, S.wSell, S.wPL);
+   s += StringFormat("Hedge  : %d pos | BUY %.2f | SELL %.2f | P/L $%.0f | cover %.0f%%\n",
+                     S.oCount, S.oBuy, S.oSell, S.oPL, MathAbs(wNet) > 0 ? MathMax(0.0, cover) / MathAbs(wNet) * 100.0 : 0.0);
+   s += StringFormat("NET %.2f lot | $1 move = $%.0f | Breakeven %s\n", netAll,
+                     MathAbs(netAll) * SymbolInfoDouble(_Symbol, SYMBOL_TRADE_CONTRACT_SIZE),
+                     MathAbs(netAll) > 1e-9 ? DoubleToString(be, _Digits) : "-");
+   s += StringFormat("TOTAL P/L: $%.0f | Trail start +$%.0f\n", total, TrailStart());
+   s += StringFormat("Trend (%s+%s): %s\n", StringSubstr(EnumToString(InpTrendTF1), 7), StringSubstr(EnumToString(InpTrendTF2), 7), tr);
+   s += StringFormat("Hedge trigger -$%.0f | DCA step $%.1f | max %.0f%%\n", HedgeTrigger(), InpHedgeStepUSD, InpMaxRatio * 100.0);
+   s += "Status: " + g_status + "\n";
+   s += "No SL - exit only when TOTAL is in profit";
+   Comment(s);
+
+   ObjectSetString(0, PFX + "AUTO", OBJPROP_TEXT, g_autoHedge ? "AUTO HEDGE: ON" : "AUTO HEDGE: OFF");
+   ObjectSetInteger(0, PFX + "AUTO", OBJPROP_BGCOLOR, g_autoHedge ? C'25,120,65' : C'120,40,40');
+  }
+
+void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+  {
+   if(id != CHARTEVENT_OBJECT_CLICK || StringFind(sparam, PFX) != 0) return;
+   ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
+   Collect();
+   double total = S.wPL + S.oPL;
+
+   if(sparam == PFX + "AUTO")
+      g_autoHedge = !g_autoHedge;
+   else if(sparam == PFX + "HEDGE")
+      ManageHedge(MathMax(0.0, -total), true, InpBaseRatio);
+   else if(sparam == PFX + "LOCK")
+      ManageHedge(MathMax(0.0, -total), true, 1.0);
+   else if(sparam == PFX + "CLOSEH")
+     {
+      if(S.oCount > 0 && S.oPL > 0.0) { CloseOwn(); g_lastBank = TimeCurrent(); Notify(StringFormat("Hedge closed manually +$%.0f", S.oPL)); }
+      else Print("Close hedge skipped: hedge not in profit ($", DoubleToString(S.oPL, 0), ")");
+     }
+   else if(sparam == PFX + "CLOSEALL")
+     {
+      if(total > 0.0) { CloseAllManaged(); Notify(StringFormat("ALL closed manually, total about +$%.0f", total)); g_trailOn = false; g_peak = 0.0; }
+      else Print("Close all skipped: total not in profit ($", DoubleToString(total, 0), ")");
+     }
+   Panel();
+  }
+//+------------------------------------------------------------------+
