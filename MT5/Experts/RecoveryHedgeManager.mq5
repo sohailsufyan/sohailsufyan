@@ -3,7 +3,7 @@
 //|   Gold basket manager: smart hedge + hedge DCA + basket trailing  |
 //+------------------------------------------------------------------+
 #property copyright "sohailsufyan"
-#property version   "1.05"
+#property version   "1.06"
 #property description "Runs on its own XAUUSD chart. Manages ALL gold positions (any EA + manual): no SL, smart hedge with $ DCA,"
 #property description "and closes everything together only when the TOTAL basket is in profit, with trend-aware smart trailing."
 
@@ -88,6 +88,21 @@
      partially). The rest stays as profit, so the group always closes in profit.
      The group's net profit is added to "banked". Own hedges keep their own trailing.
 
+  7) GOLD-ONLY CYCLE FROM HISTORY (v1.06, default)
+     cycle P/L = floating P/L of all managed gold positions
+               + every gold profit/loss already CLOSED since the cycle start
+                 (scalper winners, group closes, hedges, boosters - all managed magics).
+     Other symbols (BTC) and deposits/withdrawals are never counted.
+     Cycle start: InpCycleStart if set, otherwise the open time of the oldest open
+     managed position. It is saved, and resets when all positions are closed.
+     (Old mode: floating + this EA's banked only = CY_BANKED.)
+
+  8) HEDGE FLIP FIX (v1.06)
+     If this EA's old hedges now point the same way as the main exposure (the main
+     side flipped), they are counted as exposure and the new hedge is sized on the
+     total. Old hedges that are losing against the trend can also be closed by the
+     trend group close (paid from with-trend winners).
+
   The other EA keeps running and doing its own DCA. Run both on one account;
   this manager uses its own magic (InpMagic) for hedges.
   Needs a HEDGING account. MT5 must stay online (VPS) - nothing works while the
@@ -97,6 +112,9 @@
 #include <Trade/Trade.mqh>
 CTrade trade;
 
+enum ENUM_CYCLE_MODE { CY_HISTORY = 0, // Floating + all CLOSED gold P/L since cycle start
+                       CY_BANKED  = 1  // Floating + this EA's banked profit only
+                     };
 enum ENUM_MONEY_MODE { MM_USD = 0,  // Fixed $
                        MM_PCT = 1   // % of balance
                      };
@@ -152,6 +170,8 @@ input int    InpHedgeCooldownMin = 3;               // Minutes before a new hedg
 
 input group "Fast recovery"
 input bool   InpCountBanked   = true;               // Add banked hedge profit to basket total (cycle P/L)
+input ENUM_CYCLE_MODE InpCycleMode = CY_HISTORY;   // How the cycle P/L is measured
+input datetime InpCycleStart  = 0;                  // Cycle start (0 = auto: oldest open position time)
 input double InpSeedBanked    = 0.0;                // Hedge profit already banked before this version ($, used once if nothing saved)
 
 input group "Trend Booster (faster recovery)"
@@ -199,6 +219,10 @@ int      g_hF1 = INVALID_HANDLE, g_hS1 = INVALID_HANDLE, g_hF2 = INVALID_HANDLE,
 int      g_hF0 = INVALID_HANDLE, g_hS0 = INVALID_HANDLE;   // M1 confirm for boosters
 double   g_boostPeak = 0.0, g_boostLock = 0.0;
 bool     g_boostRescue = false;
+datetime g_cycleStart = 0;       // start of the current cycle (gold only)
+double   g_realized = 0.0;        // closed gold P/L since cycle start (managed magics)
+datetime g_lastHist = 0;
+string   g_gvCyc = "";
 bool     g_grpOn = false;
 int      g_grpDir = 0;
 double   g_grpPeak = 0.0, g_grpLock = 0.0, g_grpW = 0.0;
@@ -249,6 +273,9 @@ int OnInit()
    g_gv = "RHM_BANK_" + _Symbol + "_" + IntegerToString(InpMagic);
    g_banked = (!MQLInfoInteger(MQL_TESTER) && GlobalVariableCheck(g_gv)) ? GlobalVariableGet(g_gv) : 0.0;
    if(g_banked == 0.0 && InpSeedBanked > 0.0) { g_banked = InpSeedBanked; SaveBanked(); }
+   g_gvCyc = "RHM_CYC_" + _Symbol + "_" + IntegerToString(InpMagic);
+   if(InpCycleStart > 0) g_cycleStart = InpCycleStart;
+   else if(!MQLInfoInteger(MQL_TESTER) && GlobalVariableCheck(g_gvCyc)) g_cycleStart = (datetime)(long)GlobalVariableGet(g_gvCyc);
    if(InpShowPanel) CreateButtons();
    return INIT_SUCCEEDED;
   }
@@ -274,13 +301,15 @@ void OnTick()
      {
       g_trailOn = false; g_peak = 0.0; g_lock = 0.0; g_hedgePeak = 0.0;
       if(g_banked != 0.0) { g_banked = 0.0; SaveBanked(); }
+      ResetCycle();
       g_status = "No positions";
       Panel();
       return;
      }
 
    double total  = S.wPL + S.oPL;                              // floating P/L of all positions
-   double cycle  = total + (InpCountBanked ? g_banked : 0.0);  // + hedge profit banked this cycle
+   UpdateRealized();
+   double cycle  = total + ((InpCycleMode == CY_HISTORY) ? g_realized : (InpCountBanked ? g_banked : 0.0));
    double netAll = (S.wBuy + S.oBuy) - (S.wSell + S.oSell);
    double start  = TrailStart();
 
@@ -291,7 +320,8 @@ void OnTick()
         {
          g_trailOn = true;
          g_peak = cycle;
-         Notify(StringFormat("Cycle in profit +$%.0f (floating $%.0f + banked $%.0f) - smart trailing ON", cycle, total, InpCountBanked ? g_banked : 0.0));
+         Notify(StringFormat("Cycle in profit +$%.0f (floating $%.0f + %s $%.0f) - smart trailing ON", cycle, total,
+                             InpCycleMode == CY_HISTORY ? "closed gold" : "banked", cycle - total));
         }
       if(cycle > g_peak) g_peak = cycle;
      }
@@ -311,6 +341,7 @@ void OnTick()
          Notify(StringFormat("CYCLE CLOSED IN PROFIT: about +$%.0f incl. banked hedge (peak +$%.0f)", booked, g_peak));
          g_trailOn = false; g_peak = 0.0; g_lock = 0.0; g_hedgePeak = 0.0;
          g_banked = 0.0; SaveBanked();
+         ResetCycle();
          return;
         }
       if(cycle <= 0.0)
@@ -530,13 +561,20 @@ double HedgeTrigger()
 void ManageHedge(const double loss, const bool force, const double forceRatio)
   {
    double vmin  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
-   double net   = S.wBuy - S.wSell;
+   double net    = S.wBuy - S.wSell;
+   double ownNet = S.oBuy - S.oSell;
+   double cover;
+   if(net * ownNet > 0.0)
+     {
+      net += ownNet;                                            // old hedges flipped to the main side: count as exposure
+      cover = 0.0;
+     }
+   else
+      cover = MathAbs(ownNet);
    double absNet = MathAbs(net);
    if(absNet < vmin) return;
 
    int    hedgeDir = (net > 0) ? -1 : 1;                       // -1 = SELL hedge, +1 = BUY hedge
-   double cover = (net > 0) ? (S.oSell - S.oBuy) : (S.oBuy - S.oSell);
-   if(cover < 0.0) cover = 0.0;
    double curRatio = cover / absNet;
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
    double target;
@@ -643,11 +681,12 @@ bool TrendGroupClose()
       ulong t = PositionGetTicket(i);
       if(t == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
       long mg = PositionGetInteger(POSITION_MAGIC);
-      if(mg == InpMagic || !IsWatched(mg)) continue;          // own hedges keep their own trailing
+      bool own = (mg == InpMagic);
+      if(!own && !IsWatched(mg)) continue;
       int    dir = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? 1 : -1;
       double pl  = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
       double vol = PositionGetDouble(POSITION_VOLUME);
-      if(dir == gd && pl >= InpGroupMinWinnerUSD)
+      if(!own && dir == gd && pl >= InpGroupMinWinnerUSD)       // own hedges are never used as winners (own trailing)
         { int n = ArraySize(wT); ArrayResize(wT, n + 1); wT[n] = t; W += pl; }
       else if(dir == -gd && pl < 0.0 && vol > 0.0)
         { int n = ArraySize(lT); ArrayResize(lT, n + 1); ArrayResize(lCost, n + 1); lT[n] = t; lCost[n] = -pl / vol; }
@@ -778,6 +817,56 @@ void CloseAllManaged()
 //+------------------------------------------------------------------+
 //| Helpers                                                           |
 //+------------------------------------------------------------------+
+//+------------------------------------------------------------------+
+//| Gold-only cycle: closed P/L since cycle start (managed magics)    |
+//+------------------------------------------------------------------+
+bool IsManagedMagic(const long mg) { return mg == InpMagic || IsWatched(mg); }
+
+void ResetCycle()
+  {
+   g_cycleStart = 0;
+   g_realized = 0.0;
+   if(!MQLInfoInteger(MQL_TESTER) && GlobalVariableCheck(g_gvCyc)) GlobalVariableDel(g_gvCyc);
+  }
+
+void UpdateRealized()
+  {
+   if(InpCycleMode != CY_HISTORY) return;
+   if(g_cycleStart == 0)
+     {
+      datetime oldest = 0;
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+        {
+         ulong t = PositionGetTicket(i);
+         if(t == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+         if(!IsManagedMagic(PositionGetInteger(POSITION_MAGIC))) continue;
+         datetime ot = (datetime)PositionGetInteger(POSITION_TIME);
+         if(oldest == 0 || ot < oldest) oldest = ot;
+        }
+      if(oldest == 0) return;
+      g_cycleStart = oldest;
+      if(!MQLInfoInteger(MQL_TESTER)) GlobalVariableSet(g_gvCyc, (double)(long)g_cycleStart);
+      g_lastHist = 0;
+     }
+   if(TimeCurrent() - g_lastHist < 5) return;            // refresh every 5 seconds
+   g_lastHist = TimeCurrent();
+   if(!HistorySelect(g_cycleStart, TimeCurrent() + 60)) return;
+   double sum = 0.0;
+   int n = HistoryDealsTotal();
+   for(int i = 0; i < n; i++)
+     {
+      ulong d = HistoryDealGetTicket(i);
+      if(d == 0) continue;
+      if(HistoryDealGetString(d, DEAL_SYMBOL) != _Symbol) continue;
+      if(!IsManagedMagic(HistoryDealGetInteger(d, DEAL_MAGIC))) continue;
+      long entry = HistoryDealGetInteger(d, DEAL_ENTRY);
+      sum += HistoryDealGetDouble(d, DEAL_COMMISSION);
+      if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_INOUT || entry == DEAL_ENTRY_OUT_BY)
+         sum += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP);
+     }
+   g_realized = sum;
+  }
+
 double NormVol(const double v)
   {
    double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
@@ -835,15 +924,19 @@ void Panel()
    int ts = TrendScore(netAll);
    string tr = (ts > 0) ? "WITH net side" : (ts < 0 ? "AGAINST net side" : "MIXED");
 
-   string s = "==== RECOVERY HEDGE MANAGER v1.05 ====\n";
+   string s = "==== RECOVERY HEDGE MANAGER v1.06 ====\n";
    s += StringFormat("Managed: %d pos | BUY %.2f lot | SELL %.2f lot | P/L $%.0f\n", S.wCount, S.wBuy, S.wSell, S.wPL);
    s += StringFormat("Hedge  : %d pos | BUY %.2f | SELL %.2f | P/L $%.0f | cover %.0f%%\n",
                      S.oCount, S.oBuy, S.oSell, S.oPL, MathAbs(wNet) > 0 ? MathMax(0.0, cover) / MathAbs(wNet) * 100.0 : 0.0);
    s += StringFormat("NET %.2f lot | $1 move = $%.0f | Breakeven %s\n", netAll,
                      MathAbs(netAll) * SymbolInfoDouble(_Symbol, SYMBOL_TRADE_CONTRACT_SIZE),
                      MathAbs(netAll) > 1e-9 ? DoubleToString(be, _Digits) : "-");
-   double cyc = total + (InpCountBanked ? g_banked : 0.0);
-   s += StringFormat("FLOATING: $%.0f | BANKED hedge: +$%.0f | CYCLE: $%.0f\n", total, g_banked, cyc);
+   double cyc = total + ((InpCycleMode == CY_HISTORY) ? g_realized : (InpCountBanked ? g_banked : 0.0));
+   if(InpCycleMode == CY_HISTORY)
+      s += StringFormat("FLOATING: $%.0f | CLOSED gold since %s: $%.0f | CYCLE: $%.0f\n", total,
+                        g_cycleStart > 0 ? TimeToString(g_cycleStart, TIME_DATE | TIME_MINUTES) : "-", g_realized, cyc);
+   else
+      s += StringFormat("FLOATING: $%.0f | BANKED: +$%.0f | CYCLE: $%.0f\n", total, g_banked, cyc);
    s += StringFormat("Basket trail start +$%.0f%s\n", TrailStart(), g_trailOn ? StringFormat(" | peak +$%.0f lock +$%.0f", g_peak, g_lock) : "");
    if(S.bCount > 0)
       s += StringFormat("Booster: %d pos | BUY %.2f | SELL %.2f | P/L $%.0f | %s\n", S.bCount, S.bBuy, S.bSell, S.bPL,
@@ -884,8 +977,8 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
      }
    else if(sparam == PFX + "CLOSEALL")
      {
-      double cyc = total + (InpCountBanked ? g_banked : 0.0);
-      if(cyc > 0.0) { CloseAllManaged(); Notify(StringFormat("ALL closed manually, cycle about +$%.0f", cyc)); g_trailOn = false; g_peak = 0.0; g_banked = 0.0; SaveBanked(); }
+      double cyc = total + ((InpCycleMode == CY_HISTORY) ? g_realized : (InpCountBanked ? g_banked : 0.0));
+      if(cyc > 0.0) { CloseAllManaged(); Notify(StringFormat("ALL closed manually, cycle about +$%.0f", cyc)); g_trailOn = false; g_peak = 0.0; g_banked = 0.0; SaveBanked(); ResetCycle(); }
       else Print("Close all skipped: cycle not in profit ($", DoubleToString(cyc, 0), ")");
      }
    Panel();

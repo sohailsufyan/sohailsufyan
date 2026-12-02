@@ -1,4 +1,4 @@
-; RecoveryHedgeManager v1.05 - FAST MODE (bigger hedge, faster banking, bigger boosters)
+; RecoveryHedgeManager v1.06 - FAST MODE (bigger hedge, faster banking, bigger boosters)
 ; Exits are still profit-only at cycle level. Bigger hedge/boosters = bigger swings in floating P/L.
 InpTrailStartMode=1
 InpTrailStartPct=0.3
@@ -27,3 +27,4 @@ InpGroupGiveNeutralPct=25.0
 InpGroupGiveAgainstPct=12.0
 InpGroupMinGiveUSD=120.0
 InpGroupLoserPct=70.0
+InpCycleMode=0
