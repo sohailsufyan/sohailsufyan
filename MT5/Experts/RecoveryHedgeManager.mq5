@@ -3,7 +3,7 @@
 //|   Gold basket manager: smart hedge + hedge DCA + basket trailing  |
 //+------------------------------------------------------------------+
 #property copyright "sohailsufyan"
-#property version   "1.01"
+#property version   "1.02"
 #property description "Runs on its own XAUUSD chart. Manages ALL gold positions (any EA + manual): no SL, smart hedge with $ DCA,"
 #property description "and closes everything together only when the TOTAL basket is in profit, with trend-aware smart trailing."
 
@@ -58,6 +58,17 @@
      smart trailing works on the cycle P/L, so the whole cycle ends in profit
      sooner. The banked amount is saved (terminal global variable) and resets when
      all positions are closed.
+
+  5) TREND BOOSTER (v1.02) - faster recovery
+     While the cycle is in drawdown and NO hedge is open, when the trend (M5 + M15,
+     plus M1 confirm) turns in favour of the MAIN side, small booster trades are
+     opened in the main-side direction: lot = base net x InpBoostRatio (cap
+     InpBoostMaxLot), a new one every InpBoostStepUSD further in favour, max
+     InpBoostMaxOrders. Boosters use magic InpBoostMagic, count in net exposure
+     (the hedge covers them too) and are closed together by trend-aware trailing
+     (loose with trend, tight when it turns) or when the trend turns against while
+     they are in profit. Their profit is added to "banked" -> cycle recovers faster.
+     No SL: a booster that never gets into profit stays in the basket.
 
   The other EA keeps running and doing its own DCA. Run both on one account;
   this manager uses its own magic (InpMagic) for hedges.
@@ -125,6 +136,17 @@ input group "Fast recovery"
 input bool   InpCountBanked   = true;               // Add banked hedge profit to basket total (cycle P/L)
 input double InpSeedBanked    = 0.0;                // Hedge profit already banked before this version ($, used once if nothing saved)
 
+input group "Trend Booster (faster recovery)"
+input bool   InpUseBooster    = true;               // Open boosters with the trend in favour of the main side
+input long   InpBoostMagic    = 9010;               // Booster magic
+input double InpBoostRatio    = 0.25;               // Booster lot = base net lots x this
+input double InpBoostMaxLot   = 20.0;               // Max lots per booster
+input int    InpBoostMaxOrders= 3;                  // Max open boosters
+input double InpBoostStepUSD  = 3.0;                // New booster every $ move further in favour
+input double InpBoostTrailStartUSD = 1000.0;        // Booster profit to arm booster trailing ($)
+input bool   InpBoostM1Confirm = true;              // Also need M1 EMA in the same direction
+input bool   InpBoostOnlyInDD = true;               // Boosters only while the cycle is in drawdown
+
 input group "Alerts & panel"
 input bool   InpAlerts        = true;               // Pop-up alerts
 input bool   InpPush          = true;               // Push notifications
@@ -137,10 +159,14 @@ struct SState
    double wBuy, wSell, wBuyW, wSellW, wPL; int wCount;   // managed (other EAs + manual)
    double oBuy, oSell, oBuyW, oSellW, oPL; int oCount;   // own hedges
    double oLastPrice; long oLastMsc;
+   double bBuy, bSell, bPL; int bCount;                  // boosters (also included in w*)
+   double bLastPrice; long bLastMsc;
   };
 SState   S;
 long     g_watch[];
 int      g_hF1 = INVALID_HANDLE, g_hS1 = INVALID_HANDLE, g_hF2 = INVALID_HANDLE, g_hS2 = INVALID_HANDLE;
+int      g_hF0 = INVALID_HANDLE, g_hS0 = INVALID_HANDLE;   // M1 confirm for boosters
+double   g_boostPeak = 0.0, g_boostLock = 0.0;
 bool     g_autoHedge = true;
 bool     g_trailOn = false;
 double   g_peak = 0.0, g_lock = 0.0;
@@ -177,8 +203,12 @@ int OnInit()
    g_hS1 = iMA(_Symbol, InpTrendTF1, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
    g_hF2 = iMA(_Symbol, InpTrendTF2, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
    g_hS2 = iMA(_Symbol, InpTrendTF2, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
-   if(g_hF1 == INVALID_HANDLE || g_hS1 == INVALID_HANDLE || g_hF2 == INVALID_HANDLE || g_hS2 == INVALID_HANDLE)
+   g_hF0 = iMA(_Symbol, PERIOD_M1, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
+   g_hS0 = iMA(_Symbol, PERIOD_M1, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
+   if(g_hF1 == INVALID_HANDLE || g_hS1 == INVALID_HANDLE || g_hF2 == INVALID_HANDLE || g_hS2 == INVALID_HANDLE ||
+      g_hF0 == INVALID_HANDLE || g_hS0 == INVALID_HANDLE)
      { Print("EMA handle failed"); return INIT_FAILED; }
+   if(InpBoostMagic == InpMagic) { Print("Booster magic must differ from hedge magic"); return INIT_PARAMETERS_INCORRECT; }
 
    g_autoHedge = InpUseHedge;
    g_gv = "RHM_BANK_" + _Symbol + "_" + IntegerToString(InpMagic);
@@ -195,6 +225,8 @@ void OnDeinit(const int reason)
    if(g_hS1 != INVALID_HANDLE) IndicatorRelease(g_hS1);
    if(g_hF2 != INVALID_HANDLE) IndicatorRelease(g_hF2);
    if(g_hS2 != INVALID_HANDLE) IndicatorRelease(g_hS2);
+   if(g_hF0 != INVALID_HANDLE) IndicatorRelease(g_hF0);
+   if(g_hS0 != INVALID_HANDLE) IndicatorRelease(g_hS0);
    ObjectsDeleteAll(0, PFX);
    Comment("");
   }
@@ -280,6 +312,35 @@ void OnTick()
      }
    if(S.oCount == 0) { g_hedgePeak = 0.0; g_hedgeLock = 0.0; }
 
+   //--- 2b) booster bank (trend-aware trailing on the boosters' own profit)
+   if(S.bCount > 0 && !g_trailOn)
+     {
+      if(S.bPL > g_boostPeak) g_boostPeak = S.bPL;
+      double baseNet = (S.wBuy - S.bBuy) - (S.wSell - S.bSell);
+      int    ms   = TrendScore(baseNet);   // boosters trade WITH the main side
+      double gp   = (ms > 0) ? InpBankGiveTrendPct : (ms < 0 ? InpBankGiveAgainstPct : InpBankGiveNeutralPct);
+      double give = MathMax(InpBankMinGiveUSD, g_boostPeak * gp / 100.0);
+      g_boostLock = (g_boostPeak >= InpBoostTrailStartUSD) ? g_boostPeak - give : 0.0;
+      bool trailHit = g_boostPeak >= InpBoostTrailStartUSD && S.bPL <= g_boostPeak - give && S.bPL > 0.0;
+      bool flipHit  = ms < 0 && S.bPL > 0.0;
+      if(trailHit || flipHit)
+        {
+         double bp = S.bPL;
+         CloseMagic(InpBoostMagic);
+         g_boostPeak = 0.0; g_boostLock = 0.0;
+         g_banked += bp;
+         SaveBanked();
+         Notify(StringFormat("Boosters closed in profit +$%.0f (%s) | banked this cycle +$%.0f", bp,
+                             trailHit ? "trend trailing" : "trend turned", g_banked));
+         return;
+        }
+     }
+   if(S.bCount == 0) { g_boostPeak = 0.0; g_boostLock = 0.0; }
+
+   //--- 2c) booster entries (no hedge open, cycle in drawdown)
+   if(InpUseBooster && S.oCount == 0 && !g_trailOn && (!InpBoostOnlyInDD || cycle < 0.0))
+      ManageBooster();
+
    //--- 3) smart hedge while the basket is in drawdown
    if(g_autoHedge && total < 0.0)
       ManageHedge(-total, false, 0.0);
@@ -313,6 +374,7 @@ void ParseMagics()
 bool IsWatched(const long magic)
   {
    if(magic == InpMagic) return false;
+   if(magic == InpBoostMagic) return true;
    if(InpManageAll) return true;
    for(int i = 0; i < ArraySize(g_watch); i++)
       if(g_watch[i] == magic) return true;
@@ -343,6 +405,14 @@ void Collect()
         }
       else if(IsWatched(mg))
         {
+         if(mg == InpBoostMagic)
+           {
+            S.bCount++;
+            S.bPL += pl;
+            if(buy) S.bBuy += v; else S.bSell += v;
+            long bm = PositionGetInteger(POSITION_TIME_MSC);
+            if(bm > S.bLastMsc) { S.bLastMsc = bm; S.bLastPrice = op; }
+           }
          S.wCount++;
          S.wPL += pl;
          if(buy) { S.wBuy += v; S.wBuyW += v * op; }
@@ -451,6 +521,50 @@ void ManageHedge(const double loss, const bool force, const double forceRatio)
       Notify(StringFormat("%s: %s %.2f lots (net %.2f, cover %.0f%% -> %.0f%%, basket -$%.0f)",
                           why, hedgeDir > 0 ? "BUY" : "SELL", done, absNet,
                           curRatio * 100.0, (cover + done) / absNet * 100.0, loss));
+  }
+
+//+------------------------------------------------------------------+
+//| Trend Booster: trades WITH the main side when the trend turns     |
+//+------------------------------------------------------------------+
+void ManageBooster()
+  {
+   double vmin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double baseNet = (S.wBuy - S.bBuy) - (S.wSell - S.bSell);   // exposure of the other EAs / manual
+   if(MathAbs(baseNet) < vmin) return;
+   int dir = (baseNet > 0) ? 1 : -1;
+   if(TrendScore(baseNet) <= 0) return;                          // M5 + M15 must favour the main side
+   if(InpBoostM1Confirm && TFDir(g_hF0, g_hS0) != dir) return;
+   if(S.bCount >= InpBoostMaxOrders) return;
+
+   MqlTick tk;
+   if(!SymbolInfoTick(_Symbol, tk)) return;
+   if(S.bCount > 0)
+     {
+      bool moved = (dir > 0) ? (tk.ask >= S.bLastPrice + InpBoostStepUSD) : (tk.bid <= S.bLastPrice - InpBoostStepUSD);
+      if(!moved) return;
+     }
+   if(tk.ask - tk.bid > InpMaxSpreadUSD) return;
+
+   double lots = NormVol(MathMin(InpBoostMaxLot, MathAbs(baseNet) * InpBoostRatio));
+   if(lots < vmin) return;
+   trade.SetExpertMagicNumber((ulong)InpBoostMagic);
+   double done = OpenChunks(dir, lots, StringFormat("RHM BOOST %d", S.bCount + 1));
+   trade.SetExpertMagicNumber((ulong)InpMagic);
+   if(done > 0.0)
+      Notify(StringFormat("BOOSTER %d: %s %.2f lots with the trend (main net %.2f, cycle in drawdown)",
+                          S.bCount + 1, dir > 0 ? "BUY" : "SELL", done, MathAbs(baseNet)));
+  }
+
+void CloseMagic(const long magic)
+  {
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if(PositionGetInteger(POSITION_MAGIC) != magic) continue;
+      if(!trade.PositionClose(t, InpDeviationPts))
+         Print("Close failed #", t, ": ", trade.ResultRetcodeDescription());
+     }
   }
 
 double OpenChunks(const int dir, const double lots, const string cmt)
@@ -564,7 +678,7 @@ void Panel()
    int ts = TrendScore(netAll);
    string tr = (ts > 0) ? "WITH net side" : (ts < 0 ? "AGAINST net side" : "MIXED");
 
-   string s = "==== RECOVERY HEDGE MANAGER v1.01 ====\n";
+   string s = "==== RECOVERY HEDGE MANAGER v1.02 ====\n";
    s += StringFormat("Managed: %d pos | BUY %.2f lot | SELL %.2f lot | P/L $%.0f\n", S.wCount, S.wBuy, S.wSell, S.wPL);
    s += StringFormat("Hedge  : %d pos | BUY %.2f | SELL %.2f | P/L $%.0f | cover %.0f%%\n",
                      S.oCount, S.oBuy, S.oSell, S.oPL, MathAbs(wNet) > 0 ? MathMax(0.0, cover) / MathAbs(wNet) * 100.0 : 0.0);
@@ -574,6 +688,9 @@ void Panel()
    double cyc = total + (InpCountBanked ? g_banked : 0.0);
    s += StringFormat("FLOATING: $%.0f | BANKED hedge: +$%.0f | CYCLE: $%.0f\n", total, g_banked, cyc);
    s += StringFormat("Basket trail start +$%.0f%s\n", TrailStart(), g_trailOn ? StringFormat(" | peak +$%.0f lock +$%.0f", g_peak, g_lock) : "");
+   if(S.bCount > 0)
+      s += StringFormat("Booster: %d pos | BUY %.2f | SELL %.2f | P/L $%.0f | lock %s\n", S.bCount, S.bBuy, S.bSell, S.bPL,
+                        g_boostLock > 0.0 ? "+$" + DoubleToString(g_boostLock, 0) : "(arms at +$" + DoubleToString(InpBoostTrailStartUSD, 0) + ")");
    if(S.oCount > 0)
       s += StringFormat("Hedge trail: peak +$%.0f | lock %s\n", g_hedgePeak, g_hedgeLock > 0.0 ? "+$" + DoubleToString(g_hedgeLock, 0) : "(arms at +$" + DoubleToString(InpBankStartUSD, 0) + ")");
    s += StringFormat("Trend (%s+%s): %s\n", StringSubstr(EnumToString(InpTrendTF1), 7), StringSubstr(EnumToString(InpTrendTF2), 7), tr);
