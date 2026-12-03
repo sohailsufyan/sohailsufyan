@@ -310,6 +310,10 @@ Tester: *Every tick based on real ticks* – tight trailing ka asli test isi se 
   strong candle = turant entry; spike/weak candle = continuation close ya level ka **retest** par entry.
   TF structure trade ke saath, H1 ke liye H4 ulta na ho, level se 2 ATR se zyada door chase nahi, spread wide ho to retry.
   Har skip/wait ka kaaran Experts log me. Comment: `SW H1 B 3684.20 BO|CT|RT`
+- **Daily Open Zone / Power of 3 (v1.02):** D1 structure se din ka bias. BUY din: price daily open se
+  D1 ATR×0.1 neeche jaaye (zone green, D1 ATR×0.6 tak), phir H1 bullish candle pichle H1 high ke upar close → BUY
+  (open se D1 ATR×0.25 se zyada upar nahi). SELL din mirror (open ke upar red zone). Zone ke paar H1 close = us din
+  wo side band. Window 9–20 server time, 1 trade/side/din. Comment `SW PO3 B <sweep low>`; exits + recovery swing jaise
 - **Exit:** 1.5 ATR par 50% partial, 1 ATR par server-side breakeven, phir ATR×2 trailing (sab profit me)
 - **Fast recovery:** fake breakout (candle wapas range me) ya 2 ATR ulta → turant 70% hedge, ATR step par hedge DCA (max 100%),
   trend-aware hedge bank, cycle exit (swing + hedge + band hue deals milakar profit me hi sab band)

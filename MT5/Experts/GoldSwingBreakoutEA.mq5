@@ -3,9 +3,9 @@
 //|   XAUUSD H1 + H4 breakout swing trader with built-in fast recovery |
 //+------------------------------------------------------------------+
 #property copyright "sohailsufyan"
-#property version   "1.01"
+#property version   "1.02"
 #property description "H1/H4 range breakout swings (market-structure trend HH/HL/LH/LL, armed breakouts with retest /"
-#property description "continuation entry) with partial profit,"
+#property description "continuation entry) + Daily open zone (Power of 3) H1 entries, with partial profit,"
 #property description "server-side breakeven/trailing, and fast recovery: hedge on failed breakout, hedge DCA,"
 #property description "trend-aware hedge banking and a cycle exit that closes everything together only in profit."
 
@@ -39,6 +39,23 @@
    Comment: "SW H1 B 3684.20 BO" (BO = breakout candle, CT = continuation, RT = retest).
    Max one open swing per TF per direction.
    Every entry remembers its breakout level, TF and ATR (terminal global variables).
+
+ =====================================================================
+  DAILY OPEN ZONE - POWER OF 3 / AMD (v1.02, H1 entry)
+ =====================================================================
+   Daily candle = accumulation at the open, manipulation (fake move against the
+   day), distribution (real move to the close / high or low).
+   Bias: D1 market structure (H4 if D1 is mixed); H4 must not be against.
+   BUY day : wait for price to trade D1 ATR x InpPO3MinDepthATR BELOW the daily open
+             (the zone, drawn green, ends at D1 ATR x InpPO3MaxDepthATR), then a
+             closed H1 candle bullish and closing above the previous H1 high
+             -> BUY, if not more than D1 ATR x InpPO3ChaseATR above the open.
+   SELL day: mirror above the open (red zone).
+   H1 close beyond the zone end cancels that side for the day. Entry window
+   InpPO3StartHour-InpPO3EndHour (server time, broker day = daily open).
+   Max InpPO3MaxPerDay per side. Comment "SW PO3 B 3650.20" (= the day's sweep low).
+   Same magic, exits and fast recovery as the swings; failure = H1 close back
+   beyond the sweep low / high.
 
  =====================================================================
   SWING EXITS (always in profit)
@@ -119,6 +136,17 @@ input int    InpDrawCount     = 8;         // Swing labels drawn per TF
 input int    InpTrendFast     = 21;        // EMA fast (EMA / BOTH mode)
 input int    InpTrendSlow     = 50;        // EMA slow (EMA / BOTH mode)
 
+input group "Daily open zone - Power of 3 (H1 entry)"
+input bool   InpUsePO3         = true;     // Trade the daily open zone (PO3 / AMD)
+input double InpPO3Lot         = 3.0;      // Lot per PO3 trade
+input double InpPO3MinDepthATR = 0.10;     // Manipulation: price must go D1 ATR x this past the daily open
+input double InpPO3MaxDepthATR = 0.60;     // Zone ends here: an H1 close beyond it cancels that side for the day
+input double InpPO3ChaseATR    = 0.25;     // Entry no more than D1 ATR x this past the daily open (other side)
+input int    InpPO3StartHour   = 9;        // Entry window start (server hour, H1 candle close)
+input int    InpPO3EndHour     = 20;       // Entry window end (server hour)
+input int    InpPO3MaxPerDay   = 1;        // Max PO3 trades per direction per day
+input bool   InpPO3NeedH4      = true;     // H4 structure must not be against the daily bias
+
 input group "Swing exits (server-side, always in profit)"
 input double InpTP1ATR        = 1.5;       // Partial profit at ATR x this in favour
 input double InpPartialPct    = 50.0;      // % of the trade closed at the partial
@@ -159,7 +187,7 @@ input bool   InpShowPanel     = true;      // Panel + range lines
 //=== GLOBALS ========================================================
 #define PFX "GSB_"
 int      g_hF1 = INVALID_HANDLE, g_hS1 = INVALID_HANDLE, g_hF4 = INVALID_HANDLE, g_hS4 = INVALID_HANDLE;
-int      g_hA1 = INVALID_HANDLE, g_hA4 = INVALID_HANDLE;
+int      g_hA1 = INVALID_HANDLE, g_hA4 = INVALID_HANDLE, g_hAD = INVALID_HANDLE;
 datetime g_lastH1 = 0, g_lastH4 = 0, g_lastGVClean = 0;
 datetime g_lastBank = 0;
 double   g_hedgePeak = 0.0, g_hedgeLock = 0.0;
@@ -177,7 +205,15 @@ struct SStruct
    double   swH, swL;         // last confirmed swing high / low
    datetime calcBar;
   };
-SStruct g_st[2];
+SStruct g_st[3];                                     // 0 = H1, 1 = H4, 2 = D1
+
+// daily open zone (Power of 3)
+datetime g_po3Day = 0;
+int      g_po3Cnt[2];                                // trades today: 0 buy, 1 sell
+bool     g_po3Dead[2];                               // side cancelled for today (zone broken)
+int      g_po3Bias = 0, g_po3Sig = 0;
+double   g_po3Open = 0.0, g_po3Atr = 0.0, g_po3Lvl = 0.0;
+string   g_po3Status = "-";
 
 // armed breakouts: index = tf*2 + (dir>0 ? 0 : 1), tf 0 = H1, 1 = H4
 struct SArm
@@ -223,12 +259,14 @@ int OnInit()
    g_hS4 = iMA(_Symbol, PERIOD_H4, InpTrendSlow, 0, MODE_EMA, PRICE_CLOSE);
    g_hA1 = iATR(_Symbol, PERIOD_H1, InpATRPeriod);
    g_hA4 = iATR(_Symbol, PERIOD_H4, InpATRPeriod);
+   g_hAD = iATR(_Symbol, PERIOD_D1, InpATRPeriod);
    if(g_hF1 == INVALID_HANDLE || g_hS1 == INVALID_HANDLE || g_hF4 == INVALID_HANDLE ||
-      g_hS4 == INVALID_HANDLE || g_hA1 == INVALID_HANDLE || g_hA4 == INVALID_HANDLE)
+      g_hS4 == INVALID_HANDLE || g_hA1 == INVALID_HANDLE || g_hA4 == INVALID_HANDLE || g_hAD == INVALID_HANDLE)
      { Print("Indicator handle failed"); return INIT_FAILED; }
 
    for(int i = 0; i < 4; i++) { g_arm[i].on = false; g_arm[i].ready = false; g_arm[i].how = ""; g_arm[i].note = ""; g_arm[i].left = 0; }
-   for(int i = 0; i < 2; i++) { g_st[i].trend = 0; g_st[i].calcBar = 0; g_st[i].hiLbl = "-"; g_st[i].loLbl = "-"; g_st[i].swH = 0; g_st[i].swL = 0; }
+   g_po3Cnt[0] = 0; g_po3Cnt[1] = 0; g_po3Dead[0] = false; g_po3Dead[1] = false;
+   for(int i = 0; i < 3; i++) { g_st[i].trend = 0; g_st[i].calcBar = 0; g_st[i].hiLbl = "-"; g_st[i].loLbl = "-"; g_st[i].swH = 0; g_st[i].swL = 0; }
 
    if(!MQLInfoInteger(MQL_TESTER) && GlobalVariableCheck(GVCyc()))
       g_cycleStart = (datetime)(long)GlobalVariableGet(GVCyc());
@@ -238,9 +276,9 @@ int OnInit()
 //+------------------------------------------------------------------+
 void OnDeinit(const int reason)
   {
-   int hs[6];
-   hs[0] = g_hF1; hs[1] = g_hS1; hs[2] = g_hF4; hs[3] = g_hS4; hs[4] = g_hA1; hs[5] = g_hA4;
-   for(int i = 0; i < 6; i++) if(hs[i] != INVALID_HANDLE) IndicatorRelease(hs[i]);
+   int hs[7];
+   hs[0] = g_hF1; hs[1] = g_hS1; hs[2] = g_hF4; hs[3] = g_hS4; hs[4] = g_hA1; hs[5] = g_hA4; hs[6] = g_hAD;
+   for(int i = 0; i < 7; i++) if(hs[i] != INVALID_HANDLE) IndicatorRelease(hs[i]);
    ObjectsDeleteAll(0, PFX);
    Comment("");
   }
@@ -251,6 +289,7 @@ void OnTick()
    //--- market structure (recalculated once per new candle)
    CalcStructure(PERIOD_H1);
    CalcStructure(PERIOD_H4);
+   if(InpUsePO3) CalcStructure(PERIOD_D1);
 
    //--- new closed candles: failure check + breakout detection
    datetime t1 = iTime(_Symbol, PERIOD_H1, 0);
@@ -259,6 +298,7 @@ void OnTick()
       g_lastH1 = t1;                                     // on attach the last closed candle can arm a breakout;
       CheckFailures(PERIOD_H1);                          // entry still needs price within the chase limit
       if(InpUseH1) TryBreakout(PERIOD_H1, InpH1RangeBars, true);
+      if(InpUsePO3) TryPO3();
      }
    datetime t4 = iTime(_Symbol, PERIOD_H4, 0);
    if(t4 != 0 && t4 != g_lastH4)
@@ -270,6 +310,7 @@ void OnTick()
 
    //--- armed breakouts: enter on strong candle, continuation close or retest
    ProcessArms();
+   ProcessPO3();
 
    //--- per-trade management (partial, breakeven, trailing, hard-adverse failure)
    ManageSwings();
@@ -294,8 +335,8 @@ double Buf1(const int h)
    return b[0];
   }
 
-int    TfIdx(const ENUM_TIMEFRAMES tf) { return (tf == PERIOD_H4) ? 1 : 0; }
-string TfStr(const ENUM_TIMEFRAMES tf) { return (tf == PERIOD_H4) ? "H4" : "H1"; }
+int    TfIdx(const ENUM_TIMEFRAMES tf) { return (tf == PERIOD_H4) ? 1 : (tf == PERIOD_D1 ? 2 : 0); }
+string TfStr(const ENUM_TIMEFRAMES tf) { return (tf == PERIOD_H4) ? "H4" : (tf == PERIOD_D1 ? "D1" : "H1"); }
 string DirStr(const int dir)           { return dir > 0 ? "BUY" : "SELL"; }
 string TrendStr(const int t)           { return t > 0 ? "UP" : (t < 0 ? "DOWN" : "MIXED"); }
 
@@ -390,7 +431,7 @@ void CalcStructure(const ENUM_TIMEFRAMES tf)
 
    //--- labels on the chart
    if(!InpDrawStructure || MQLInfoInteger(MQL_OPTIMIZATION)) return;
-   if((tf == PERIOD_H1 && !InpUseH1) || (tf == PERIOD_H4 && !InpUseH4)) return;
+   if((tf == PERIOD_H1 && !InpUseH1) || (tf == PERIOD_H4 && !InpUseH4) || (tf == PERIOD_D1 && !InpUsePO3)) return;
    string pre = PFX + "ST" + TfStr(tf) + "_";
    ObjectsDeleteAll(0, pre);
    for(int q = (int)MathMax(0, pc - InpDrawCount); q < pc; q++)
@@ -399,10 +440,10 @@ void CalcStructure(const ENUM_TIMEFRAMES tf)
       if(!ObjectCreate(0, nm, OBJ_TEXT, 0, pT[q], pP[q])) continue;
       bool up = (pL[q] == "HH" || pL[q] == "HL");
       bool dn = (pL[q] == "LH" || pL[q] == "LL");
-      string txt = (tf == PERIOD_H4) ? pL[q] + " (H4)" : pL[q];
+      string txt = (tf == PERIOD_H1) ? pL[q] : pL[q] + " (" + TfStr(tf) + ")";
       ObjectSetString(0, nm, OBJPROP_TEXT, txt);
-      ObjectSetString(0, nm, OBJPROP_FONT, (tf == PERIOD_H4) ? "Arial Bold" : "Arial");
-      ObjectSetInteger(0, nm, OBJPROP_FONTSIZE, (tf == PERIOD_H4) ? 10 : 8);
+      ObjectSetString(0, nm, OBJPROP_FONT, (tf == PERIOD_H1) ? "Arial" : "Arial Bold");
+      ObjectSetInteger(0, nm, OBJPROP_FONTSIZE, (tf == PERIOD_D1) ? 12 : (tf == PERIOD_H4 ? 10 : 8));
       ObjectSetInteger(0, nm, OBJPROP_COLOR, up ? clrLimeGreen : (dn ? clrTomato : clrSilver));
       ObjectSetInteger(0, nm, OBJPROP_ANCHOR, pHi[q] ? ANCHOR_LOWER : ANCHOR_UPPER);
       ObjectSetInteger(0, nm, OBJPROP_SELECTABLE, false);
@@ -638,6 +679,141 @@ bool OpenSwing(const ENUM_TIMEFRAMES tf, const int dir, const double level, cons
   }
 
 //+------------------------------------------------------------------+
+//| DAILY OPEN ZONE (Power of 3 / AMD) - H1 entry                     |
+//|  Bias BUY : D1 structure UP (or D1 mixed and H4 UP), H4 not DOWN. |
+//|  Buy zone = below the daily open: price must trade D1 ATR x MinDepth|
+//|  under the open (manipulation). Confirmation = closed H1 candle    |
+//|  bullish and closing above the previous H1 high, within the entry  |
+//|  window, not more than D1 ATR x Chase above the open. An H1 close  |
+//|  below open - D1 ATR x MaxDepth cancels buys for the day.          |
+//|  SELL is the mirror (zone above the open).                         |
+//|  Failure level = the day's low (buy) / high (sell): an H1 close    |
+//|  beyond it -> the normal fast recovery (hedge, bank, cycle exit).  |
+//+------------------------------------------------------------------+
+int PO3Bias()
+  {
+   int d = g_st[2].trend, h = TFTrend(PERIOD_H4);
+   int b = (d != 0) ? d : h;
+   if(b == 0) return 0;
+   if(InpPO3NeedH4 && h == -b) return 0;
+   return b;
+  }
+
+void TryPO3()
+  {
+   datetime day = iTime(_Symbol, PERIOD_D1, 0);
+   if(day == 0) return;
+   if(day != g_po3Day)
+     {
+      g_po3Day = day;
+      g_po3Cnt[0] = 0; g_po3Cnt[1] = 0; g_po3Dead[0] = false; g_po3Dead[1] = false;
+     }
+   g_po3Sig = 0;
+   double dOpen = iOpen(_Symbol, PERIOD_D1, 0);
+   double datr  = Buf1(g_hAD);
+   if(dOpen <= 0.0 || datr <= 0.0) return;
+   g_po3Open = dOpen; g_po3Atr = datr;
+   int bias = PO3Bias();
+   g_po3Bias = bias;
+   if(bias == 0) { g_po3Status = "no daily bias (structure mixed / H4 against)"; return; }
+
+   MqlRates h[];
+   ArraySetAsSeries(h, true);
+   if(CopyRates(_Symbol, PERIOD_H1, 1, 2, h) != 2) return;          // h[0] = H1 candle just closed
+   if(h[0].time < day) { g_po3Status = "new day - waiting for first H1 close"; return; }
+
+   int    k    = (bias > 0) ? 0 : 1;
+   double minD = InpPO3MinDepthATR * datr, maxD = InpPO3MaxDepthATR * datr, chase = InpPO3ChaseATR * datr;
+   string bs   = DirStr(bias);
+
+   bool broken = (bias > 0) ? (h[0].close < dOpen - maxD) : (h[0].close > dOpen + maxD);
+   if(broken && !g_po3Dead[k])
+     {
+      g_po3Dead[k] = true;
+      Print(StringFormat("PO3 %s zone broken (H1 close %.2f beyond %.2f) - no more %s today", bs, h[0].close,
+                         bias > 0 ? dOpen - maxD : dOpen + maxD, bs));
+     }
+   if(g_po3Dead[k])                       { g_po3Status = bs + " zone broken today"; return; }
+   if(g_po3Cnt[k] >= InpPO3MaxPerDay)     { g_po3Status = bs + " done for today"; return; }
+
+   MqlDateTime tm;
+   TimeToStruct(h[0].time + PeriodSeconds(PERIOD_H1), tm);          // candle close time
+   if(tm.hour < InpPO3StartHour || tm.hour > InpPO3EndHour) { g_po3Status = "outside entry window"; return; }
+
+   double dLow = iLow(_Symbol, PERIOD_D1, 0), dHigh = iHigh(_Symbol, PERIOD_D1, 0);
+   bool swept = (bias > 0) ? (dLow <= dOpen - minD) : (dHigh >= dOpen + minD);
+   if(!swept) { g_po3Status = StringFormat("%s bias - waiting for price %s %.2f", bs, bias > 0 ? "below" : "above",
+                                           bias > 0 ? dOpen - minD : dOpen + minD); return; }
+
+   bool conf = (bias > 0) ? (h[0].close > h[0].open && h[0].close > h[1].high)
+                          : (h[0].close < h[0].open && h[0].close < h[1].low);
+   if(!conf) { g_po3Status = bs + " zone swept - waiting for H1 reversal candle"; return; }
+
+   bool near = (bias > 0) ? (h[0].close <= dOpen + chase) : (h[0].close >= dOpen - chase);
+   if(!near)
+     {
+      g_po3Status = bs + " reversal too far past the open - skipped";
+      Print(StringFormat("PO3 %s skipped: H1 close %.2f is more than %.2f past the daily open %.2f", bs, h[0].close, chase, dOpen));
+      return;
+     }
+   if(HasOpenSwing(PERIOD_D1, bias)) { g_po3Status = bs + " trade already open"; return; }
+
+   g_po3Sig = bias;
+   g_po3Lvl = (bias > 0) ? dLow : dHigh;
+   g_po3Status = bs + " SIGNAL - entering";
+   Print(StringFormat("PO3 %s signal: open %.2f | sweep %s %.2f | H1 reversal close %.2f | D1 %s %s/%s | H4 %s",
+                      bs, dOpen, bias > 0 ? "low" : "high", g_po3Lvl, h[0].close,
+                      TrendStr(g_st[2].trend), g_st[2].hiLbl, g_st[2].loLbl, TrendStr(TFTrend(PERIOD_H4))));
+  }
+
+// every tick until the next H1 candle: enter the PO3 signal (spread / chase retry)
+void ProcessPO3()
+  {
+   if(!InpUsePO3 || g_po3Sig == 0) return;
+   int dir = g_po3Sig;
+   if(HasOpenSwing(PERIOD_D1, dir)) { g_po3Sig = 0; return; }
+   MqlTick tk;
+   if(!SymbolInfoTick(_Symbol, tk)) return;
+   double px = (dir > 0) ? tk.ask : tk.bid;
+   if((dir > 0 && px > g_po3Open + InpPO3ChaseATR * g_po3Atr) ||
+      (dir < 0 && px < g_po3Open - InpPO3ChaseATR * g_po3Atr)) return;   // ran away - wait within this hour
+   if(!SpreadOK()) return;
+
+   trade.SetExpertMagicNumber((ulong)InpMagic);
+   string cmt = StringFormat("SW PO3 %s %.2f", dir > 0 ? "B" : "S", g_po3Lvl);
+   bool ok = (dir > 0) ? trade.Buy(NormVol(InpPO3Lot), _Symbol, 0.0, 0.0, 0.0, cmt)
+                       : trade.Sell(NormVol(InpPO3Lot), _Symbol, 0.0, 0.0, 0.0, cmt);
+   uint rc = trade.ResultRetcode();
+   if(!ok || (rc != TRADE_RETCODE_DONE && rc != TRADE_RETCODE_PLACED))
+     { Print("PO3 order failed: ", rc, " ", trade.ResultRetcodeDescription()); return; }
+   ulong pos = trade.ResultOrder();
+   GVSet("LVL", pos, g_po3Lvl);
+   GVSet("TF",  pos, (double)PeriodSeconds(PERIOD_D1));
+   GVSet("ATR", pos, ATRof(PERIOD_H1));
+   g_po3Cnt[dir > 0 ? 0 : 1]++;
+   g_po3Sig = 0;
+   g_po3Status = DirStr(dir) + " entered";
+   Notify(StringFormat("PO3 %s %.2f lots | daily open %.2f | sweep %.2f | D1 %s", DirStr(dir), InpPO3Lot,
+                       g_po3Open, g_po3Lvl, TrendStr(g_st[2].trend)));
+  }
+
+void Rect(const string name, const datetime t1, const double p1, const datetime t2, const double p2, const color clr)
+  {
+   if(ObjectFind(0, name) < 0)
+     {
+      ObjectCreate(0, name, OBJ_RECTANGLE, 0, t1, p1, t2, p2);
+      ObjectSetInteger(0, name, OBJPROP_FILL, true);
+      ObjectSetInteger(0, name, OBJPROP_BACK, true);
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+     }
+   ObjectSetInteger(0, name, OBJPROP_TIME, 0, t1);
+   ObjectSetDouble(0, name, OBJPROP_PRICE, 0, p1);
+   ObjectSetInteger(0, name, OBJPROP_TIME, 1, t2);
+   ObjectSetDouble(0, name, OBJPROP_PRICE, 1, p2);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+  }
+
+//+------------------------------------------------------------------+
 //| Per-trade management                                             |
 //+------------------------------------------------------------------+
 void ManageSwings()
@@ -714,7 +890,9 @@ void CheckFailures(const ENUM_TIMEFRAMES tf)
      {
       ulong t = PositionGetTicket(i);
       if(t == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol || PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
-      if((int)GVGet("TF", t, (double)PeriodSeconds(PERIOD_H1)) != PeriodSeconds(tf)) continue;
+      int ttf = (int)GVGet("TF", t, (double)PeriodSeconds(PERIOD_H1));
+      bool po3 = (ttf == PeriodSeconds(PERIOD_D1));                 // PO3 trades fail on H1 closes
+      if(ttf != PeriodSeconds(tf) && !(po3 && tf == PERIOD_H1)) continue;
       if(GVGet("FAIL", t, 0.0) > 0.0 || PositionGetDouble(POSITION_SL) != 0.0) continue;
       int    dir   = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? 1 : -1;
       double level = GVGet("LVL", t, PositionGetDouble(POSITION_PRICE_OPEN));
@@ -881,9 +1059,6 @@ void ResetCycle()
   {
    g_cycleStart = 0; g_realized = 0.0;
    g_cycOn = false; g_cycPeak = 0.0; g_cycLock = 0.0; g_cycPL = 0.0;
-   for(int i = 0; i < 4; i++) { g_arm[i].on = false; g_arm[i].ready = false; g_arm[i].how = ""; g_arm[i].note = ""; g_arm[i].left = 0; }
-   for(int i = 0; i < 2; i++) { g_st[i].trend = 0; g_st[i].calcBar = 0; g_st[i].hiLbl = "-"; g_st[i].loLbl = "-"; g_st[i].swH = 0; g_st[i].swL = 0; }
-
    if(!MQLInfoInteger(MQL_TESTER) && GlobalVariableCheck(GVCyc())) GlobalVariableDel(GVCyc());
   }
 
@@ -953,8 +1128,18 @@ void Panel()
    if(InpUseH1) { HLine(PFX + "H1HI", g_h1Hi, clrDodgerBlue); HLine(PFX + "H1LO", g_h1Lo, clrDodgerBlue); }
    if(InpUseH4) { HLine(PFX + "H4HI", g_h4Hi, clrOrange);     HLine(PFX + "H4LO", g_h4Lo, clrOrange); }
 
+   if(InpUsePO3 && g_po3Open > 0.0 && g_po3Day > 0)
+     {
+      HLine(PFX + "D1OPEN", g_po3Open, clrSilver);
+      datetime e = g_po3Day + PeriodSeconds(PERIOD_D1);
+      double a = InpPO3MinDepthATR * g_po3Atr, b = InpPO3MaxDepthATR * g_po3Atr;
+      if(g_po3Bias > 0)      Rect(PFX + "PO3Z", g_po3Day, g_po3Open - a, e, g_po3Open - b, C'20,70,35');
+      else if(g_po3Bias < 0) Rect(PFX + "PO3Z", g_po3Day, g_po3Open + a, e, g_po3Open + b, C'80,25,25');
+      else ObjectDelete(0, PFX + "PO3Z");
+     }
+
    string md = (InpTrendMode == TREND_STRUCTURE) ? "structure" : (InpTrendMode == TREND_EMA ? "EMA" : "structure+EMA");
-   string s = "==== GOLD SWING BREAKOUT v1.01 ====\n";
+   string s = "==== GOLD SWING BREAKOUT v1.02 ====\n";
    s += StringFormat("Trend (%s)  H1: %s %s/%s | H4: %s %s/%s\n", md,
                      TrendStr(TFTrend(PERIOD_H1)), g_st[0].hiLbl, g_st[0].loLbl,
                      TrendStr(TFTrend(PERIOD_H4)), g_st[1].hiLbl, g_st[1].loLbl);
@@ -966,6 +1151,10 @@ void Panel()
          arms += StringFormat("%s %s %.2f (%s, %d left) ", i < 2 ? "H1" : "H4", DirStr(g_arm[i].dir), g_arm[i].level,
                               g_arm[i].ready ? "ready" : "wait retest", g_arm[i].left);
    s += "Armed: " + (arms == "" ? "none" : arms) + "\n";
+   if(InpUsePO3)
+      s += StringFormat("PO3: bias %s (D1 %s %s/%s) | open %.2f | today B %d S %d | %s\n",
+                        g_po3Bias > 0 ? "BUY" : (g_po3Bias < 0 ? "SELL" : "-"), TrendStr(g_st[2].trend), g_st[2].hiLbl, g_st[2].loLbl,
+                        g_po3Open, g_po3Cnt[0], g_po3Cnt[1], g_po3Status);
    s += StringFormat("H1 range %.2f - %.2f | H4 range %.2f - %.2f\n", g_h1Lo, g_h1Hi, g_h4Lo, g_h4Hi);
    s += StringFormat("Swings: %d | BUY %.2f | SELL %.2f | P/L $%.0f\n", S.sCount, S.sBuy, S.sSell, S.sPL);
    s += StringFormat("Failed (recovery): %d | BUY %.2f | SELL %.2f\n", S.fCount, S.fBuy, S.fSell);

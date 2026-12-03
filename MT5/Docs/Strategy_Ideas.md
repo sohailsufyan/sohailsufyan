@@ -4,6 +4,8 @@
 
 ## Idea 1: Daily Candle Open Zone (Power of 3 / AMD) – H1 entry  ⭐ user ko pasand
 
+**Status: BUILT – GoldSwingBreakoutEA v1.02 (engine "PO3", InpUsePO3).**
+
 Screenshots: `img/daily_po3_buy.png`, `img/daily_po3_sell.png`
 
 ### Concept

@@ -1,4 +1,4 @@
-; GoldSwingBreakoutEA v1.01 - default (H1 + H4 breakouts, market-structure trend HH/HL/LH/LL, armed breakouts, 3 lot, fast recovery)
+; GoldSwingBreakoutEA v1.02 - default (H1 + H4 breakouts + Daily open zone PO3, market-structure trend HH/HL/LH/LL, armed breakouts, 3 lot, fast recovery)
 InpMagic=5005
 InpHedgeMagic=5006
 InpLot=3.0
@@ -23,6 +23,15 @@ InpDrawStructure=true
 InpDrawCount=8
 InpTrendFast=21
 InpTrendSlow=50
+InpUsePO3=true
+InpPO3Lot=3.0
+InpPO3MinDepthATR=0.1
+InpPO3MaxDepthATR=0.6
+InpPO3ChaseATR=0.25
+InpPO3StartHour=9
+InpPO3EndHour=20
+InpPO3MaxPerDay=1
+InpPO3NeedH4=true
 InpTP1ATR=1.5
 InpPartialPct=50.0
 InpBEAfterATR=1.0
