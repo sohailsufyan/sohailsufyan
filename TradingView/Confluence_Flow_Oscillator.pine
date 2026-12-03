@@ -1,0 +1,151 @@
+//@version=6
+// Confluence Flow Oscillator (CFO) – apna all-in-one oscillator (har market / har timeframe)
+// Pane ke andar:
+//  • Momentum Wave (line) + Signal  : 0–100, upar 80 = overbought, neeche 20 = oversold
+//  • Reversal dots                  : wave apni signal line cross kare extreme zone mein
+//  • Money Flow area (50 ke upar/neeche): paisa andar (green) / bahar (red). Volume na ho to RSI fallback.
+//  • Upar ki patti (Trend Bar)      : EMA trend + ADX strength (gehra = strong trend)
+//  • Neeche ki patti (Flow Bar)     : money flow direction
+//  • ▲ / ▼ Confluence signals       : momentum + money flow + trend ek hi taraf hon
+//  • Divergence (D)                 : price aur wave mein regular bullish / bearish divergence
+indicator("Confluence Flow Oscillator", "CFO", overlay = false, max_lines_count = 300, max_labels_count = 300)
+
+// ───────────── General ─────────────
+grpG     = "General"
+tf       = input.timeframe("", "Timeframe", group = grpG, tooltip = "Chart = chart ka timeframe. Chaho to 1H / 4H / D chuno.")
+themeSel = input.string("Auto", "Chart Theme", options = ["Auto", "Light (White)", "Dark"], group = grpG)
+
+// ───────────── Momentum Wave ─────────────
+grpW     = "Momentum Wave"
+wLen     = input.int(14, "Wave Length", minval = 2, group = grpW)
+wSmooth  = input.int(5, "Wave Smoothing", minval = 1, group = grpW)
+sigLen   = input.int(3, "Signal Length", minval = 1, group = grpW)
+obLvl    = input.float(80, "Overbought", group = grpW)
+osLvl    = input.float(20, "Oversold", group = grpW)
+showDots = input.bool(true, "Show Reversal Dots", group = grpW)
+
+// ───────────── Money Flow ─────────────
+grpM     = "Money Flow"
+mfLen    = input.int(35, "Money Flow Length", minval = 2, group = grpM)
+mfSmooth = input.int(5, "Money Flow Smoothing", minval = 1, group = grpM)
+mfStrong = input.float(10, "Strong Flow (distance from 50)", minval = 1, group = grpM)
+
+// ───────────── Trend ─────────────
+grpT     = "Trend Bar"
+emaFast  = input.int(21, "Fast EMA", minval = 2, group = grpT)
+emaSlow  = input.int(55, "Slow EMA", minval = 3, group = grpT)
+adxLen   = input.int(14, "ADX Length", minval = 2, group = grpT)
+adxStr   = input.float(25, "Strong Trend ADX", minval = 5, group = grpT)
+
+// ───────────── Signals ─────────────
+grpS     = "Signals"
+showSig  = input.bool(true, "Show ▲ / ▼ Confluence Signals", group = grpS)
+needTrnd = input.bool(true, "Signal must agree with Trend Bar", group = grpS)
+showDiv  = input.bool(true, "Show Divergences", group = grpS)
+divLen   = input.int(5, "Divergence Pivot Length", minval = 2, group = grpS)
+
+// ───────────── Core calc (selected timeframe) ─────────────
+f_core() =>
+    hh    = ta.highest(high, wLen)
+    ll    = ta.lowest(low, wLen)
+    raw   = hh == ll ? 50.0 : (close - ll) / (hh - ll) * 100
+    wave  = ta.ema(ta.sma(raw, 2), wSmooth)
+    sig   = ta.sma(wave, sigLen)
+    hasV  = ta.cum(nz(volume)) > 0
+    mfiV  = ta.mfi(hlc3, mfLen)
+    rsiV  = ta.rsi(close, mfLen)
+    mfRaw = hasV ? mfiV : rsiV
+    mf    = ta.ema(mfRaw, mfSmooth)
+    [diP, diM, adx] = ta.dmi(adxLen, adxLen)
+    trend = ta.ema(close, emaFast) > ta.ema(close, emaSlow) ? 1 : -1
+    [wave, sig, mf, trend, adx]
+
+[wave, sig, mf, trend, adx] = request.security(syminfo.tickerid, tf, f_core())
+
+// ───────────── Colors / Theme ─────────────
+bgLum   = (color.r(chart.bg_color) + color.g(chart.bg_color) + color.b(chart.bg_color)) / 3
+isLight = themeSel == "Auto" ? bgLum > 128 : themeSel == "Light (White)"
+
+cBull   = #00B894
+cBear   = #FF5E57
+waveCol = isLight ? #1E272E : #F5F6FA
+sigCol  = isLight ? color.new(#1E272E, 60) : color.new(#F5F6FA, 60)
+
+// ───────────── Money Flow area ─────────────
+mfUp     = mf >= 50
+mfStrongB = mf - 50 >= mfStrong
+mfStrongS = 50 - mf >= mfStrong
+mfCol    = mfUp ? color.new(cBull, mfStrongB ? 35 : 70) : color.new(cBear, mfStrongS ? 35 : 70)
+pMid = plot(50, "Mid", color.new(color.gray, 100), editable = false)
+pMf  = plot(mf, "Money Flow", color.new(mfUp ? cBull : cBear, 20), 1)
+fill(pMid, pMf, mfCol, "Money Flow Fill")
+
+// ───────────── Wave ─────────────
+plot(sig, "Signal", sigCol, 1)
+plot(wave, "Momentum Wave", waveCol, 2)
+
+hline(obLvl, "Overbought", color.new(color.gray, 40), hline.style_dotted)
+hline(50, "Mid Line", color.new(color.gray, 60), hline.style_dashed)
+hline(osLvl, "Oversold", color.new(color.gray, 40), hline.style_dotted)
+
+crossUp = ta.crossover(wave, sig)
+crossDn = ta.crossunder(wave, sig)
+dotUp   = crossUp and wave < 50
+dotDn   = crossDn and wave > 50
+plot(showDots and dotUp ? wave : na, "Bull Dot", cBull, 5, plot.style_circles)
+plot(showDots and dotDn ? wave : na, "Bear Dot", cBear, 5, plot.style_circles)
+
+// ───────────── Trend Bar (top) & Flow Bar (bottom) ─────────────
+trendStrong = adx >= adxStr
+trendCol    = trend == 1 ? color.new(cBull, trendStrong ? 0 : 55) : color.new(cBear, trendStrong ? 0 : 55)
+flowCol     = mfUp ? color.new(cBull, mfStrongB ? 0 : 55) : color.new(cBear, mfStrongS ? 0 : 55)
+plot(112, "Trend Bar", trendCol, style = plot.style_columns, histbase = 106)
+plot(-6, "Flow Bar", flowCol, style = plot.style_columns, histbase = -12)
+
+// ───────────── Confluence Signals ─────────────
+bullSig = crossUp and wave < osLvl + 10 and mf > mf[1] and (not needTrnd or trend == 1)
+bearSig = crossDn and wave > obLvl - 10 and mf < mf[1] and (not needTrnd or trend == -1)
+plotshape(showSig and bullSig ? 0 : na, "Bull Signal", shape.triangleup, location.absolute, cBull, size = size.tiny)
+plotshape(showSig and bearSig ? 100 : na, "Bear Signal", shape.triangledown, location.absolute, cBear, size = size.tiny)
+
+// ───────────── Divergence ─────────────
+wpL = ta.pivotlow(wave, divLen, divLen)
+wpH = ta.pivothigh(wave, divLen, divLen)
+var float lastWL = na
+var float lastPL = na
+var int   lastBL = na
+var float lastWH = na
+var float lastPH = na
+var int   lastBH = na
+bullDiv = false
+bearDiv = false
+if not na(wpL)
+    pLow = low[divLen]
+    if not na(lastWL) and pLow < lastPL and wpL > lastWL and wpL < 50
+        bullDiv := true
+        if showDiv
+            line.new(lastBL, lastWL, bar_index - divLen, wpL, color = cBull, width = 2)
+            label.new(bar_index - divLen, wpL, "D", style = label.style_label_up, color = color(na), textcolor = cBull, size = size.small)
+    lastWL := wpL
+    lastPL := pLow
+    lastBL := bar_index - divLen
+if not na(wpH)
+    pHigh = high[divLen]
+    if not na(lastWH) and pHigh > lastPH and wpH < lastWH and wpH > 50
+        bearDiv := true
+        if showDiv
+            line.new(lastBH, lastWH, bar_index - divLen, wpH, color = cBear, width = 2)
+            label.new(bar_index - divLen, wpH, "D", style = label.style_label_down, color = color(na), textcolor = cBear, size = size.small)
+    lastWH := wpH
+    lastPH := pHigh
+    lastBH := bar_index - divLen
+
+// ───────────── Alerts ─────────────
+alertcondition(bullSig, "CFO Bull Signal", "CFO ▲ Bullish confluence")
+alertcondition(bearSig, "CFO Bear Signal", "CFO ▼ Bearish confluence")
+alertcondition(bullDiv, "CFO Bullish Divergence", "CFO bullish divergence")
+alertcondition(bearDiv, "CFO Bearish Divergence", "CFO bearish divergence")
+mfIn  = ta.crossover(mf, 50)
+mfOut = ta.crossunder(mf, 50)
+alertcondition(mfIn, "Money Flow In", "Money flow 50 ke upar (paisa andar)")
+alertcondition(mfOut, "Money Flow Out", "Money flow 50 ke neeche (paisa bahar)")
