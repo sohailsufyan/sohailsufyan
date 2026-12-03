@@ -327,7 +327,7 @@ Hamare liye useful: FVG, S&D, structure/BOS/CHoCH (already v1.01), divergence + 
 ---
 
 ## Idea 13: GoldSMC_ConfluenceEA – FINAL PLAN (Swing EA ko replace karega)  ⭐ SELECTED
-**Status: PLAN FINAL, abhi BUILD NAHI** ("bana do" bolne par banega). Ek hi EA, apna recovery,
+**Status: ✅ BUILT – `Experts/GoldSMC_ConfluenceEA.mq5` v1.00** (preset `Presets/GoldSMC_Confluence_Default.set`). Ek hi EA, apna recovery,
 GoldSwingBreakoutEA ki jagah chalega. Magic 8008 (trades) / 8009 (hedges).
 
 ### Core entry (Ideas 2–12 ka confluence)
@@ -403,6 +403,11 @@ GoldSwingBreakoutEA ki jagah chalega. Magic 8008 (trades) / 8009 (hedges).
   trigger (PIN/ENG/WICKS/CHOCH/LIMIT), score wise: trades, win %, net $. Panel me top lines + log me daily report
   + CSV file (MQL5/Files). Inputs se har trigger / module ON/OFF, taaki jo kaam na kare use band kar sako
 - Recovery cycles per day limit
+
+### Smart recovery + recovery safety – ✅ BUILT v1.00
+- Staged hedge 50% → 70% (H1 confirm) → DCA (chop / news me nahi), max 30 hedge lots
+- Trend back (H1 close) → hedge bank + loss netting → fib 0.5–0.618 re-entry (M5 trigger), TP fib 0.382 / 0.618 of A→B, runner to A
+- Max 2 recovery cycles per day, losing streak brake, time stop, journal
 
 ### Switch karte waqt (user ke liye)
 - Swing EA ke khule trades (5005/5006) band hone tak Swing EA chalne do, phir hatao

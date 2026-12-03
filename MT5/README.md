@@ -318,3 +318,55 @@ Tester: *Every tick based on real ticks* – tight trailing ka asli test isi se 
 - **Fast recovery:** fake breakout (candle wapas range me) ya 2 ATR ulta → turant 70% hedge, ATR step par hedge DCA (max 100%),
   trend-aware hedge bank, cycle exit (swing + hedge + band hue deals milakar profit me hi sab band)
 - Magic 5005 (swing) / 5006 (hedge). Scalper ke Recovery Manager me InpManageAll=false, InpWatchMagics=1001,2002,3003
+
+---
+
+# GoldSMC_ConfluenceEA v1.00 – SMC Confluence + Smart Recovery (XAUUSD) – GoldSwingBreakoutEA ki jagah
+
+File: `Experts/GoldSMC_ConfluenceEA.mq5` | Preset: `Presets/GoldSMC_Confluence_Default.set` | Magic 8008 (trades) / 8009 (hedges)
+Kisi bhi XAUUSD chart par lagao (chart ka TF farak nahi padta). Hedging account zaroori.
+
+## Modules (har ek ON/OFF)
+| Module | Comment | Entry |
+|---|---|---|
+| SMC zones M15 / H1 | `SMC Z15` / `SMC Z60` | FVG + displacement + OB, IFVG / breaker flip; M5 trigger PIN / ENG / WICKS / CHOCH; option LIMIT at 50% FVG (`LIM`) |
+| Asian range sweep | `SMC AS` | London window (9–13) me Asia high/low sweep + M5 trigger wapas range ke andar |
+| PO3 daily open | `SMC PO3` | Swing EA wala Power of 3 (H1 reversal) |
+| H1 / H4 breakout | `SMC BO1` / `SMC BO4` | Swing EA wala armed breakout (BO / CT / RT) |
+| Smart re-entry | `SMC RE` | Recovery me trend wapas aane par fib 0.5–0.618 + M5 trigger |
+
+**Bias:** H4 structure (HH/HL/LH/LL + BOS), D1 against nahi, Daily RSI(7) not-against (strict mode = 60/40).
+**Score:** BOS, SWEEP, EQL/EQH, LIQ (PDH/PDL/PWH/PWL/round number sweep), BIG, DISC/PREM, FIB, VOL, +1 killzone, −1 DXY against.
+Score >= 5 = A+ (full risk), 2–4 = B (aadha risk), 2 se kam = no trade.
+
+## Lot (risk management)
+- Lot = equity × 0.5% ÷ (entry se fail point ki doori × $100/lot) → min 0.5, max 10 lot
+- B setup × 0.5 | high volatility (ATR H1 / ATR100 > 1.5) → lot ÷ ratio (min aadha) | 3 fail lagatar → lot aadha (ya pause mode)
+
+## Filters (sirf naye trade rokte hain)
+Session 9–21, Friday 20:00 cutoff, **chop** (ADX < 20 / ATR ratio < 0.75 / range compression – 2 votes), **news** (high-impact USD ±30 min,
+live only), margin level < 500%, account floating loss > $30k, optional total lots / other magics, recovery wali side, max 2 open per side
+(+2 pyramid jab baaki BE par), max 4 trades/day, **max 2 recovery cycles/day**, spread, key level $3 ke andar saamne.
+
+## Exits (server-side, kabhi loss me nahi)
+TP1 1.2 ATR par 40% → TP2 ERL / key level par 30% → runner. BE 0.8 ATR ya TP1 ke baad (+$1), phir trailing = best of
+M15 structure (last HL / LH) aur 1.5 ATR. Time stop: 12 M15 candle tak 0.5 ATR bhi na chale + profit >= $100 → close.
+
+## Smart recovery (no SL)
+1. Fail = zone TF ka close fail level ke paar ya 1.5 ATR(H1) against → **hedge 50%**; H1 close move confirm kare → **70%**; DCA har 1 ATR
+   +15% (max 100%, max 30 hedge lots; chop / news me DCA nahi)
+2. **Trend back:** H1 close pichle H1 high ke upar (BUY side) → hedge profit me ho to bank, aur **loss netting** (bank profit ka 80% se losing
+   trade ka hissa band – pair hamesha ≥ 0)
+3. **Re-entry:** B→C bounce ka 0.5–0.618 + M5 trigger → RE trade (failed lots × 0.5), TP fib 0.382 / 0.618 of A→B, runner A tak; max 2
+4. H1 close B ke paar = turn failed → hedge wapas
+5. Hedge bank (trend-aware trailing / trend flip / key level) + cycle exit – sab ek saath sirf profit me
+
+## Journal
+Panel par module + trigger wise trades / win % / fail % / net $. Experts log me roz report. CSV: `MQL5/Files/SMC_Journal_8008.csv`.
+2–3 hafte baad jo trigger / module kharab ho use inputs se OFF karo.
+
+## Switch karte waqt
+- Swing EA (5005/5006) ke khule trades band hone tak use chalne do, phir hatao. Naya EA purane trades manage nahi karta.
+- RecoveryHedgeManager: `InpManageAll=false`, `InpWatchMagics=1001,2002,3003`.
+- MetaEditor me compile karo (F7). Error aaye to screenshot bhejo.
+- Strategy Tester: "Every tick based on real ticks". News filter aur DXY tester me OFF rehte hain.
