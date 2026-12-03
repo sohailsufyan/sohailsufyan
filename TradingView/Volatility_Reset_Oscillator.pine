@@ -1,0 +1,91 @@
+//@version=6
+// Volatility Reset Oscillator
+// Alag pane (0 – 100):
+//  • Rangeen AREA  = Volatility Percentile (0 = bahut kam volatility, 100 = bahut zyada)
+//                    Blue (squeeze) -> Green -> Olive -> Purple (expansion)
+//  • White line    = Volatility ka smooth version (cycle dikhata hai)
+//  • Red line      = Fast RSI
+//  • Green line    = Slow RSI
+//  • Gray line     = Trend RSI (lamba period, 50 ke aas paas)
+//  • "volatility reset ✅" = volatility pehle High zone (80+) mein gayi, phir wapas Low zone (20 se neeche) aa gayi.
+indicator("Volatility Reset Oscillator", "Vol Reset", overlay = false, max_labels_count = 200)
+
+// ───────────── Volatility ─────────────
+grpV     = "Volatility"
+volType  = input.string("Bollinger Width", "Volatility Source", options = ["Bollinger Width", "ATR %", "Historical Volatility"], group = grpV)
+volLen   = input.int(20, "Volatility Length", minval = 2, group = grpV)
+rankLen  = input.int(100, "Percentile Lookback", minval = 10, group = grpV, tooltip = "Kitni candles ke andar current volatility ka percentile nikalna hai.")
+areaSm   = input.int(3, "Area Smoothing", minval = 1, group = grpV)
+cycleLen = input.int(10, "White Line Smoothing", minval = 2, group = grpV)
+areaTr   = input.int(25, "Area Transparency", minval = 0, maxval = 90, group = grpV)
+
+// ───────────── RSI ─────────────
+grpR     = "RSI Lines"
+src      = input.source(close, "Source", group = grpR)
+fastLen  = input.int(14, "Fast RSI (Red)", minval = 2, group = grpR)
+slowLen  = input.int(30, "Slow RSI (Green)", minval = 2, group = grpR)
+trendLen = input.int(100, "Trend RSI (Gray)", minval = 2, group = grpR)
+showFast = input.bool(true, "Show Red (Fast RSI)", group = grpR)
+showSlow = input.bool(true, "Green", group = grpR)
+showTrnd = input.bool(true, "Gray", group = grpR)
+
+// ───────────── Reset Signal ─────────────
+grpS     = "Reset Signal"
+hiTh     = input.float(80, "High Volatility Level", minval = 50, maxval = 100, group = grpS)
+loTh     = input.float(20, "Low Volatility (Reset) Level", minval = 0, maxval = 50, group = grpS)
+showLbl  = input.bool(true, "Show 'volatility reset' Label", group = grpS)
+
+// ───────────── Calculations ─────────────
+f_vol() =>
+    switch volType
+        "Bollinger Width"       => 4 * ta.stdev(close, volLen) / ta.sma(close, volLen) * 100
+        "ATR %"                 => ta.atr(volLen) / close * 100
+        => ta.stdev(math.log(close / close[1]), volLen) * 100
+
+volRaw  = f_vol()
+volPct  = ta.ema(ta.percentrank(volRaw, rankLen), areaSm)
+volLine = ta.alma(volPct, cycleLen, 0.85, 6)
+
+rsiFast  = ta.rsi(src, fastLen)
+rsiSlow  = ta.rsi(src, slowLen)
+rsiTrend = ta.rsi(src, trendLen)
+
+// Gradient: Blue -> Green -> Olive -> Purple
+cBlue   = #0000FF
+cGreen  = #2E7D32
+cOlive  = #7A7A1F
+cPurple = #6A3FB5
+f_grad(v) =>
+    v < 35 ? color.from_gradient(v, 0, 35, cBlue, cGreen) : v < 70 ? color.from_gradient(v, 35, 70, cGreen, cOlive) : color.from_gradient(v, 70, 100, cOlive, cPurple)
+
+areaCol = color.new(f_grad(volPct), areaTr)
+
+// ───────────── Plots ─────────────
+plot(volPct, "Volatility %", areaCol, style = plot.style_area, histbase = 0)
+plot(volLine, "Volatility Cycle", color.new(color.white, 0), 1)
+plot(showTrnd ? rsiTrend : na, "Trend RSI", color.new(#D1D4DC, 0), 2)
+plot(showSlow ? rsiSlow : na, "Slow RSI", #7CFC00, 2)
+plot(showFast ? rsiFast : na, "Fast RSI", #FF5252, 1)
+
+hline(100, "100", color.new(#F23645, 0), hline.style_solid)
+hline(60, "60", color.new(color.gray, 30), hline.style_dotted)
+hline(50, "50", color.new(color.gray, 20), hline.style_dashed)
+hline(40, "40", color.new(color.gray, 30), hline.style_dotted)
+hline(0, "0", color.new(#2962FF, 0), hline.style_solid)
+
+// ───────────── Volatility Reset ─────────────
+var bool wasHigh = false
+if volPct >= hiTh
+    wasHigh := true
+
+crossLo  = ta.crossunder(volPct, loTh)
+resetSig = wasHigh and crossLo
+expandSig = ta.crossover(volPct, hiTh)
+
+if resetSig
+    wasHigh := false
+    if showLbl
+        label.new(bar_index, volPct, "volatility reset ✅", style = label.style_label_left, color = #2962FF, textcolor = color.white, size = size.normal)
+
+alertcondition(resetSig, "Volatility Reset", "Volatility reset ✅: high volatility ke baad volatility wapas low zone mein aa gayi")
+alertcondition(expandSig, "Volatility Expansion", "Volatility expansion: volatility high zone mein chali gayi")
