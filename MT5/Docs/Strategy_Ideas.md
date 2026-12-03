@@ -477,14 +477,22 @@ phir naya low: -61, -78, -61, -134, -149 $ ki moves.)
   - Pichle din, pichle hafte aur current H4 swing leg ka POC + **VAH / VAL** (70% value area)
   - POC / VAH / VAL = magnet + support/resistance → HTF levels list me judenge
   - Naked POC (jahan price wapas nahi aaya) = strong target / level
-- Score: POC / VAH / VAL fib zone ke saath +1 (naked POC +2)
+- ⭐ **User: "Sabse zyada trade kahan hua hai iska bhi dhyan rakhna hai" → POC = KEY level (fib ke barabar importance)**
+  - POC periods: Day, Week, Month + current H4 swing leg (Monthly / Weekly POC zyada weight)
+  - **HVN** (high volume nodes – POC ke alawa bhi bade volume wale price) = support / resistance, price yahan rukta hai
+  - **LVN** (low volume nodes) = price yahan se tezi se nikalta hai → LVN me entry nahi, LVN ke paar target
+  - Entry: fib golden zone / EMA 50 ke saath POC ya HVN ho = A+ setup
+  - Entry block: trade ki direction me paas me strong POC / HVN ho (room kam) → entry nahi ya TP1 wahin
+  - TP: agla POC / naked POC / HVN = natural target
+  - Price POC ke upar accept (H1 close + hold) = buyers control, neeche = sellers control → H1 bias confirmation
+- Score: POC / HVN entry zone par +2 (naked / Monthly POC +3), VAH / VAL +1
 
 **C. H1 entry (sirf H4 bias ki direction me)**
 - Setup 1 – **EMA 50 pullback:** price H4 EMA 50 tak aaye + H1 rejection (pin bar / engulfing / CHOCH wapas trend me)
 - Setup 2 – **HTF level rejection:** sell bias me resistance level / zone par H1 rejection (buy me support)
 - Setup 3 – **Break & retest:** level tootkar H1 close, phir retest par rejection (resistance → support flip)
 - Setup 4 – **Fib pullback (main):** H4 leg ka 0.5–0.705 zone + H1 rejection / CHOCH
-- Score: Fib golden zone +2, EMA 50 +1, HTF level/zone +1 (Y/6M/3M/M +2), pivot +1, RSI div +1/+2, MACD +1, StochRSI +1, volume +1, POC/VAH/VAL +1/+2; H1 PA trigger zaroori
+- Score: Fib golden zone +2, EMA 50 +1, HTF level/zone +1 (Y/6M/3M/M +2), pivot +1, RSI div +1/+2, MACD +1, StochRSI +1, volume +1, POC/HVN +2/+3, VAH/VAL +1; H1 PA trigger zaroori
 - Best entry = Fib + EMA 50 + HTF zone ek jagah → full risk; kam confluence → half risk
 
 **D. Exit**
