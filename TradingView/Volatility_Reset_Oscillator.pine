@@ -26,8 +26,8 @@ fastLen  = input.int(14, "Fast RSI (Red)", minval = 2, group = grpR)
 slowLen  = input.int(30, "Slow RSI (Green)", minval = 2, group = grpR)
 trendLen = input.int(100, "Trend RSI (Gray)", minval = 2, group = grpR)
 showFast = input.bool(true, "Show Red (Fast RSI)", group = grpR)
-showSlow = input.bool(true, "Green", group = grpR)
-showTrnd = input.bool(true, "Gray", group = grpR)
+showSlow = input.bool(true, "Show Green (Slow RSI)", group = grpR)
+showTrnd = input.bool(true, "Show Gray (Trend RSI)", group = grpR)
 
 // ───────────── Reset Signal ─────────────
 grpS     = "Reset Signal"
