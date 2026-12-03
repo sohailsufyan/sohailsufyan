@@ -299,3 +299,13 @@ Tester: *Every tick based on real ticks* – tight trailing ka asli test isi se 
 - **Close at floating loss $** (default $200) – top-ups bina SL ke ho to ye zaroori, warna EA start nahi hoga
 - **Basket profit $** (optional), Alerts / Push / Email / Screenshot, chart panel
 - Koi license, email ya DLL nahi.
+
+---
+
+# GoldSwingBreakoutEA – H1/H4 Breakout Swing + Fast Recovery (XAUUSD)
+
+- **Entry:** H1 (24-candle range) aur H4 (30-candle range) breakout, closed candle par; strong body, spike filter, EMA 21/50 trend (H1 ke liye H4 bhi same)
+- **Exit:** 1.5 ATR par 50% partial, 1 ATR par server-side breakeven, phir ATR×2 trailing (sab profit me)
+- **Fast recovery:** fake breakout (candle wapas range me) ya 2 ATR ulta → turant 70% hedge, ATR step par hedge DCA (max 100%),
+  trend-aware hedge bank, cycle exit (swing + hedge + band hue deals milakar profit me hi sab band)
+- Magic 5005 (swing) / 5006 (hedge). Scalper ke Recovery Manager me InpManageAll=false, InpWatchMagics=1001,2002,3003
