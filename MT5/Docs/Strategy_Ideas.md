@@ -364,11 +364,19 @@ GoldSwingBreakoutEA ki jagah chalega. Magic 8008 (trades) / 8009 (hedges).
 - Fail = setup TF close zone ke paar (0.2 ATR buffer) ya 1.5 ATR(H1) against → hedge 70% → hedge DCA
   (chop me nahi) → trend-aware hedge bank → cycle exit sab ek saath sirf profit me
 
-### Risk management suggestions (abhi select nahi kiye – baad me choose karna)
-- Risk-based lot (fail point tak ka loss = equity ka fixed %, jaise 0.5%)
-- Score-based lot (A+ setup full lot, B setup aadha)
-- Daily loss limit / daily profit target → naye trade band
-- Losing streak brake (3 fail → lot aadha / 4 ghante break)
+### PRIORITY (user ne top list se chuna) – build me sabse pehle ⭐
+1. ✅ Swing EA ke modules merge (SMC + PO3 + H1/H4 Breakout, ek recovery)
+2. ✅ Score-based + risk-based lot
+3. ✅ Asian range sweep
+4. ✅ Pyramiding winners
+(baaki selected: M15+H1 zones, limit at 50% FVG, IFVG / breaker / EQH-EQL – saath me ya baad me)
+
+### Risk management
+- ✅ **Risk-based lot** – fail point (zone ke paar + buffer) tak ka loss = equity ka fixed % (default 0.5%),
+  min / max lot cap ke saath
+- ✅ **Score-based lot** – A+ setup (score 4–5) = full risk, B setup (score 2–3) = aadha risk
+- ❌ (abhi nahi chuna) Daily loss limit / daily profit target → naye trade band
+- ❌ (abhi nahi chuna) Losing streak brake (3 fail → lot aadha / 4 ghante break)
 - Volatility sizing (ATR bahut high → lot kam)
 - Time stop (X candle tak na chale + profit me → close)
 - Built-in journal (trigger / score wise win rate)
