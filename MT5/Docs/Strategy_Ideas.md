@@ -234,6 +234,46 @@ Ye screenshot **RETEST entry**, **CONTINUATION entry** aur **support se BOUNCE**
 
 ---
 
+## Idea 8: Liquidity + Supply/Demand LIMIT setup (video 2) – 5–15 min  ⭐ clear rules
+
+**Status: NOTE ONLY – build jab bolenge.** Frames: `img/video/v2_01..04.jpg` (video ~6 min; video file repo me nahi, size bada)
+
+### Basic setup (BUY; SELL mirror)
+1. **BOS** – price pichla high todta hai (uptrend continuation)
+2. **Demand zone** – jis base / last down-candle se BOS wala move shuru hua (= order block)
+3. **Liquidity** – demand zone ke UPAR equal lows / double bottom / multiple wicks (**$$$** = stop losses)
+4. **Entry** – jab price neeche aakar wo liquidity (equal lows) **sweep** kar de aur demand zone touch kare →
+   **LIMIT BUY at demand**; SL demand ke neeche (hamare system me: demand ke neeche close = fail → hedge), target pichla high / naya high
+
+### Advanced setup (minor + major demand)
+- Impulse ke andar 2 zones: **minor demand** (upar, chhota pullback ka base) aur **major demand** (neeche, BOS ka origin)
+- Retail minor zone se buy karta hai → uske stops ($$$) minor zone ke neeche = liquidity
+- Wait karo price **minor zone tod de** (liquidity le) → **LIMIT LONG at major demand**
+- SELL: minor supply (neeche) + major supply (upar), price minor supply tod ke upar aaye → **LIMIT SELL at major supply**
+- Video claim: 5–15 min TF, stocks / crypto / forex (marketing – "$500/day" ignore)
+
+### Build proposal
+- Zones: BOS ke origin candle(s) = major zone; BOS ke baad ke pullback base = minor zone (M15 / M5)
+- Liquidity = 2+ equal lows (tolerance 0.15 x ATR) ya minor zone, zone ke upar
+- Trigger = liquidity swept (low ke neeche trade hua) → **pending BUY LIMIT** major zone ke top / 50% par, zone expiry N candles
+- Ek zone = ek trade; zone ke neeche M15 close = fail → swing EA fast recovery
+- Idea 2 / 6 / 7 ke saath "Confluence engine" me zone + liquidity layer ban sakta hai
+
+---
+
+## Video 1: "All trading strategies" overview (reference)
+
+Frames: `img/video/v1_01..04.jpg`. Topics: Fibonacci retracement (key levels, wave 4 → 0.382), breakout patterns
+(triangle, flag, rectangle, wedge), reversal patterns (H&S, double/triple top-bottom, cup & handle), Elliott wave
+(5 waves, wave 3 longest), **Fair Value Gaps (magnet)**, candlestick patterns (hammer / shooting star), harmonic
+patterns (bullish bat 0.382–0.5), support & resistance, trend lines, momentum (MACD, Parabolic SAR – trending),
+oscillators (stochastic – sideways), divergence, volume / volume profile, **supply & demand = order blocks**,
+**market structure, BOS, CHoCH** (HH/HL).
+Hamare liye useful: FVG, S&D, structure/BOS/CHoCH (already v1.01), divergence + oscillator = **chop / range filter**
+(oscillators sideways me kaam karte hain), volume profile (POC already TradingView indicator me).
+
+---
+
 ## Pending ideas (pichli baat-cheet se)
 - **RecoveryHedgeManager chop filter** – range market (ADX kam / H1 range ke andar) me naya hedge / hedge DCA na khule (Strategy Book improvement #5)
 - Scalper lot 7 ya kam rakhna (10–20 lot par range day me bada DD)
