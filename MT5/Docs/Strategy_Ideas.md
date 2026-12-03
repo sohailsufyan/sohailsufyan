@@ -91,6 +91,41 @@ Ye screenshot **RETEST entry**, **CONTINUATION entry** aur **support se BOUNCE**
 
 ---
 
+## Idea 3: Order Flow (Bullish / Bearish / Neutral) – PD Arrays: FVG, IFVG, CISD / OB
+
+**Status: NOTE ONLY – build jab bolenge.** Screenshots: `img/order_flow_bullish.png`, `img/order_flow_bearish.png`
+(retest / continuation entries ke liye – Idea 2 ke saath)
+
+### Bullish order flow
+- Price **bullish PD arrays** (FVG, OB, IFVG) ko baar-baar respect karta hai (wahan se bounce)
+- Price **displacement** (bade body wale candles) ke saath swing highs todta rehta hai (HH / HL)
+- Sequence (image): sell-side sweep (pichla low) → **IFVG** (bearish FVG jisse price ne upar close karke
+  tod diya = ab support) → **CISD / OB** (change in state of delivery: last down-candle series ka open
+  upar close se toota) → displacement me naye **FVG** banate hue upar → har FVG / OB retest par continuation
+
+### Bearish order flow (mirror)
+- Price bearish PD arrays respect karta hai, displacement ke saath swing lows todta hai
+- Sequence: buy-side sweep (pichla high) → **CISD / OB** neeche → displacement me **FVG** → retrace FVG / OB
+  me (resistance) → aur neeche
+
+### Neutral order flow
+- Dono taraf ke arrays fail / respect mixed → range → trade nahi (ya sirf range edges) – chop filter idea se juda
+
+### Definitions (build ke liye)
+- **FVG (bullish):** 3 candles: candle1 high < candle3 low → gap = [c1 high, c3 low]. Bearish: c1 low > c3 high
+- **IFVG:** FVG jisme price ne opposite side close kar diya → role flip (bearish FVG → support)
+- **CISD:** last opposite-colour candle(s) ka OPEN body close se toota → delivery change (MSS ka fast version)
+- **OB:** displacement se pehle ki aakhri opposite candle (High/Open/50% entry)
+- **Displacement:** body >= 1.2–1.5 x ATR, chhoti wicks, FVG chhodta hai
+
+### Build proposal
+- Order flow state = structure (HH/HL v1.01) + last N PD arrays respected / failed → BULL / BEAR / NEUTRAL
+- Entry: bullish flow me price latest bullish FVG / OB / IFVG me aaye + M1/M3 rejection → BUY (continuation / retest)
+- NEUTRAL me koi naya trade / hedge nahi
+- Chart par FVG / IFVG / OB boxes + CISD line draw
+
+---
+
 ## Pending ideas (pichli baat-cheet se)
 - **RecoveryHedgeManager chop filter** – range market (ADX kam / H1 range ke andar) me naya hedge / hedge DCA na khule (Strategy Book improvement #5)
 - Scalper lot 7 ya kam rakhna (10–20 lot par range day me bada DD)
