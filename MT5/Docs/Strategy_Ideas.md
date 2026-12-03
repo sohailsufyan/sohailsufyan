@@ -49,6 +49,37 @@ Option: isko alag EA banana ya GoldSwingBreakoutEA me 3rd engine ("Daily PO3") k
 
 ---
 
+## Idea 2: Liquidity Sweep + MSS + Order Block (ICT) – 3m / 5m, London & New York session
+
+**Status: NOTE ONLY – build jab bolenge.** Screenshot: `img/liquidity_sweep_mss_ob_3m.png` (XAUUSD 3m, London)
+
+### Chart me kya hai
+1. **Liquidity mark karo:**
+   - **Buy Side Liquidity (BSL)** = pichle high / equal highs ke upar (buy stops)
+   - **Sell Side Liquidity (SSL)** = pichle low / equal lows ke neeche (sell stops)
+2. **Sweep:** price SSL ke neeche wick maarta hai (stops lekar wapas aata hai) – "U" curve wala hissa
+3. **MSS (Market Structure Shift):** sweep ke baad strong (displacement) candle pichle
+   lower high ke upar CLOSE karti hai → trend palta (yellow MSS line)
+4. **Entry:** wapas **bullish Order Block** me retrace – OB = displacement se pehle ki aakhri
+   down candle (pink box = OB, "OB High" pe limit buy)
+5. **Bullish arrays respected:** upar jaate waqt har naye OB (OB Open, OB MT = 50% mean
+   threshold, MB = mitigation block, IOFED) par price respect karta hai → continuation / add-on entries
+6. **Target / draw on liquidity:** opposite side ki liquidity – pichla high (BSL, aankh wala nishaan)
+7. SELL = mirror (BSL sweep → bearish MSS → bearish OB → target SSL)
+
+### Build karte waqt (proposal)
+- TF: M3 / M5 entry, bias H1/H4 structure (v1.01 wala HH/HL code) + optional PO3 daily bias
+- Session window: London (approx 10–13 server) aur New York (15–18 server)
+- Liquidity = last N swing highs/lows (fractal) + equal highs/lows (tolerance $0.3–0.5)
+- Sweep = wick beyond liquidity, close wapas andar
+- MSS = sweep ke baad body close last minor swing high ke upar, displacement candle >= 1.2 x ATR (FVG ho to bonus)
+- OB = MSS se pehle ki aakhri opposite candle; entry OB High / 50% (MT) par limit ya touch + M1 confirm
+- Continuation: har naye bullish OB par add-on (max N), sirf jab pehli trade BE par ho
+- Exit: target BSL, partial, BE, trailing (sirf profit me); fail (OB ke neeche close / sweep low toota) → fast recovery hedge
+- Alag magic, ek trade per sweep
+
+---
+
 ## Pending ideas (pichli baat-cheet se)
 - **RecoveryHedgeManager chop filter** – range market (ADX kam / H1 range ke andar) me naya hedge / hedge DCA na khule (Strategy Book improvement #5)
 - Scalper lot 7 ya kam rakhna (10–20 lot par range day me bada DD)
