@@ -1,0 +1,208 @@
+//@version=6
+// VCP – Volatility Contraction Pattern (har market / har timeframe)
+// Kya karta hai:
+//  1. Swing High / Swing Low dhoondta hai.
+//  2. Har pullback (High -> Low) ko % mein naapta hai = "contraction" (T1, T2, T3...).
+//  3. VCP tab banta hai jab har naya pullback pichhle se CHHOTA ho aur lows UPAR uthte jaayein
+//     (jaise 20% -> 10% -> 5%). Optional: volume bhi sookhna chahiye.
+//  4. Aakhri contraction ka High = PIVOT line. Close pivot ke upar = "VCP Breakout ▲".
+//  5. Close aakhri low ke neeche = pattern fail (line gray ho jaati hai).
+indicator("VCP – Volatility Contraction Pattern", "VCP", overlay = true, max_lines_count = 500, max_labels_count = 500, max_bars_back = 1000)
+
+// ───────────── Pattern Settings ─────────────
+grpP     = "Pattern"
+pivLen   = input.int(5, "Swing Length", minval = 2, group = grpP, tooltip = "Swing High/Low pakadne ke liye left/right candles. Bada = bade swings.")
+minT     = input.int(2, "Min Contractions", minval = 2, maxval = 6, group = grpP)
+maxT     = input.int(4, "Max Contractions", minval = 2, maxval = 6, group = grpP)
+shrink   = input.float(0.85, "Next Contraction ≤ Previous ×", minval = 0.3, maxval = 1.0, step = 0.05, group = grpP, tooltip = "0.85 = har naya pullback pichhle ka max 85% ho sakta hai.")
+maxFirst = input.float(0, "Max First Contraction % (0 = off)", minval = 0, group = grpP, tooltip = "Stocks ke liye ~35%, crypto ~50%. 0 = koi limit nahi.")
+hiTol    = input.float(3.0, "Swing High Tolerance %", minval = 0, group = grpP, tooltip = "Baad ke highs pehle high se itne % se zyada upar nahi hone chahiye (base flat rahe).")
+expireB  = input.int(50, "Pattern Expiry (bars)", minval = 5, group = grpP)
+
+// ───────────── Filters ─────────────
+grpF     = "Filters"
+useTrend = input.bool(true, "Uptrend Filter (Close > EMA)", group = grpF)
+emaLen   = input.int(50, "EMA Length", minval = 2, group = grpF)
+useVol   = input.bool(true, "Volume Dry-up Check", group = grpF, tooltip = "Aakhri contraction mein average volume pehle contraction se kam ho. Jis market mein volume nahi (jaise kuch Forex/Gold feeds) wahan apne aap off.")
+
+// ───────────── Style ─────────────
+grpS     = "Style"
+zigCol   = input.color(#2962FF, "Contraction Lines", group = grpS)
+pivCol   = input.color(#FF9800, "Pivot Line", group = grpS)
+boCol    = input.color(#089981, "Breakout", group = grpS)
+failCol  = input.color(color.gray, "Failed Pattern", group = grpS)
+showPct  = input.bool(true, "Show % on Labels", group = grpS)
+lblSize  = input.string("Small", "Label Size", options = ["Tiny", "Small", "Normal"], group = grpS)
+
+f_size() => lblSize == "Tiny" ? size.tiny : lblSize == "Normal" ? size.normal : size.small
+
+// ───────────── Swings ─────────────
+ph = ta.pivothigh(high, pivLen, pivLen)
+pl = ta.pivotlow(low, pivLen, pivLen)
+
+var int[]   swT = array.new<int>()     // 1 = High, -1 = Low
+var float[] swP = array.new<float>()
+var int[]   swB = array.new<int>()
+
+f_addSwing(int t, float p, int b) =>
+    n = swT.size()
+    if n > 0 and swT.get(n - 1) == t
+        // same type dobara -> zyada extreme wala rakho
+        if (t == 1 and p > swP.get(n - 1)) or (t == -1 and p < swP.get(n - 1))
+            swP.set(n - 1, p)
+            swB.set(n - 1, b)
+    else
+        swT.push(t)
+        swP.push(p)
+        swB.push(b)
+        if swT.size() > 60
+            swT.shift()
+            swP.shift()
+            swB.shift()
+    swT.size()
+
+newLow = false
+if not na(ph)
+    f_addSwing(1, ph, bar_index - pivLen)
+if not na(pl)
+    f_addSwing(-1, pl, bar_index - pivLen)
+    newLow := true
+
+// ───────────── Helpers ─────────────
+emaV   = ta.ema(close, emaLen)
+hasVol = ta.cum(nz(volume)) > 0
+
+f_avgVol(int b1, int b2) =>
+    float s = 0.0
+    int   c = 0
+    for b = b1 to b2
+        off = bar_index - b
+        if off >= 0 and off < 1000
+            s += nz(volume[off])
+            c += 1
+    c > 0 ? s / c : na
+
+// ───────────── Pattern State ─────────────
+var line[]  curLines  = array.new<line>()
+var label[] curLabels = array.new<label>()
+var line    pivLine   = na
+var bool    active    = false
+var float   pivotP    = na
+var float   stopP     = na
+var int     startB    = na
+
+f_clearCurrent() =>
+    for l in curLines
+        l.delete()
+    for lb in curLabels
+        lb.delete()
+    curLines.clear()
+    curLabels.clear()
+
+newPattern = false
+breakout   = false
+failed     = false
+
+// ───────────── Detection (har naye swing low par) ─────────────
+if newLow and swT.size() >= 4 and swT.get(swT.size() - 1) == -1
+    float[] dep = array.new<float>()
+    float[] his = array.new<float>()
+    float[] los = array.new<float>()
+    int[]   hib = array.new<int>()
+    int[]   lob = array.new<int>()
+    int i = swT.size() - 1
+    while i >= 1
+        if swT.get(i) != -1 or swT.get(i - 1) != 1
+            break
+        H = swP.get(i - 1)
+        L = swP.get(i)
+        d = (H - L) / H * 100
+        bool ok = dep.size() == 0
+        if dep.size() > 0
+            // purana (bada) contraction: newer depth chhoti honi chahiye aur newer low upar
+            ok := dep.last() <= d * shrink and los.last() > L
+        if not ok
+            break
+        dep.push(d)
+        his.push(H)
+        los.push(L)
+        hib.push(swB.get(i - 1))
+        lob.push(swB.get(i))
+        if dep.size() >= maxT
+            break
+        i -= 2
+
+    // base flat: baad ke highs pehle (sabse purane) high se zyada upar na hon
+    bool flatOk = false
+    while dep.size() >= minT and not flatOk
+        oldestH = his.last()
+        flatOk := true
+        for j = 0 to his.size() - 1
+            if his.get(j) > oldestH * (1 + hiTol / 100)
+                flatOk := false
+        if not flatOk
+            dep.pop()
+            his.pop()
+            los.pop()
+            hib.pop()
+            lob.pop()
+
+    k = dep.size()
+    valid = k >= minT and flatOk
+    if valid and maxFirst > 0
+        valid := dep.last() <= maxFirst
+    if valid and useTrend
+        valid := close > emaV
+    if valid and useVol and hasVol
+        vFirst = f_avgVol(hib.last(), lob.last())
+        vLast  = f_avgVol(hib.first(), lob.first())
+        valid := not na(vFirst) and not na(vLast) and vLast < vFirst
+
+    if valid
+        // pichhla pattern breakout ke bina chal raha tha -> hatao
+        if active
+            f_clearCurrent()
+            pivLine.delete()
+        else
+            curLines.clear()
+            curLabels.clear()
+        // zigzag + labels (T1 = sabse purana)
+        for j = k - 1 to 0
+            curLines.push(line.new(hib.get(j), his.get(j), lob.get(j), los.get(j), xloc.bar_index, extend.none, zigCol, line.style_solid, 2))
+            if j > 0
+                curLines.push(line.new(lob.get(j), los.get(j), hib.get(j - 1), his.get(j - 1), xloc.bar_index, extend.none, zigCol, line.style_solid, 2))
+            txt = "T" + str.tostring(k - j) + (showPct ? "\n-" + str.tostring(dep.get(j), "#.##") + "%" : "")
+            curLabels.push(label.new(lob.get(j), los.get(j), txt, xloc.bar_index, yloc.price, color(na), label.style_label_up, zigCol, f_size()))
+        pivotP := his.first()
+        stopP  := los.first()
+        startB := bar_index
+        pivLine := line.new(hib.first(), pivotP, bar_index, pivotP, xloc.bar_index, extend.none, pivCol, line.style_dashed, 2)
+        curLabels.push(label.new(hib.first(), pivotP, "VCP Pivot", xloc.bar_index, yloc.price, color(na), label.style_label_down, pivCol, f_size()))
+        active     := true
+        newPattern := true
+
+// ───────────── Breakout / Fail ─────────────
+if active and not newPattern
+    pivLine.set_x2(bar_index)
+    if close > pivotP
+        breakout := true
+        active   := false
+        pivLine.set_color(boCol)
+        label.new(bar_index, low, "VCP Breakout ▲", xloc.bar_index, yloc.belowbar, boCol, label.style_label_up, color.white, f_size())
+        curLines.clear()
+        curLabels.clear()
+    else if close < stopP or bar_index - startB > expireB
+        failed := true
+        active := false
+        pivLine.set_color(failCol)
+        for l in curLines
+            l.set_color(failCol)
+        for lb in curLabels
+            lb.set_textcolor(failCol)
+        curLines.clear()
+        curLabels.clear()
+
+// ───────────── Alerts ─────────────
+alertcondition(newPattern, "VCP Formed", "VCP pattern bana – pivot line ka breakout dekho")
+alertcondition(breakout, "VCP Breakout", "VCP Breakout ▲ – close pivot ke upar")
+alertcondition(failed, "VCP Failed", "VCP fail – price aakhri low ke neeche / expire")
