@@ -176,6 +176,31 @@ Ye screenshot **RETEST entry**, **CONTINUATION entry** aur **support se BOUNCE**
 
 ---
 
+## Idea 6: Pullback After Breakout (Resistance → Demand, pin-bar entry)
+
+**Status: NOTE ONLY – build jab bolenge.** Screenshot: `img/pullback_after_breakout_demand.png`
+(swing EA ke RT / retest entry ka seedha upgrade)
+
+### Steps (BUY)
+1. Price **resistance** ke neeche range (multiple touches) → strong candle se resistance **breakout**
+2. Breakout ka base (resistance ke neeche wala consolidation) = **DEMAND zone**
+3. Price upar jaata hai (naya high), phir **pullback** wapas resistance / demand tak
+4. Demand me **rejection candle** – lambi lower wick (pin bar / hammer), close resistance level ke paas ya upar
+   → **ENTRY** (agla bullish candle confirm)
+5. **Initial target** = breakout ke baad wala high (dotted line), phir trailing
+6. Stop-loss area = demand ke neeche → hamare system me SL nahi: demand ke neeche H1 close = **fail → hedge recovery**
+7. SELL mirror: support break → supply zone → pullback → upper-wick rejection → SELL
+
+### Build proposal (swing EA RT upgrade)
+- Demand zone = breakout level (range high) se breakout candle ke base / range ke andar last consolidation low tak
+  (ya level − 0.5 x ATR)
+- Entry = price zone me aaye + **rejection candle** (M15/H1): lower wick >= 50–60% of range, close zone ke upar
+  (Idea 4 ke "multiple wicks" ke saath: 1 strong pin bar **ya** 2–3 wick rejections)
+- Initial target = post-breakout high → partial wahan, baaki trailing (abhi partial ATR based hai → option: high par partial)
+- Fail = demand ke neeche close → existing fast recovery
+
+---
+
 ## Pending ideas (pichli baat-cheet se)
 - **RecoveryHedgeManager chop filter** – range market (ADX kam / H1 range ke andar) me naya hedge / hedge DCA na khule (Strategy Book improvement #5)
 - Scalper lot 7 ya kam rakhna (10–20 lot par range day me bada DD)
