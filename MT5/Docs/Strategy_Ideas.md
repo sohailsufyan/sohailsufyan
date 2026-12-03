@@ -201,6 +201,39 @@ Ye screenshot **RETEST entry**, **CONTINUATION entry** aur **support se BOUNCE**
 
 ---
 
+## Idea 7: Reference library – ICT / SMC / price action (15 screenshots, `img/ref/`)
+
+**Status: NOTE ONLY – build jab bolenge.** Ye sab retest / continuation / reversal entries ke confirmation hain.
+
+| # | File | Kya sikhata hai | EA me kaise use |
+|---|---|---|---|
+| 01 | `01_high_prob_order_block.png` | **High-probability OB** = liquidity lene (sweep) ke baad bana OB jo **FVG** chhodta hai | OB valid tabhi jab: pehle sweep + displacement candle FVG ke saath |
+| 02 | `02_bullish_ob_retest_types.jpg` | BOS ke baad demand retest ke 3 tareeke: **continuation channel**, **consolidation** (range ka low sweep), **BSL / PDL** sweep karke demand me | Demand me aane se pehle chhota range / channel ka liquidity sweep = strong retest |
+| 03 | `03_entry_types.jpg` | 3 entries: **pending limit** zone par, **candle confirmation** (engulfing), **pullback structure** (chhota BOS ke baad naya mini zone) | Input: entry mode = Limit / Engulfing / Mini-BOS |
+| 04 | `04_double_bottom_manipulation.jpg` | **Double bottom → neeche sweep (manipulation) → resistance break → bullish OB → resistance ab support → retest entry** | Reversal model: equal lows sweep + MSS + OB retest |
+| 05 | `05_head_shoulders_exit.jpg` | H&S: head par dark-cloud, right shoulder par bearish engulfing, **neckline toote → longs exit** | Exit / fail signal: neckline (HL line) break = recovery / trailing tight |
+| 06 | `06_pin_bar_strength.jpg` | Pin bar ki taakat: body ek end par, opposite wick na ho = **strongest**; dono taraf wick = indecisive | Pin score: wick >= 2x body, body upper 30% me (buy), opposite wick <= 10% |
+| 07 | `07_bearish_candlesticks.jpg` | Bearish patterns: abandoned baby, evening star, gravestone doji, tweezer top, shooting star, falling three, bearish engulf, marubozu, separating / meeting lines, three black crows, hanging man | Candle-confirmation library (buy = mirror) |
+| 08 | `08_bullish_buy_entries_uptrend.jpg` | Uptrend buy entries: **structure retest** (BOS level), **Fibonacci retest 0.5–0.618**, **demand retest**, **breaker block retest** | RT ke 4 zone types; fib 0.5–0.618 of last impulse |
+| 09 | `09_broadening_diamond_wedge.jpg` | Broadening bottom/top, diamond top/bottom, ascending / descending broadening wedge – breakout direction | Pattern filter (later, complex) |
+| 10 | `10_institutional_pa_cheatsheet.jpg` | **Quasimodo (QM / QML)**, QM late retest, re-entry, ignored QM, 2R/2S fakeout, flag limit, MPL stop hunt, fakeout V1–V3, compression, 3 drive, can-can | QM = H, HH, L, LL → entry at QML (left shoulder level) retest |
+| 11 | `11_five_pillars.png` | 5 pillars: structure → HTF trend → setup (FVG / OB / sweep) → risk → patience; example: FVG me bullish rejection, RR 1:3 | Overall entry checklist (D1 bias → H1/M15 setup → M5 trigger) |
+| 12 | `12_chart_patterns_cheatsheet.png` | Double top/bottom, (inverse) H&S, wedges, flags, triangles, pennants, rectangles – entry / stop / target | Target = pattern height projection |
+| 13 | `13_internal_ssl_fvg.png` | Dealing range ke andar sab **internal**; internal sell-side liquidity sweep hoke **FVG** me entry | IRL sweep + FVG touch = continuation buy |
+| 14 | `14_irl_to_erl.png` | **IRL → ERL**: price internal liquidity (FVG) se external liquidity (swing high/low) ki taraf jaata hai | Entry IRL (FVG) par, target ERL (range high / low) |
+| 15 | `15_crt_htf_ltf.png` | **CRT (Candle Range Theory)**: HTF candle ka range (CRTH / CRTL / 50%); agli candle CRTH sweep karke wapas andar close → LTF par **TBS (Turtle Body Soup)** + Model #1 entry → target CRTL (ya ulta). Pairs: 1W→4H, 4H→5m, 1M→1D | PO3 jaisa engine: HTF candle high/low sweep + close back inside → LTF MSS entry, target opposite end |
+
+### Sabko jod ke ek "Confluence Entry" engine (proposal)
+1. **Bias:** D1 / H4 structure (v1.01) + CRT / PO3 (HTF candle range)
+2. **Zone:** OB (sweep + FVG ke saath), FVG / IFVG, demand / supply, breaker, structure level, fib 0.5–0.618, QML
+3. **Liquidity:** zone me aane se pehle internal liquidity sweep (equal lows / PDL / range low)
+4. **Trigger (LTF):** pin bar (strength score), engulfing, 2–3 wick rejections, mini BOS / CISD / MSS
+5. **Target:** ERL (opposite swing / range end / CRTL-CRTH), partial at first target, phir trailing
+6. **Fail / exit:** neckline / HL break, zone ke paar close → recovery hedge (no SL)
+7. Har confluence ka on/off input + score (e.g. min 3 confluences = entry)
+
+---
+
 ## Pending ideas (pichli baat-cheet se)
 - **RecoveryHedgeManager chop filter** – range market (ADX kam / H1 range ke andar) me naya hedge / hedge DCA na khule (Strategy Book improvement #5)
 - Scalper lot 7 ya kam rakhna (10–20 lot par range day me bada DD)
