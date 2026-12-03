@@ -326,6 +326,60 @@ Hamare liye useful: FVG, S&D, structure/BOS/CHoCH (already v1.01), divergence + 
 
 ---
 
+## Idea 13: GoldSMC_ConfluenceEA – FINAL PLAN (Swing EA ko replace karega)  ⭐ SELECTED
+**Status: PLAN FINAL, abhi BUILD NAHI** ("bana do" bolne par banega). Ek hi EA, apna recovery,
+GoldSwingBreakoutEA ki jagah chalega. Magic 8008 (trades) / 8009 (hedges).
+
+### Core entry (Ideas 2–12 ka confluence)
+- **Bias:** H4 market structure (HH/HL/LH/LL + BOS on close), D1 against nahi; MIXED = no trade
+- **Daily RSI(7) regime:** default "not against" (BUY tab jab RSI > 40, SELL jab < 60); strict mode = 60/40 zaroori
+- **Zone (M15):** FVG (size >= 0.3 ATR, displacement body >= 1 ATR) + OB extension, unmitigated, max 2 ATR tall
+  - Score: BOS, liquidity SWEEP, BIG FVG, DISCOUNT/PREMIUM, FIB 0.5–0.79 → min score 2
+  - Ek zone par sirf ek trade
+- **Trigger (M5):** PIN bar / ENGULFING / multiple WICKS / CHoCH, price zone ke andar hold kare, chase <= 0.5 ATR
+- **ATR har jagah:** zone size, chase, partial, BE, trailing, fail, hedge DCA
+
+### Filters (sirf naye trade rokte hain, kuch close nahi karte)
+1. **Chop filter** – ADX < 20, ATR(14)/ATR(100) < 0.75, range compression; 3 me se 2 vote = chop
+   → koi naya trade nahi + hedge DCA nahi (RSI chop vote me NAHI, double count se bachne ke liye)
+2. **News filter** – high-impact USD news (NFP / CPI / FOMC) ke ±30 min koi entry nahi (MT5 calendar; tester me nahi chalta)
+3. Session 9–21 (server) | Friday 20:00 ke baad naya trade nahi (weekend gap)
+4. Margin level guard | floating DD guard ($) | optional: account ki ek direction me total lots limit
+5. Optional: Manager ka hedge (9010) khula ho to entry nahi
+6. Recovery wali side me naya trade nahi (loser me averaging nahi)
+7. Max 2 trade per direction, max 4 per day, spread limit
+
+### Zyada trades kaise (quality ke saath) – USER NE SELECT KIYA ✅
+1. ✅ **Swing EA ke setups module ban kar** – SMC zones + PO3 Daily Open + H1/H4 Breakout, har ek ON/OFF,
+   recovery ek hi (sab ek magic / ek cycle)
+2. ✅ **Do setup timeframes** – M15 zones + H1 zones (H1 = bade, reliable; M15 = zyada mauke)
+3. ✅ **Asian range sweep** – Asia session high/low, London open par sweep + reversal trigger (roz ~1 mauka)
+4. ✅ **Limit order at 50% FVG** – option: aadha lot limit (FVG 50%), aadha trigger candle par
+5. ✅ **Pyramiding winners** – pehla trade BE par + trend chal raha ho → agle zone par ek aur entry
+   (loser me add NAHI, sirf winner me)
+6. ✅ **Aur zone types** – IFVG (sirf ek baar), breaker block, equal highs/lows (liquidity pool)
+
+### Exits + Recovery (Swing EA jaisa)
+- Partial 50% at 1.2 ATR **ya** ERL (pichla high/low) jo pehle aaye → BE (+$1 lock) → trailing 1.5 ATR, server-side, no SL
+- Fail = setup TF close zone ke paar (0.2 ATR buffer) ya 1.5 ATR(H1) against → hedge 70% → hedge DCA
+  (chop me nahi) → trend-aware hedge bank → cycle exit sab ek saath sirf profit me
+
+### Risk management suggestions (abhi select nahi kiye – baad me choose karna)
+- Risk-based lot (fail point tak ka loss = equity ka fixed %, jaise 0.5%)
+- Score-based lot (A+ setup full lot, B setup aadha)
+- Daily loss limit / daily profit target → naye trade band
+- Losing streak brake (3 fail → lot aadha / 4 ghante break)
+- Volatility sizing (ATR bahut high → lot kam)
+- Time stop (X candle tak na chale + profit me → close)
+- Built-in journal (trigger / score wise win rate)
+- Recovery cycles per day limit
+
+### Switch karte waqt (user ke liye)
+- Swing EA ke khule trades (5005/5006) band hone tak Swing EA chalne do, phir hatao
+- RecoveryHedgeManager: `InpManageAll=false`, `InpWatchMagics=1001,2002,3003`
+
+---
+
 ## Pending ideas (pichli baat-cheet se)
 - **RecoveryHedgeManager chop filter** – range market (ADX kam / H1 range ke andar) me naya hedge / hedge DCA na khule (Strategy Book improvement #5)
 - Scalper lot 7 ya kam rakhna (10–20 lot par range day me bada DD)
