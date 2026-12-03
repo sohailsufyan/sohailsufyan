@@ -7,7 +7,8 @@
 //  • Red line      = Fast RSI
 //  • Green line    = Slow RSI
 //  • Gray line     = Trend RSI (lamba period, 50 ke aas paas)
-//  • "volatility reset ✅" = volatility pehle High zone (80+) mein gayi, phir wapas Low zone (20 se neeche) aa gayi.
+//  • "volatility reset ✅" = WHITE LINE pehle 80 ke upar gayi, phir girte hue 50 ke neeche aa gayi
+//                          (bada move khatam, volatility thandi -> agle move ki taiyari).
 indicator("Volatility Reset Oscillator", "Vol Reset", overlay = false, max_labels_count = 200)
 
 // ───────────── Timeframe ─────────────
@@ -35,8 +36,9 @@ showTrnd = input.bool(true, "Show Gray (Trend RSI)", group = grpR)
 
 // ───────────── Reset Signal ─────────────
 grpS     = "Reset Signal"
+resetBy  = input.string("White Line", "Reset Based On", options = ["White Line", "Area"], group = grpS, tooltip = "White Line: white line pehle High level ke upar jaaye, phir girte hue Reset level ke neeche aaye. Area: rangeen area ke hisaab se.")
 hiTh     = input.float(80, "High Volatility Level", minval = 50, maxval = 100, group = grpS)
-loTh     = input.float(20, "Low Volatility (Reset) Level", minval = 0, maxval = 50, group = grpS)
+loTh     = input.float(50, "Reset Level", minval = 0, maxval = 80, group = grpS, tooltip = "White Line ke liye 50 achha hai, Area ke liye 20.")
 showLbl  = input.bool(true, "Show 'volatility reset' Label", group = grpS)
 
 // ───────────── Calculations ─────────────
@@ -78,18 +80,20 @@ hline(40, "40", color.new(color.gray, 30), hline.style_dotted)
 hline(0, "0", color.new(#2962FF, 0), hline.style_solid)
 
 // ───────────── Volatility Reset ─────────────
+sigSrc = resetBy == "White Line" ? volLine : volPct
+
 var bool wasHigh = false
-if volPct >= hiTh
+if sigSrc >= hiTh
     wasHigh := true
 
-crossLo  = ta.crossunder(volPct, loTh)
-resetSig = wasHigh and crossLo
-expandSig = ta.crossover(volPct, hiTh)
+crossLo   = ta.crossunder(sigSrc, loTh)
+resetSig  = wasHigh and crossLo
+expandSig = ta.crossover(sigSrc, hiTh)
 
 if resetSig
     wasHigh := false
     if showLbl
-        label.new(bar_index, volPct, "volatility reset ✅", style = label.style_label_left, color = #2962FF, textcolor = color.white, size = size.normal)
+        label.new(bar_index, sigSrc, "volatility reset ✅", style = label.style_label_left, color = #2962FF, textcolor = color.white, size = size.normal)
 
-alertcondition(resetSig, "Volatility Reset", "Volatility reset ✅: high volatility ke baad volatility wapas low zone mein aa gayi")
+alertcondition(resetSig, "Volatility Reset", "Volatility reset ✅: white line high se wapas reset level ke neeche aa gayi")
 alertcondition(expandSig, "Volatility Expansion", "Volatility expansion: volatility high zone mein chali gayi")
