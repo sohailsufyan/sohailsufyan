@@ -518,6 +518,11 @@ phir naya low: -61, -78, -61, -134, -149 $ ki moves.)
 - Basket exit: sab (trade + DCA + hedge) milakar profit me → band
 - Safety (zaroori kyunki SL nahi): max DCA levels, max total lots, max hedge lots, floating DD % par naya trade / DCA band, max recovery cycles per day
 
+**D5. Manual control (user: "baaki hum manually bhi dekhenge EA ko")**
+- Chart panel: bias, score breakdown, levels (fib / POC / HTF / pivot), basket P/L, DCA count, hedge status
+- Buttons: Pause new trades, DCA on/off, Hedge on/off, Close basket (sirf profit me), Close all profit trades
+- EA manual trades ko na chhede (alag magic); push / Telegram alert: entry, DCA, hedge, basket close
+
 **E. Filters**
 - News 15 min pehle / baad, spread, max trades/day, max floating DD %, agla strong level bahut paas ho (room nahi) to entry nahi
 
