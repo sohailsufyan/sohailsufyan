@@ -359,8 +359,25 @@ GoldSwingBreakoutEA ki jagah chalega. Magic 8008 (trades) / 8009 (hedges).
    (loser me add NAHI, sirf winner me)
 6. ✅ **Aur zone types** – IFVG (sirf ek baar), breaker block, equal highs/lows (liquidity pool)
 
-### Exits + Recovery (Swing EA jaisa)
-- Partial 50% at 1.2 ATR **ya** ERL (pichla high/low) jo pehle aaye → BE (+$1 lock) → trailing 1.5 ATR, server-side, no SL
+### Entry quality – USER NE SELECT KIYA ✅
+1. ✅ **Key levels** – PDH/PDL, PWH/PWL, gold round numbers ($50 / $100)
+   - liquidity sweep pehchanne me (in levels ka sweep = SWEEP score)
+   - target (TP2 / ERL ke saath)
+   - block: entry ke saamne $2–3 (ya 0.3 ATR) ke andar bada level ho → trade nahi
+2. ✅ **Killzones** – London 10–13 + New York 15–18 (server time, input) → setup score +1
+3. ✅ **Tick volume** – displacement candle ka tick volume > average (20) → score +1
+4. ✅ **DXY filter** – broker symbol (DXY / USDX, input; na mile to auto OFF): DXY trend gold ke against
+   (DXY UP → gold BUY) → score −1
+
+### Exits – USER NE SELECT KIYA ✅ (sab server-side, no SL, sirf profit)
+5. ✅ **Structure trailing** – BE ke baad SL = M15 ka last HL (BUY) / LH (SELL) − buffer; ATR trailing option /
+   fallback (jab structure SL ATR trailing se kharab ho to better wala)
+6. ✅ **3-step exit** – TP1 = 1.2 ATR par 40% close → TP2 = ERL / key level par 30% close → baaki 30% runner trailing ke saath
+   (BE TP1 ke baad / 0.8 ATR par, +$1 lock)
+7. ✅ **Re-entry** – trade BE / trailing par band hua, lekin zone + bias abhi valid → usi zone par ek aur entry
+   (max 1 re-entry per zone)
+
+### Recovery (Swing EA jaisa)
 - Fail = setup TF close zone ke paar (0.2 ATR buffer) ya 1.5 ATR(H1) against → hedge 70% → hedge DCA
   (chop me nahi) → trend-aware hedge bank → cycle exit sab ek saath sirf profit me
 
