@@ -1,0 +1,9 @@
+InpWatchMagic=9990
+InpAllSymbols=false
+InpMaxLot=0.10
+InpMaxPositions=10
+InpEquityStopPct=20
+InpDailyLossMoney=0
+InpDailyTargetMoney=0
+InpCloseAllNow=false
+InpDeviationPoints=100
