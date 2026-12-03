@@ -244,7 +244,7 @@ input double InpMaxFloatDDPct  = 30.0;     // No new trades when account floatin
 input double InpMaxAcctDirLots = 0.0;      // Max XAUUSD lots per side, all EAs (0 = off)
 input string InpBlockMagics    = "";       // No new trades while these magics have trades (e.g. 9010)
 input int    InpMaxPerDir      = 2;        // Max unprotected trades per side
-input int    InpMaxTradesDay   = 6;        // Max new trades per day (re-entries not counted)
+input int    InpMaxTradesDay   = 10;       // Max new trades per day (re-entries not counted)
 input int    InpMaxCyclesDay   = 2;        // Max new recovery cycles per day, then no new trades
 
 input group "Exits (server-side, always in profit)"
