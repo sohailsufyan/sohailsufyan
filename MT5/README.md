@@ -321,9 +321,16 @@ Tester: *Every tick based on real ticks* – tight trailing ka asli test isi se 
 
 ---
 
-# GoldSMC_ConfluenceEA v1.00 – SMC Confluence + Smart Recovery (XAUUSD) – GoldSwingBreakoutEA ki jagah
+# GoldSMC_ConfluenceEA v1.01 – SMC Confluence + Smart Recovery (XAUUSD) – GoldSwingBreakoutEA ki jagah
 
 File: `Experts/GoldSMC_ConfluenceEA.mq5` | Preset: `Presets/GoldSMC_Confluence_Default.set` | Magic 8008 (trades) / 8009 (hedges)
+
+**v1.01 update (profit lock + zyada trades):**
+- **$ profit-lock caps** – ATR(H1) bada hone par exits bahut door the. Ab: BE max $8 move par (`InpBECapUSD`), TP1 max $12 (`InpTP1CapUSD`), TP2 max $25 (`InpTP2CapUSD`), ATR trail distance max $15 (`InpTrailCapUSD`).
+- **D1 against H4 = penalty, block nahi** (`InpD1AgainstMode = D1_PENALTY`) – score -1 (B setup = half risk). Purana behaviour: `D1_BLOCK`.
+- **H1 fallback bias** (`InpH1FallbackBias = true`) – H4 mixed ho to H1 trend use (D1 against ho to phir bhi NONE). Score -1 jab H4 same direction me nahi.
+- **Zyada setups:** FVG min 0.25 ATR, displacement 0.7 ATR, zone 6 touch-candles, signal 3 candles valid, key-level block $2, session 8–22, Asia trade window 15 tak, max 6 trades/day.
+
 Kisi bhi XAUUSD chart par lagao (chart ka TF farak nahi padta). Hedging account zaroori.
 
 ## Modules (har ek ON/OFF)

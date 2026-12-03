@@ -418,3 +418,8 @@ GoldSwingBreakoutEA ki jagah chalega. Magic 8008 (trades) / 8009 (hedges).
 ## Pending ideas (pichli baat-cheet se)
 - **RecoveryHedgeManager chop filter** – range market (ADX kam / H1 range ke andar) me naya hedge / hedge DCA na khule (Strategy Book improvement #5)
 - Scalper lot 7 ya kam rakhna (10–20 lot par range day me bada DD)
+
+### ✅ v1.01 (user feedback: $3000 profit wapas gaya + trades nahi aa rahe)
+- $ caps: BE $8, TP1 $12, TP2 $25, trail max $15 (ATR 29 par exits bahut door the).
+- D1 against H4 → score -1 (B setup, half risk) instead of NONE bias; H4 mixed → H1 fallback bias.
+- Looser zones/session: FVG 0.25 ATR, disp 0.7 ATR, touch 6, signal 3 bars, key block $2, session 8–22, Asia end 15, 6 trades/day.

@@ -5,7 +5,7 @@
 //|  3-step exits and smart fast recovery (Fibonacci re-entry).       |
 //+------------------------------------------------------------------+
 #property copyright "sohailsufyan"
-#property version   "1.00"
+#property version   "1.01"
 #property description "SMC confluence (H4 structure bias, FVG / OB / IFVG / breaker zones, liquidity sweep, premium /"
 #property description "discount, fib, key levels, killzones, volume, DXY) + Asian sweep + PO3 + H1/H4 breakout."
 #property description "Risk / score / volatility based lots, chop + news filters, 3-step exits, structure trailing,"
@@ -32,6 +32,12 @@
   PO3        Daily open zone (Power of 3) with H1 reversal confirmation.
   BO1 / BO4  H1 / H4 range breakout, armed (strong candle / continuation / retest).
   RE         Smart recovery re-entry (see below).
+
+  v1.01: D1 against H4 no longer blocks - trade allowed with -1 score (B setup, half
+  risk); H4 mixed -> H1 structure as bias (-1 score). More zones (smaller FVG /
+  displacement), longer signal / session / Asia window, 6 trades a day.
+  Profit lock $ caps: breakeven at min(0.8 ATR, $8), TP1 at min(1.2 ATR, $12),
+  ATR trailing distance max $15 - so a $3-4k open profit is not given back.
 
  =====================================================================
   LOT SIZE
@@ -89,6 +95,11 @@ enum ENUM_STREAK
    STREAK_HALF_LOT = 0,   // Half lot
    STREAK_PAUSE    = 1    // Pause new trades
   };
+enum ENUM_D1_MODE
+  {
+   D1_BLOCK   = 0,   // Block the trade
+   D1_PENALTY = 1    // Allow with -1 score (B setup, half risk)
+  };
 enum ENUM_TRAIL_MODE
   {
    TRAIL_ATR       = 0,   // ATR trailing
@@ -141,12 +152,13 @@ input bool   InpTrigWicks      = true;     // Multiple wick rejections
 input bool   InpTrigChoch      = true;     // CHoCH (close beyond last N candles)
 input double InpPinWickPct     = 55.0;     // Pin bar: rejection wick >= % of range
 input int    InpChochBars      = 5;        // CHoCH candles
-input int    InpSignalBars     = 2;        // A signal stays valid this many M5 candles
+input int    InpSignalBars     = 3;        // A signal stays valid this many M5 candles
 
 input group "Bias (H4 structure + D1 + Daily RSI)"
 input int    InpPivotBars      = 3;        // Swing = candle with this many candles on each side
 input int    InpStructBars     = 200;      // Candles scanned for structure
-input bool   InpNeedD1NotAgainst = true;   // D1 structure must not be against
+input ENUM_D1_MODE InpD1AgainstMode = D1_PENALTY; // D1 structure against the bias
+input bool   InpH1FallbackBias = true;     // H4 mixed -> use H1 structure as bias (-1 score)
 input ENUM_RSI_MODE InpRSIMode = RSI_NOT_AGAINST; // Daily RSI regime
 input int    InpRSIPeriod      = 7;        // Daily RSI period
 input double InpRSIBull        = 60.0;     // RSI bull level
@@ -155,12 +167,12 @@ input bool   InpDrawStructure  = true;     // Draw HH / HL / LH / LL (H1, H4)
 input int    InpDrawCount      = 8;        // Labels per TF
 
 input group "SMC zones"
-input double InpMinFVGATR      = 0.30;     // FVG size >= ATR x this
-input double InpDispBodyATR    = 1.0;      // Displacement candle body >= ATR x this
+input double InpMinFVGATR      = 0.25;     // FVG size >= ATR x this
+input double InpDispBodyATR    = 0.7;      // Displacement candle body >= ATR x this
 input int    InpOBLookback     = 3;        // Order block search candles
 input double InpMaxZoneATR     = 2.0;      // Max zone height (ATR)
 input int    InpZoneMaxAge     = 96;       // Max zone age (candles of its TF)
-input int    InpTouchBars      = 4;        // Zone dead this many candles after the first touch
+input int    InpTouchBars      = 6;        // Zone dead this many candles after the first touch
 input int    InpPDBars         = 96;       // Premium / discount range candles
 input double InpBigFVGATR      = 0.60;     // BIG FVG >= ATR x this
 input double InpEqualATR       = 0.10;     // Equal highs / lows tolerance (ATR)
@@ -171,7 +183,7 @@ input bool   InpDrawZones      = true;     // Draw zones
 input group "Entry quality"
 input bool   InpUseKeyLevels   = true;     // PDH/PDL, PWH/PWL, round numbers
 input double InpRoundStep      = 50.0;     // Round number step ($)
-input double InpKeyBlockUSD    = 3.0;      // No entry with a key level closer than this ahead ($)
+input double InpKeyBlockUSD    = 2.0;      // No entry with a key level closer than this ahead ($)
 input bool   InpUseKillzone    = true;     // Killzone +1 score
 input int    InpLonStart       = 10;       // London killzone start (server hour)
 input int    InpLonEnd         = 13;       // London killzone end
@@ -186,7 +198,7 @@ input group "Asian range sweep"
 input int    InpAsiaStart      = 1;        // Asia range start (server hour)
 input int    InpAsiaEnd        = 8;        // Asia range end (server hour)
 input int    InpAsiaTradeStart = 9;        // Trade window start
-input int    InpAsiaTradeEnd   = 13;       // Trade window end
+input int    InpAsiaTradeEnd   = 15;       // Trade window end
 input double InpAsiaSweepATR   = 0.05;     // Sweep beyond the range by ATR(M15) x this
 input int    InpAsiaScore      = 3;        // Base score
 
@@ -212,8 +224,8 @@ input bool   InpPO3NeedH4      = true;     // H4 not against
 input int    InpPO3Score       = 3;        // Base score
 
 input group "Filters"
-input int    InpStartHour      = 9;        // Session start (server hour)
-input int    InpEndHour        = 21;       // Session end (server hour)
+input int    InpStartHour      = 8;        // Session start (server hour)
+input int    InpEndHour        = 22;       // Session end (server hour)
 input int    InpFridayLastHour = 20;       // Friday: no new trades from this hour
 input bool   InpUseChop        = true;     // Chop filter (no new trades, no hedge DCA)
 input ENUM_TIMEFRAMES InpChopTF = PERIOD_H1; // Chop timeframe
@@ -232,7 +244,7 @@ input double InpMaxFloatDDUSD  = 30000.0;  // No new trades when account floatin
 input double InpMaxAcctDirLots = 0.0;      // Max XAUUSD lots per side, all EAs (0 = off)
 input string InpBlockMagics    = "";       // No new trades while these magics have trades (e.g. 9010)
 input int    InpMaxPerDir      = 2;        // Max unprotected trades per side
-input int    InpMaxTradesDay   = 4;        // Max new trades per day (re-entries not counted)
+input int    InpMaxTradesDay   = 6;        // Max new trades per day (re-entries not counted)
 input int    InpMaxCyclesDay   = 2;        // Max new recovery cycles per day, then no new trades
 
 input group "Exits (server-side, always in profit)"
@@ -242,6 +254,10 @@ input double InpTP2ATR         = 2.5;      // TP2 fallback (no ERL / key level) 
 input double InpTP2Pct         = 30.0;     // TP2 closes % of the trade
 input double InpBEAfterATR     = 0.8;      // Breakeven at ATR x this (or after TP1)
 input double InpBELockUSD      = 1.0;      // Breakeven lock ($ price move)
+input double InpBECapUSD       = 8.0;      // Breakeven also at this $ move, whichever first (0 = off)
+input double InpTP1CapUSD      = 12.0;     // TP1 also at this $ move, whichever first (0 = off)
+input double InpTP2CapUSD      = 25.0;     // TP2 fallback (no ERL / key level) max $ move (0 = off)
+input double InpTrailCapUSD    = 15.0;     // ATR trailing distance max $ (0 = off)
 input ENUM_TRAIL_MODE InpTrailMode = TRAIL_BEST; // Trailing mode
 input double InpTrailATR       = 1.5;      // ATR trailing distance
 input double InpStructBufATR   = 0.10;     // Structure trailing buffer (ATR)
@@ -930,8 +946,11 @@ string g_biasWhy = "";
 int Bias()
   {
    int t = g_st[2].trend;
-   if(t == 0) { g_biasWhy = "H4 structure mixed"; return 0; }
-   if(InpNeedD1NotAgainst && g_st[3].trend == -t) { g_biasWhy = "D1 structure against H4"; return 0; }
+   bool fb = false;
+   if(t == 0 && InpH1FallbackBias) { t = g_st[1].trend; fb = true; }
+   if(t == 0) { g_biasWhy = "H4 (and H1) structure mixed"; return 0; }
+   if(g_st[3].trend == -t && (fb || InpD1AgainstMode == D1_BLOCK))
+     { g_biasWhy = fb ? "H4 mixed and D1 against H1" : "D1 structure against H4"; return 0; }
    if(InpRSIMode != RSI_OFF)
      {
       double r = Buf(g_hRSI);
@@ -1083,6 +1102,8 @@ int DynScore(const int dir)
    int s = 0;
    if(InpUseKillzone && InKillzone()) s++;
    if(InpUseDXY && DxyTrend() == dir) s--;
+   if(g_st[3].trend == -dir) s--;                           // D1 against
+   if(g_st[2].trend != dir)  s--;                           // H4 not with the trade (H1 fallback / breakout)
    return s;
   }
 string DynTags(const int dir)
@@ -1090,6 +1111,8 @@ string DynTags(const int dir)
    string s = "";
    if(InpUseKillzone && InKillzone()) s += "KZ ";
    if(InpUseDXY && DxyTrend() == dir) s += "DXY- ";
+   if(g_st[3].trend == -dir) s += "D1- ";
+   if(g_st[2].trend != dir)  s += "H4- ";
    return s;
   }
 
@@ -1951,6 +1974,7 @@ void ManageTrades()
       //--- TP1: fib target (re-entry) or ATR
       double tp1P = GVGet("TP1P", t, 0.0), tp2P = GVGet("TP2P", t, 0.0);
       double d1 = (tp1P > 0.0) ? (tp1P - open) * dir : InpTP1ATR * atrE;
+      if(tp1P <= 0.0 && InpTP1CapUSD > 0.0) d1 = MathMin(d1, InpTP1CapUSD);
       if(!p1 && d1 <= 0.0) { GVSet("P1", t, 1.0); p1 = true; }          // fib target already behind the entry
       if(!p1 && InpTP1Pct > 0.0 && d1 > 0.0 && move >= d1 && pl > 0.0)
         {
@@ -1966,6 +1990,7 @@ void ManageTrades()
       //--- TP2: fib target (re-entry), ERL / key level, or ATR fallback
       double tgt = GVGet("TGT", t, 0.0);
       double d2  = InpTP2ATR * atrE;
+      if(InpTP2CapUSD > 0.0) d2 = MathMin(d2, MathMax(InpTP2CapUSD, d1 + 1.0));
       if(tp2P > 0.0) d2 = (tp2P - open) * dir;
       else if(tgt > 0.0 && (tgt - open) * dir > d1 + 0.2 * atrE) d2 = (tgt - open) * dir;
       if(p1 && !p2 && d2 <= 0.0) { GVSet("P2", t, 1.0); p2 = true; }
@@ -1982,11 +2007,15 @@ void ManageTrades()
         }
 
       //--- breakeven + trailing on the broker server (profit only)
-      if(move >= InpBEAfterATR * atrE || (p1 && move > InpBELockUSD + stops))
+      double beAt = InpBEAfterATR * atrE;
+      if(InpBECapUSD > 0.0) beAt = MathMin(beAt, InpBECapUSD);
+      if(move >= beAt || (p1 && move > InpBELockUSD + stops))
         {
          double be   = NormPrice(open + dir * InpBELockUSD);
          double want = be;
-         double aTr  = NormPrice(px - dir * InpTrailATR * atrE);
+         double tDist = InpTrailATR * atrE;
+         if(InpTrailCapUSD > 0.0) tDist = MathMin(tDist, InpTrailCapUSD);
+         double aTr  = NormPrice(px - dir * tDist);
          double sTr  = 0.0;
          double swing = (dir > 0) ? g_st[0].swL : g_st[0].swH;            // M15 last HL / LH
          if(swing > 0.0 && (px - swing) * dir > 0.0) sTr = NormPrice(swing - dir * InpStructBufATR * atrE);
@@ -2550,7 +2579,7 @@ void Panel()
 
    double rsi = Buf(g_hRSI);
    int b = Bias();
-   string s = "==== GOLD SMC CONFLUENCE v1.00 ====\n";
+   string s = "==== GOLD SMC CONFLUENCE v1.01 ====\n";
    s += StringFormat("Bias: %s | H4 %s %s/%s | D1 %s | Daily RSI %.0f%s\n", b > 0 ? "BUY" : (b < 0 ? "SELL" : "NONE"),
                      TrendStr(g_st[2].trend), g_st[2].hiLbl, g_st[2].loLbl, TrendStr(g_st[3].trend), rsi,
                      g_biasWhy != "" ? " (" + g_biasWhy + ")" : "");
