@@ -150,6 +150,32 @@ Ye screenshot **RETEST entry**, **CONTINUATION entry** aur **support se BOUNCE**
 
 ---
 
+## Idea 5: Trendline Break → Failed Retest (Lower High) → Break of Low → Volume Sell
+
+**Status: NOTE ONLY – build jab bolenge.** Screenshot: `img/trendline_retest_volume_sell.jpg`
+(reversal / top pattern; BUY = mirror at the bottom)
+
+### Steps (SELL)
+1. Uptrend trendline (HL ko jodne wali line) – price ne trendline **tod di** (close neeche)
+   → **breakout & new low level** banta hai (horizontal line)
+2. Price wapas upar **trendline ka retest** karta hai aur **pichla high nahi tod pata** → Lower High (LH)
+3. Price **pichla low (new low level) tod deta hai** → structure LL (bearish CHoCH / BOS)
+4. Low ke paas thoda consolidation; **strong volume** aata hai lekin price upar push nahi kar pata
+   (volume spike + chhota / bearish candle = absorption) → **SELL entry** – bade bearish candle ke saath neeche
+5. BUY mirror: downtrend line break → retest fail to make lower low (HL) → break previous high → volume spike → BUY
+
+### Build proposal
+- Trendline = last 2–3 swing lows (uptrend) ko jodne wali line (v1.01 pivots se); break = close line ke neeche
+- Retest = price line / break level tak wapas aaye, high pichle swing high se neeche (LH)
+- Confirmation = close previous low ke neeche (structure DOWN – v1.01 code)
+- **Volume filter:** tick volume >= 1.5–2 x average (20) **aur** candle body chhoti / bearish ya next candle bearish
+  → "volume aaya par price push nahi hua" (gold CFD par tick volume)
+- Entry: break-low ke retest par / volume candle ke baad bearish close par
+- Exits / recovery: swing EA jaise (profit only, fail → hedge)
+- Idea 4 (trend break + pullback + wicks) ka hi structured version + volume confirmation
+
+---
+
 ## Pending ideas (pichli baat-cheet se)
 - **RecoveryHedgeManager chop filter** – range market (ADX kam / H1 range ke andar) me naya hedge / hedge DCA na khule (Strategy Book improvement #5)
 - Scalper lot 7 ya kam rakhna (10–20 lot par range day me bada DD)
