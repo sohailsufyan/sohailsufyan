@@ -426,6 +426,8 @@ phir naya low: -61, -78, -61, -134, -149 $ ki moves.)
 2. **EMA 50 aur EMA 200**
 3. **Y, 6M, 3M, M, W, 3D, D** ke **open / close / high / low** levels mark karna – ye support / resistance ki tarah kaam karenge
 4. **Fibonacci – MAIN levels** (user: "Fibonacci mainly levels")
+5. **RSI (7), MACD, RSI divergence**
+6. **Pivot points – Standard (Classic)**
 - **H4 = trend + bias**, **H1 = execution**
 
 ### Plan (draft)
@@ -448,12 +450,25 @@ phir naya low: -61, -78, -61, -134, -149 $ ki moves.)
 - Confluence: fib golden zone + EMA 50 + HTF level ek jagah = A+ setup (full risk)
 - Nayi swing bane (BOS) to fib dobara draw; price 1.0 ke paar close kare to setup cancel
 
+**B3. Pivot points – Standard (Classic)**
+- P = (H + L + C) / 3, R1 = 2P − L, S1 = 2P − H, R2 = P + (H − L), S2 = P − (H − L), R3 = H + 2(P − L), S3 = L − 2(H − P)
+- Daily (pichle din se), Weekly, Monthly pivots → HTF levels list me judenge (Monthly/Weekly pivot zyada weight)
+- Sell bias me R1/R2/P = resistance entry zone; S1/S2 = TP. Buy me ulta
+
+**B4. RSI (7) + MACD (confirmation, entry ke liye)**
+- RSI period **7** (fast). H1 par:
+  - **RSI divergence:** sell – price higher high / equal high, RSI lower high (bearish div); buy – price lower low, RSI higher low (bullish div). Hidden divergence = trend continuation (pullback me)
+  - Overbought / oversold: sell zone me RSI 70+ se neeche aana, buy me 30 se upar aana
+- MACD (12, 26, 9 standard – user confirm karega): histogram trend direction me palatna / signal cross = momentum confirmation
+- H4 par MACD zero line ke upar/neeche = bias filter (optional)
+- Score: RSI divergence +1 (HTF/fib zone par +2), MACD confirm +1
+
 **C. H1 entry (sirf H4 bias ki direction me)**
 - Setup 1 – **EMA 50 pullback:** price H4 EMA 50 tak aaye + H1 rejection (pin bar / engulfing / CHOCH wapas trend me)
 - Setup 2 – **HTF level rejection:** sell bias me resistance level / zone par H1 rejection (buy me support)
 - Setup 3 – **Break & retest:** level tootkar H1 close, phir retest par rejection (resistance → support flip)
 - Setup 4 – **Fib pullback (main):** H4 leg ka 0.5–0.705 zone + H1 rejection / CHOCH
-- Score: Fib golden zone +2, EMA 50 +1, HTF level/zone +1 (Y/6M/3M/M +2), H1 PA trigger zaroori
+- Score: Fib golden zone +2, EMA 50 +1, HTF level/zone +1 (Y/6M/3M/M +2), pivot +1, RSI div +1/+2, MACD +1; H1 PA trigger zaroori
 - Best entry = Fib + EMA 50 + HTF zone ek jagah → full risk; kam confluence → half risk
 
 **D. Exit**
@@ -468,6 +483,8 @@ phir naya low: -61, -78, -61, -134, -149 $ ki moves.)
 - Alag EA (naya magic) ya GoldSMC_ConfluenceEA me naya module?
 - Recovery: SMC jaisi smart recovery (50% hedge, exit sirf profit me) ya RecoveryHedgeManager ko de dein?
 - Risk % aur max lots
+- MACD setting: standard 12/26/9 ya fast (jaise RSI 7)?
+- Pivots: Daily + Weekly + Monthly teeno ya sirf Daily?
 
 ---
 
