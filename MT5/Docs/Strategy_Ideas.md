@@ -126,6 +126,30 @@ Ye screenshot **RETEST entry**, **CONTINUATION entry** aur **support se BOUNCE**
 
 ---
 
+## Idea 4: Trend Break + Pullback + Multiple Wick Rejections
+
+**Status: NOTE ONLY – build jab bolenge.** Screenshot: `img/trendbreak_pullback_wicks.png`
+(reversal ke baad retest / continuation entries – Idea 2 / 3 ke saath)
+
+### Rules
+1. **Wait for a trend break** – downtrend line (ya LH/LL structure) price ne tod di (close upar).
+   Uptrend me trendline / HL toote to sell side.
+2. **Wait for a pullback** – break ke baad price wapas toote level / pichle swing ki taraf aaye.
+3. **Enter on multiple wick rejections** – us level par 2–3 candles ki lambi wicks (neeche ki taraf buy me)
+   = level hold ho raha hai → entry. Har naye step (higher low) par yahi pattern repeat → continuation entries.
+
+### Build proposal
+- Trend break = trendline (last 2–3 swing highs ko jodne wali line) ke upar close **ya** structure CHoCH (v1.01 code)
+- Pullback level = break wala level / last swing high (ab support)
+- Wick rejection = level ke ±(0.2 x ATR) zone me candle ki lower wick >= 50% of range aur close zone ke upar;
+  **min 2–3 aisi candles** (InpMinWicks) → BUY
+- TF: H1 / M15 setup, M5 / M1 wicks (input)
+- Har naye higher-low step par same check → add-on (max N, pehla trade BE par ho)
+- Exits / recovery: swing EA jaise (profit only, fail → hedge)
+- Ye swing EA ke RT entry ka simple confirmation ban sakta hai: retest + 2–3 wick rejections
+
+---
+
 ## Pending ideas (pichli baat-cheet se)
 - **RecoveryHedgeManager chop filter** – range market (ADX kam / H1 range ke andar) me naya hedge / hedge DCA na khule (Strategy Book improvement #5)
 - Scalper lot 7 ya kam rakhna (10–20 lot par range day me bada DD)
