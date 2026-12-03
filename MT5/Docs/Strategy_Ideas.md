@@ -380,8 +380,11 @@ GoldSwingBreakoutEA ki jagah chalega. Magic 8008 (trades) / 8009 (hedges).
   option: lot aadha ki jagah 4 ghante koi naya trade nahi. Ek trade profit me close hote hi reset
 - ✅ **Volatility sizing** – ATR(H1) / uska normal (ATR 100) > 1.5 (news / spike day) → lot = lot ÷ ratio,
   lekin aadhe se kam nahi
-- Time stop (X candle tak na chale + profit me → close)
-- Built-in journal (trigger / score wise win rate)
+- ✅ **Time stop** – trade 12 candle (setup TF) tak 0.5 ATR bhi na chale aur profit >= $X (min profit) ho → close.
+  Loss me kabhi close nahi; recovery wale (FAIL) trades par lagu nahi
+- ✅ **Built-in journal** – har closed trade (deal history, magic + comment se) → module (SMC/PO3/BO/ASIA),
+  trigger (PIN/ENG/WICKS/CHOCH/LIMIT), score wise: trades, win %, net $. Panel me top lines + log me daily report
+  + CSV file (MQL5/Files). Inputs se har trigger / module ON/OFF, taaki jo kaam na kare use band kar sako
 - Recovery cycles per day limit
 
 ### Switch karte waqt (user ke liye)
