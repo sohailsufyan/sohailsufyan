@@ -415,6 +415,51 @@ GoldSwingBreakoutEA ki jagah chalega. Magic 8008 (trades) / 8009 (hedges).
 
 ---
 
+## Idea 14: Gold HTF Levels Swing EA – H4 trend/bias + H1 execution  📝 NOTED (abhi banana nahi – "jab bole tab")
+
+Screenshots: `img/idea14_h4_ema_trend.jpg`, `img/idea14_h4_ema50_rejections_1.jpg`, `img/idea14_h4_ema50_rejections_2.jpg`
+(XAUUSD H4, EMA 50 lal, EMA 200 neela. Price dono EMA ke neeche → downtrend. Har pullback EMA 50 tak aaya, wahan rejection,
+phir naya low: -61, -78, -61, -134, -149 $ ki moves.)
+
+### User ke rules
+1. **Price action** (rejection wick, engulfing, structure)
+2. **EMA 50 aur EMA 200**
+3. **Y, 6M, 3M, M, W, 3D, D** ke **open / close / high / low** levels mark karna – ye support / resistance ki tarah kaam karenge
+- **H4 = trend + bias**, **H1 = execution**
+
+### Plan (draft)
+**A. H4 bias**
+- BUY bias: H4 close > EMA 50 > EMA 200, EMA 200 upar slope, H4 structure HH/HL
+- SELL bias: H4 close < EMA 50 < EMA 200, EMA 200 neeche slope, structure LH/LL
+- EMA 50 aur 200 ke beech price ho ya EMAs cross ho rahe hon → NO trade (ya sirf strong level + strong PA par, half risk)
+
+**B. HTF levels (har naye din update)**
+- Pichle Year, 6-Month (Jan–Jun / Jul–Dec), 3-Month (quarter), Month, Week, 3-Day, Day ke O / H / L / C + current period ka open
+- MT5 me 3D aur 6M timeframe nahi hota → D1 / MN1 candles jod kar banayenge
+- Weight: Y=7, 6M=6, 3M=5, M=4, W=3, 3D=2, D=1. Paas-paas ke levels ($3–5 ke andar) ek **zone** ban jaate hain → weight jodkar zone strength
+- Chart par lines + label (jaise "PWH", "PMO", "Q-L")
+
+**C. H1 entry (sirf H4 bias ki direction me)**
+- Setup 1 – **EMA 50 pullback:** price H4 EMA 50 tak aaye + H1 rejection (pin bar / engulfing / CHOCH wapas trend me)
+- Setup 2 – **HTF level rejection:** sell bias me resistance level / zone par H1 rejection (buy me support)
+- Setup 3 – **Break & retest:** level tootkar H1 close, phir retest par rejection (resistance → support flip)
+- Best entry = EMA 50 + HTF zone ek hi jagah (confluence) → full risk; sirf ek cheez → half risk
+
+**D. Exit**
+- SL: rejection wick / zone ke paar + ATR buffer (risk-based lot)
+- TP1: agla HTF level, TP2: uske baad wala level, runner: H1 structure / EMA trail
+- $ profit-lock caps (BE / TP1 / trail) – v1.01 jaisa
+
+**E. Filters**
+- News 15 min pehle / baad, spread, max trades/day, max floating DD %, agla strong level bahut paas ho (room nahi) to entry nahi
+
+### Banane se pehle decide karna hai
+- Alag EA (naya magic) ya GoldSMC_ConfluenceEA me naya module?
+- Recovery: SMC jaisi smart recovery (50% hedge, exit sirf profit me) ya RecoveryHedgeManager ko de dein?
+- Risk % aur max lots
+
+---
+
 ## Pending ideas (pichli baat-cheet se)
 - **RecoveryHedgeManager chop filter** – range market (ADX kam / H1 range ke andar) me naya hedge / hedge DCA na khule (Strategy Book improvement #5)
 - Scalper lot 7 ya kam rakhna (10–20 lot par range day me bada DD)
