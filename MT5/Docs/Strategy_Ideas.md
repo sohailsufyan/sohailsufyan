@@ -429,6 +429,9 @@ phir naya low: -61, -78, -61, -134, -149 $ ki moves.)
 5. **RSI (7), MACD, RSI divergence**
 6. **Pivot points – Standard (Classic)**
 7. **Stochastic RSI, Volume, POC (Point of Control)**
+8. **Daily kam se kam 1 trade**
+9. **No SL, no TP** (broker par) → exit EA khud karega, sirf profit me
+10. **Smart DCA + smart recovery + hedging**
 - **H4 = trend + bias**, **H1 = execution**
 
 ### Plan (draft)
@@ -499,6 +502,21 @@ phir naya low: -61, -78, -61, -134, -149 $ ki moves.)
 - SL: rejection wick / zone ke paar + ATR buffer (risk-based lot)
 - TP1: agla HTF level ya leg ka pichla high/low, TP2: fib extension -0.272 / agla level, runner: -0.618 tak H1 structure / EMA trail
 - $ profit-lock caps (BE / TP1 / trail) – v1.01 jaisa
+
+**D2. Daily min 1 trade**
+- Din me A/A+ setup na mile to fallback: London/NY session ke baad (jaise server 18:00 tak) best available setup (H4 bias + H1 PA trigger + kam se kam 1 level) **half lot** par
+- Bias NONE / news / spread / DD limit ho to fallback bhi nahi (forced bad trade se bachne ke liye)
+
+**D3. No SL / no TP (user rule)**
+- Broker par SL/TP nahi lagega. EA andar se manage karega: TP1/TP2 partial close, BE-lock, trailing = sirf profit me (virtual)
+- Loss me trade kabhi band nahi hoga – recovery sambhalegi; exit sirf profit me ya basket (trade + hedge + DCA) net profit me
+
+**D4. Smart DCA + smart recovery + hedging**
+- **Smart DCA** (trend ke saath, blind grid nahi): agla DCA sirf agle level par – fib 0.786 / HTF level / POC / HVN / pivot + H1 rejection; DCA lot = pehle trade ka 0.5–1x; max DCA count + max lots cap; chop / news me DCA nahi
+- **Hedge:** price H4 bias ke against structure tod de (H1 close fib 1.0 ke paar ya H4 EMA 50 ke paar) → 50% hedge, H1 confirm par 70% (GoldSMC jaisa staged)
+- **Smart recovery:** trend wapas aaye (H1 CHOCH) → hedge bank / trail, loss netting, fib 0.5–0.618 par re-entry (GoldSMC ka recovery engine reuse)
+- Basket exit: sab (trade + DCA + hedge) milakar profit me → band
+- Safety (zaroori kyunki SL nahi): max DCA levels, max total lots, max hedge lots, floating DD % par naya trade / DCA band, max recovery cycles per day
 
 **E. Filters**
 - News 15 min pehle / baad, spread, max trades/day, max floating DD %, agla strong level bahut paas ho (room nahi) to entry nahi
