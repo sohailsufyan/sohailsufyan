@@ -274,6 +274,58 @@ Hamare liye useful: FVG, S&D, structure/BOS/CHoCH (already v1.01), divergence + 
 
 ---
 
+## Idea 9: Dual-RSI (HTF RSI regime + LTF RSI 40/60 pullback) – video 3
+
+**Status: NOTE ONLY.** Frames: `img/video/v3_*.jpg`
+- RSI length **7**, bands **60 / 40**; ek RSI chart TF ka, doosra **HTF (1 day)** ka (orange, step line)
+- **Regime:** HTF RSI > 60 = sirf BUY; HTF RSI < 40 = sirf SELL; beech me = no trade (chop filter!)
+- **BUY:** LTF RSI 40 ke neeche jaaye (pullback) → wapas 40 ke upar aaye **aur** price support / breakout level ke paas
+  → entry; SL level ke neeche (hamare system me fail → hedge)
+- **SELL:** HTF RSI < 40, LTF RSI 60 ke upar jaaye → wapas neeche aaye + resistance retest → SELL
+- Use: simple bias / regime filter for swing EA + **Manager chop filter** (HTF RSI 40–60 = range)
+
+## Idea 10: FVG + Premium / Discount + liquidity sweep – video 4
+
+**Status: NOTE ONLY.** Frames: `img/video/v4_*.jpg`
+- FVG = 3 candle gap (candle 1 high se candle 3 low tak)
+- **Dealing range** = last swing low → swing high; **50% line**: upar PREMIUM, neeche DISCOUNT
+- BUY sirf **discount me bana bullish FVG**; pehle FVG ke neeche ki liquidity (chhota low) sweep ho
+- Entry FVG par, invalidation sweep low ke neeche, target range high (premium) – RR ~1:3
+- SELL mirror: premium me bearish FVG, upar ki liquidity sweep ke baad
+
+## Idea 11: OB respect → liquidity ($$$) sweep → displacement → IFVG entry – video 5
+
+**Status: NOTE ONLY.** Frames: `img/video/v5_*.jpg`
+1. **+OB** (bullish OB = up-move se pehle ki last down candle) – baad me price wick se OB touch karke respect karta hai
+2. **High + $$$** – equal highs (buy-side liquidity) sweep hote hain, phir girawat
+3. **Displacement** – bade bearish candles
+4. **IFVG** – bearish FVG ke upar bullish candle CLOSE (inversion) → bias flip → BUY (sweep low ke baad)
+   (Bearish mirror: bullish FVG ke neeche close → SELL)
+
+## Idea 12: FVG rules + 3 advanced FVG strategies – video 6
+
+**Status: NOTE ONLY.** Frames: `img/video/v6_*.jpg`
+**FVG quality rules**
+1. FVG **unmitigated** ho (pehli baar touch) – pehle se fill / close-through hua = invalid
+2. Kai FVG ho to **sabse bada (strong imbalance)** prefer karo; chhote / weak skip
+3. FVG impulse ke **50% (Gann box 0.5) / 61.8%** ke paas ho = better
+4. **Avoid:** FVG jab price kisi bade key level (major S/R, HTF high/low) ki taraf ja raha ho
+5. **BOS ke baad bana FVG = GOLD** (FVG + break of structure)
+
+**Advanced strategies**
+- **#1 Inversion gap (IFVG):** FVG ke paar close → role flip, retest par entry; **sirf ek baar kaam karta hai** –
+  price FVG ko baar-baar cross kare to invalid
+- **#2 FVG + Fibonacci golden zone (61.8%)** – H4 impulse ka 0.618 aur FVG overlap = entry
+- **#3 FVG + Multi-timeframe:** H4 trend (EMA neeche / LH-LL) + H4 FVG me price → **H1 par entry** (MACD cross
+  confirmation), target pichla low
+
+### Build note (Ideas 9–12)
+- FVG detector + quality score (unmitigated, size >= x ATR, BOS ke baad, 50–61.8% zone, discount/premium) ek
+  common module ban sakta hai → Confluence engine (Idea 7) ka "Zone" layer
+- HTF RSI 40/60 regime → trend filter + **Manager chop filter** ka simplest version
+
+---
+
 ## Pending ideas (pichli baat-cheet se)
 - **RecoveryHedgeManager chop filter** – range market (ADX kam / H1 range ke andar) me naya hedge / hedge DCA na khule (Strategy Book improvement #5)
 - Scalper lot 7 ya kam rakhna (10–20 lot par range day me bada DD)
