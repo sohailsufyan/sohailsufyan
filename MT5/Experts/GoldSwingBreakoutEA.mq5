@@ -3,8 +3,9 @@
 //|   XAUUSD H1 + H4 breakout swing trader with built-in fast recovery |
 //+------------------------------------------------------------------+
 #property copyright "sohailsufyan"
-#property version   "1.00"
-#property description "H1/H4 range breakout swings (closed candle, trend + strength filters) with partial profit,"
+#property version   "1.01"
+#property description "H1/H4 range breakout swings (market-structure trend HH/HL/LH/LL, armed breakouts with retest /"
+#property description "continuation entry) with partial profit,"
 #property description "server-side breakeven/trailing, and fast recovery: hedge on failed breakout, hedge DCA,"
 #property description "trend-aware hedge banking and a cycle exit that closes everything together only in profit."
 
@@ -14,13 +15,30 @@
  =====================================================================
   Range = highest high / lowest low of the last N closed candles before the signal
   candle (H1: 24 = one day, H4: 30 = one week).
-  BUY  when the closed candle:
-       - closes above range high + buffer (ATR x InpBufferATR)
-       - is bullish with body >= InpMinBodyPct % of its range (strong close)
-       - is not a news spike (candle range <= InpMaxBreakATR x ATR)
-       - trend on that TF is up (EMA fast > EMA slow); H1 also needs H4 up
-  SELL is the mirror. Max one open swing per TF per direction.
-  Every entry remembers its breakout level, TF and ATR (terminal global variables).
+
+  TREND = MARKET STRUCTURE (v1.01, default)
+   Swing high / low = candle with InpPivotBars candles on each side (confirmed only
+   after those candles close, no repaint). Each new swing is labelled:
+     HH = higher high, LH = lower high, HL = higher low, LL = lower low.
+   Break of structure on a candle CLOSE:
+     close above the last swing high -> UP, close below the last swing low -> DOWN.
+   No break in the window: HH+HL = UP, LH+LL = DOWN, else MIXED.
+   Labels are drawn on the chart (H1 small, H4 bold). EMA or Both via InpTrendMode.
+
+  BREAKOUT (armed, so a big move is not missed)
+   A closed candle beyond range + buffer (ATR x InpBufferATR) ARMS a breakout of that
+   level for InpArmBars candles of its TF. Entry when READY:
+     - strong candle (body >= InpMinBodyPct %, size <= InpMaxBreakATR x ATR): at once
+     - spike / weak candle: on a continuation close beyond the level, or a RETEST
+       (price back within InpRetestATR x ATR of the level, still beyond it)
+   and: TF structure WITH the trade, H1 trades need H4 not against (InpHTFStrict =
+   must agree), price not more than InpMaxChaseATR x ATR beyond the level, spread OK
+   (otherwise it keeps retrying while armed).
+   Cancelled when a candle closes back inside the level, or after InpArmBars candles.
+   Every waiting reason is written once to the Experts log.
+   Comment: "SW H1 B 3684.20 BO" (BO = breakout candle, CT = continuation, RT = retest).
+   Max one open swing per TF per direction.
+   Every entry remembers its breakout level, TF and ATR (terminal global variables).
 
  =====================================================================
   SWING EXITS (always in profit)
@@ -77,12 +95,29 @@ input int    InpH4RangeBars   = 30;        // H4 range candles (30 = 1 week)
 
 input group "Breakout filters"
 input double InpBufferATR     = 0.10;      // Close must be beyond the range by ATR x this
-input double InpMinBodyPct    = 50.0;      // Breakout candle body >= this % of its range
-input double InpMaxBreakATR   = 2.5;       // Skip spike candles larger than ATR x this
-input int    InpTrendFast     = 21;        // Trend EMA fast (H1 and H4)
-input int    InpTrendSlow     = 50;        // Trend EMA slow (H1 and H4)
-input bool   InpNeedHTFAgree  = true;      // H1 trades need the H4 trend in the same direction
+input double InpMinBodyPct    = 50.0;      // Strong candle (enter at once): body >= this % of its range
+input double InpMaxBreakATR   = 2.5;       // Spike candle > ATR x this: no instant entry, wait for retest / continuation
+input double InpRetestATR     = 0.30;      // Retest entry: price back within ATR x this of the broken level
+input double InpMaxChaseATR   = 2.0;       // Never enter more than ATR x this beyond the level (wait for pullback)
+input int    InpArmBars       = 6;         // A breakout stays armed this many candles of its TF
 input int    InpATRPeriod     = 14;        // ATR period
+
+enum ENUM_TREND_MODE
+  {
+   TREND_STRUCTURE = 0,   // Market structure HH/HL/LH/LL + break of structure
+   TREND_EMA       = 1,   // EMA fast / slow
+   TREND_BOTH      = 2    // Both must agree
+  };
+input group "Trend: market structure (HH / HL / LH / LL)"
+input ENUM_TREND_MODE InpTrendMode = TREND_STRUCTURE; // Trend source
+input int    InpPivotBars     = 3;         // Swing high/low = candle with this many candles on each side
+input int    InpStructBars    = 200;       // Candles scanned for structure
+input bool   InpNeedHTFAgree  = true;      // H1 trades: H4 trend must not be against
+input bool   InpHTFStrict     = false;     // true = H4 must be WITH the trade (mixed H4 not allowed)
+input bool   InpDrawStructure = true;      // Draw HH / HL / LH / LL labels on the chart
+input int    InpDrawCount     = 8;         // Swing labels drawn per TF
+input int    InpTrendFast     = 21;        // EMA fast (EMA / BOTH mode)
+input int    InpTrendSlow     = 50;        // EMA slow (EMA / BOTH mode)
 
 input group "Swing exits (server-side, always in profit)"
 input double InpTP1ATR        = 1.5;       // Partial profit at ATR x this in favour
@@ -134,6 +169,29 @@ datetime g_cycleStart = 0, g_lastHist = 0;
 string   g_status = "Waiting for breakout";
 double   g_h1Hi = 0, g_h1Lo = 0, g_h4Hi = 0, g_h4Lo = 0;
 
+// market structure per TF (0 = H1, 1 = H4)
+struct SStruct
+  {
+   int      trend;            // +1 up, -1 down, 0 mixed
+   string   hiLbl, loLbl;     // last swing high label (HH/LH) and low label (HL/LL)
+   double   swH, swL;         // last confirmed swing high / low
+   datetime calcBar;
+  };
+SStruct g_st[2];
+
+// armed breakouts: index = tf*2 + (dir>0 ? 0 : 1), tf 0 = H1, 1 = H4
+struct SArm
+  {
+   bool   on;
+   int    dir;
+   double level, atr;
+   int    left;
+   bool   ready;
+   string how;                // BO = strong candle, CT = continuation close, RT = retest
+   string note;               // last waiting reason (logged once)
+  };
+SArm g_arm[4];
+
 struct SState
   {
    double sBuy, sSell, sPL; int sCount;        // swing trades
@@ -151,6 +209,8 @@ int OnInit()
    if(InpMagic == InpHedgeMagic)                                        { Print("Magics must differ"); return INIT_PARAMETERS_INCORRECT; }
    if(InpHedgeRatio <= 0.0 || InpHedgeMaxRatio < InpHedgeRatio)         { Print("Invalid hedge ratios"); return INIT_PARAMETERS_INCORRECT; }
    if(InpPartialPct < 0.0 || InpPartialPct >= 100.0)                    { Print("Partial % must be 0-99"); return INIT_PARAMETERS_INCORRECT; }
+   if(InpPivotBars < 1 || InpStructBars < 4 * InpPivotBars + 10 || InpArmBars < 1)
+     { Print("Invalid structure / arm settings"); return INIT_PARAMETERS_INCORRECT; }
    if((ENUM_ACCOUNT_MARGIN_MODE)AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
      { Print("Needs a HEDGING account"); return INIT_FAILED; }
 
@@ -166,6 +226,9 @@ int OnInit()
    if(g_hF1 == INVALID_HANDLE || g_hS1 == INVALID_HANDLE || g_hF4 == INVALID_HANDLE ||
       g_hS4 == INVALID_HANDLE || g_hA1 == INVALID_HANDLE || g_hA4 == INVALID_HANDLE)
      { Print("Indicator handle failed"); return INIT_FAILED; }
+
+   for(int i = 0; i < 4; i++) { g_arm[i].on = false; g_arm[i].ready = false; g_arm[i].how = ""; g_arm[i].note = ""; g_arm[i].left = 0; }
+   for(int i = 0; i < 2; i++) { g_st[i].trend = 0; g_st[i].calcBar = 0; g_st[i].hiLbl = "-"; g_st[i].loLbl = "-"; g_st[i].swH = 0; g_st[i].swL = 0; }
 
    if(!MQLInfoInteger(MQL_TESTER) && GlobalVariableCheck(GVCyc()))
       g_cycleStart = (datetime)(long)GlobalVariableGet(GVCyc());
@@ -185,23 +248,28 @@ void OnDeinit(const int reason)
 //+------------------------------------------------------------------+
 void OnTick()
   {
-   //--- new closed candles: failure check + entries
+   //--- market structure (recalculated once per new candle)
+   CalcStructure(PERIOD_H1);
+   CalcStructure(PERIOD_H4);
+
+   //--- new closed candles: failure check + breakout detection
    datetime t1 = iTime(_Symbol, PERIOD_H1, 0);
    if(t1 != 0 && t1 != g_lastH1)
      {
-      bool first = (g_lastH1 == 0);                      // on attach: read ranges only, no stale entry
-      g_lastH1 = t1;
-      CheckFailures(PERIOD_H1);
-      if(InpUseH1) TryBreakout(PERIOD_H1, InpH1RangeBars, !first);
+      g_lastH1 = t1;                                     // on attach the last closed candle can arm a breakout;
+      CheckFailures(PERIOD_H1);                          // entry still needs price within the chase limit
+      if(InpUseH1) TryBreakout(PERIOD_H1, InpH1RangeBars, true);
      }
    datetime t4 = iTime(_Symbol, PERIOD_H4, 0);
    if(t4 != 0 && t4 != g_lastH4)
      {
-      bool first = (g_lastH4 == 0);
       g_lastH4 = t4;
       CheckFailures(PERIOD_H4);
-      if(InpUseH4) TryBreakout(PERIOD_H4, InpH4RangeBars, !first);
+      if(InpUseH4) TryBreakout(PERIOD_H4, InpH4RangeBars, true);
      }
+
+   //--- armed breakouts: enter on strong candle, continuation close or retest
+   ProcessArms();
 
    //--- per-trade management (partial, breakeven, trailing, hard-adverse failure)
    ManageSwings();
@@ -226,11 +294,119 @@ double Buf1(const int h)
    return b[0];
   }
 
-int TFTrend(const ENUM_TIMEFRAMES tf)
+int    TfIdx(const ENUM_TIMEFRAMES tf) { return (tf == PERIOD_H4) ? 1 : 0; }
+string TfStr(const ENUM_TIMEFRAMES tf) { return (tf == PERIOD_H4) ? "H4" : "H1"; }
+string DirStr(const int dir)           { return dir > 0 ? "BUY" : "SELL"; }
+string TrendStr(const int t)           { return t > 0 ? "UP" : (t < 0 ? "DOWN" : "MIXED"); }
+
+int EMATrend(const ENUM_TIMEFRAMES tf)
   {
    double f = Buf1(tf == PERIOD_H4 ? g_hF4 : g_hF1), s = Buf1(tf == PERIOD_H4 ? g_hS4 : g_hS1);
    if(f <= 0.0 || s <= 0.0) return 0;
    return (f > s) ? 1 : (f < s ? -1 : 0);
+  }
+
+int TFTrend(const ENUM_TIMEFRAMES tf)
+  {
+   int s = g_st[TfIdx(tf)].trend;
+   if(InpTrendMode == TREND_STRUCTURE) return s;
+   int e = EMATrend(tf);
+   if(InpTrendMode == TREND_EMA) return e;
+   return (s == e) ? s : 0;
+  }
+
+//+------------------------------------------------------------------+
+//| Market structure: swing highs / lows (fractals of InpPivotBars),  |
+//| HH / LH and HL / LL labels, break of structure on candle closes.  |
+//|   close above last swing high -> UP   (bullish BOS / CHoCH)       |
+//|   close below last swing low  -> DOWN (bearish BOS / CHoCH)       |
+//| No BOS in the window: HH+HL = UP, LH+LL = DOWN, else MIXED.       |
+//| UP but latest swings LH+LL (wick breaks only) -> MIXED (and vice  |
+//| versa). Pivots are confirmed only after InpPivotBars closed       |
+//| candles on their right, so nothing repaints.                      |
+//+------------------------------------------------------------------+
+void CalcStructure(const ENUM_TIMEFRAMES tf)
+  {
+   int k = TfIdx(tf);
+   datetime bt = iTime(_Symbol, tf, 0);
+   if(bt == 0 || bt == g_st[k].calcBar) return;
+
+   MqlRates r[];
+   ArraySetAsSeries(r, false);                                  // oldest first
+   int n = CopyRates(_Symbol, tf, 1, InpStructBars, r);         // closed candles only
+   int N = InpPivotBars;
+   if(n < 4 * N + 10) return;
+   bool firstCalc = (g_st[k].calcBar == 0);
+   g_st[k].calcBar = bt;
+
+   double swH = 0.0, swL = 0.0, prH = 0.0, prL = 0.0;
+   string hiL = "", loL = "";
+   int state = 0;
+
+   // swing points kept for drawing
+   datetime pT[]; double pP[]; string pL[]; bool pHi[];
+   int pc = 0;
+
+   for(int i = N; i < n; i++)
+     {
+      int j = i - N;                                            // candidate pivot, confirmed at bar i
+      if(j >= N)
+        {
+         bool ph = true, pl = true;
+         for(int m = 1; m <= N; m++)
+           {
+            if(!(r[j].high > r[j - m].high && r[j].high >= r[j + m].high)) ph = false;
+            if(!(r[j].low  < r[j - m].low  && r[j].low  <= r[j + m].low))  pl = false;
+           }
+         if(ph)
+           {
+            prH = swH; swH = r[j].high;
+            hiL = (prH > 0.0) ? (swH > prH ? "HH" : "LH") : "H";
+            ArrayResize(pT, pc + 1); ArrayResize(pP, pc + 1); ArrayResize(pL, pc + 1); ArrayResize(pHi, pc + 1);
+            pT[pc] = r[j].time; pP[pc] = swH; pL[pc] = hiL; pHi[pc] = true; pc++;
+           }
+         if(pl)
+           {
+            prL = swL; swL = r[j].low;
+            loL = (prL > 0.0) ? (swL > prL ? "HL" : "LL") : "L";
+            ArrayResize(pT, pc + 1); ArrayResize(pP, pc + 1); ArrayResize(pL, pc + 1); ArrayResize(pHi, pc + 1);
+            pT[pc] = r[j].time; pP[pc] = swL; pL[pc] = loL; pHi[pc] = false; pc++;
+           }
+        }
+      if(swH > 0.0 && r[i].close > swH)      state = 1;
+      else if(swL > 0.0 && r[i].close < swL) state = -1;
+     }
+
+   bool bull = (hiL == "HH" && loL == "HL");
+   bool bear = (hiL == "LH" && loL == "LL");
+   int t = state;
+   if(t == 0)              t = bull ? 1 : (bear ? -1 : 0);
+   else if(t > 0 && bear)  t = 0;
+   else if(t < 0 && bull)  t = 0;
+
+   if(t != g_st[k].trend && !firstCalc)
+      Print(TfStr(tf), " structure: ", TrendStr(g_st[k].trend), " -> ", TrendStr(t), " (", hiL, " / ", loL, ")");
+   g_st[k].trend = t; g_st[k].hiLbl = hiL; g_st[k].loLbl = loL; g_st[k].swH = swH; g_st[k].swL = swL;
+
+   //--- labels on the chart
+   if(!InpDrawStructure || MQLInfoInteger(MQL_OPTIMIZATION)) return;
+   if((tf == PERIOD_H1 && !InpUseH1) || (tf == PERIOD_H4 && !InpUseH4)) return;
+   string pre = PFX + "ST" + TfStr(tf) + "_";
+   ObjectsDeleteAll(0, pre);
+   for(int q = (int)MathMax(0, pc - InpDrawCount); q < pc; q++)
+     {
+      string nm = pre + IntegerToString(q);
+      if(!ObjectCreate(0, nm, OBJ_TEXT, 0, pT[q], pP[q])) continue;
+      bool up = (pL[q] == "HH" || pL[q] == "HL");
+      bool dn = (pL[q] == "LH" || pL[q] == "LL");
+      string txt = (tf == PERIOD_H4) ? pL[q] + " (H4)" : pL[q];
+      ObjectSetString(0, nm, OBJPROP_TEXT, txt);
+      ObjectSetString(0, nm, OBJPROP_FONT, (tf == PERIOD_H4) ? "Arial Bold" : "Arial");
+      ObjectSetInteger(0, nm, OBJPROP_FONTSIZE, (tf == PERIOD_H4) ? 10 : 8);
+      ObjectSetInteger(0, nm, OBJPROP_COLOR, up ? clrLimeGreen : (dn ? clrTomato : clrSilver));
+      ObjectSetInteger(0, nm, OBJPROP_ANCHOR, pHi[q] ? ANCHOR_LOWER : ANCHOR_UPPER);
+      ObjectSetInteger(0, nm, OBJPROP_SELECTABLE, false);
+     }
   }
 
 // +1 both H1 and H4 with dir, -1 both against, 0 mixed
@@ -315,6 +491,46 @@ bool HasOpenSwing(const ENUM_TIMEFRAMES tf, const int dir)
    return false;
   }
 
+int ArmIdx(const ENUM_TIMEFRAMES tf, const int dir) { return TfIdx(tf) * 2 + (dir > 0 ? 0 : 1); }
+
+// log a waiting reason only when it changes
+void ArmNote(const int idx, const string why)
+  {
+   if(g_arm[idx].note == why) return;
+   g_arm[idx].note = why;
+   ENUM_TIMEFRAMES tf = (idx < 2) ? PERIOD_H1 : PERIOD_H4;
+   Print(StringFormat("%s %s breakout %.2f waiting: %s", TfStr(tf), DirStr(g_arm[idx].dir), g_arm[idx].level, why));
+  }
+
+// a closed candle updates an armed breakout: cancel, expire or confirm continuation
+void UpdateArm(const int idx, const MqlRates &c)
+  {
+   if(!g_arm[idx].on) return;
+   ENUM_TIMEFRAMES tf = (idx < 2) ? PERIOD_H1 : PERIOD_H4;
+   int    dir = g_arm[idx].dir;
+   double lv  = g_arm[idx].level, at = g_arm[idx].atr;
+   bool back = (dir > 0) ? (c.close < lv - InpFailBufferATR * at) : (c.close > lv + InpFailBufferATR * at);
+   if(back)
+     {
+      Print(StringFormat("%s %s breakout %.2f cancelled: candle closed back inside (%.2f)", TfStr(tf), DirStr(dir), lv, c.close));
+      g_arm[idx].on = false; return;
+     }
+   g_arm[idx].left--;
+   if(g_arm[idx].left <= 0)
+     {
+      Print(StringFormat("%s %s breakout %.2f expired after %d candles without entry", TfStr(tf), DirStr(dir), lv, InpArmBars));
+      g_arm[idx].on = false; return;
+     }
+   bool cont = (dir > 0) ? (c.close > lv + InpBufferATR * at && c.close > c.open)
+                         : (c.close < lv - InpBufferATR * at && c.close < c.open);
+   if(cont && !g_arm[idx].ready)
+     {
+      g_arm[idx].ready = true; g_arm[idx].how = "CT";
+      Print(StringFormat("%s %s breakout %.2f: continuation candle confirmed", TfStr(tf), DirStr(dir), lv));
+     }
+  }
+
+// on every new closed candle of tf: range, update arms, detect a new breakout
 void TryBreakout(const ENUM_TIMEFRAMES tf, const int rangeBars, const bool allowTrade)
   {
    MqlRates r[];
@@ -327,34 +543,98 @@ void TryBreakout(const ENUM_TIMEFRAMES tf, const int rangeBars, const bool allow
 
    double atr = ATRof(tf);
    if(atr <= 0.0) return;
-   double rng  = r[0].high - r[0].low;
-   double body = MathAbs(r[0].close - r[0].open);
-   if(rng <= 0.0 || body / rng * 100.0 < InpMinBodyPct || rng > InpMaxBreakATR * atr) return;
 
+   //--- existing armed breakouts of this TF see the candle that just closed
+   UpdateArm(ArmIdx(tf, 1), r[0]);
+   UpdateArm(ArmIdx(tf, -1), r[0]);
+
+   //--- new breakout of the range?
    int dir = 0;
    double level = 0.0;
-   if(r[0].close > hi + atr * InpBufferATR && r[0].close > r[0].open) { dir = 1;  level = hi; }
+   if(r[0].close > hi + atr * InpBufferATR && r[0].close > r[0].open)      { dir = 1;  level = hi; }
    else if(r[0].close < lo - atr * InpBufferATR && r[0].close < r[0].open) { dir = -1; level = lo; }
    if(dir == 0) return;
 
-   if(TFTrend(tf) != dir) { Print(EnumToString(tf), " breakout skipped: trend not with it"); return; }
-   if(tf == PERIOD_H1 && InpNeedHTFAgree && TFTrend(PERIOD_H4) != dir) { Print("H1 breakout skipped: H4 trend not with it"); return; }
-   if(HasOpenSwing(tf, dir)) return;
-   if(!SpreadOK()) { Print("Breakout skipped: spread too wide"); return; }
+   double rng  = r[0].high - r[0].low;
+   double body = MathAbs(r[0].close - r[0].open);
+   bool spike  = rng > InpMaxBreakATR * atr;
+   bool weak   = rng <= 0.0 || body / rng * 100.0 < InpMinBodyPct;
+   int idx = ArmIdx(tf, dir);
+   g_arm[idx].on    = true;
+   g_arm[idx].dir   = dir;
+   g_arm[idx].level = level;
+   g_arm[idx].atr   = atr;
+   g_arm[idx].left  = InpArmBars;
+   g_arm[idx].ready = !spike && !weak;
+   g_arm[idx].how   = g_arm[idx].ready ? "BO" : "";
+   g_arm[idx].note  = "";
+   g_arm[ArmIdx(tf, -dir)].on = false;                     // opposite breakout of this TF is void
 
+   string kind = !g_arm[idx].ready
+                 ? (spike ? StringFormat("spike candle %.1f ATR - waiting for retest / continuation", rng / atr)
+                          : StringFormat("weak body %.0f%% - waiting for retest / continuation", rng > 0.0 ? body / rng * 100.0 : 0.0))
+                 : "strong candle - entry now";
+   Print(StringFormat("%s %s BREAKOUT of %.2f (close %.2f, ATR %.2f): %s | structure %s %s/%s",
+                      TfStr(tf), DirStr(dir), level, r[0].close, atr, kind,
+                      TrendStr(TFTrend(tf)), g_st[TfIdx(tf)].hiLbl, g_st[TfIdx(tf)].loLbl));
+  }
+
+// every tick: enter armed breakouts when ready + trend + spread + not chasing
+void ProcessArms()
+  {
+   MqlTick tk;
+   if(!SymbolInfoTick(_Symbol, tk)) return;
+   for(int idx = 0; idx < 4; idx++)
+     {
+      if(!g_arm[idx].on) continue;
+      ENUM_TIMEFRAMES tf = (idx < 2) ? PERIOD_H1 : PERIOD_H4;
+      if((tf == PERIOD_H1 && !InpUseH1) || (tf == PERIOD_H4 && !InpUseH4)) { g_arm[idx].on = false; continue; }
+      int    dir = g_arm[idx].dir;
+      double lv  = g_arm[idx].level, at = g_arm[idx].atr;
+      if(HasOpenSwing(tf, dir)) { g_arm[idx].on = false; continue; }
+
+      double beyond = (dir > 0) ? (tk.bid - lv) : (lv - tk.ask);   // $ beyond the broken level
+      if(beyond <= 0.0) continue;                              // at / inside the level: candle close decides
+      if(!g_arm[idx].ready && beyond <= InpRetestATR * at)
+        {
+         g_arm[idx].ready = true; g_arm[idx].how = "RT";
+         Print(StringFormat("%s %s breakout %.2f: retest of the level", TfStr(tf), DirStr(dir), lv));
+        }
+      if(!g_arm[idx].ready) { ArmNote(idx, "waiting for retest or continuation candle"); continue; }
+      if(beyond > InpMaxChaseATR * at) { ArmNote(idx, StringFormat("price %.1f ATR beyond level - waiting for pullback", beyond / at)); continue; }
+
+      int tt = TFTrend(tf);
+      if(tt != dir) { ArmNote(idx, StringFormat("%s structure %s (%s/%s)", TfStr(tf), TrendStr(tt), g_st[TfIdx(tf)].hiLbl, g_st[TfIdx(tf)].loLbl)); continue; }
+      if(tf == PERIOD_H1 && InpNeedHTFAgree)
+        {
+         int t4 = TFTrend(PERIOD_H4);
+         if(t4 == -dir || (InpHTFStrict && t4 != dir))
+           { ArmNote(idx, StringFormat("H4 structure %s (%s/%s)", TrendStr(t4), g_st[1].hiLbl, g_st[1].loLbl)); continue; }
+        }
+      if(!SpreadOK()) { ArmNote(idx, "spread too wide - retrying"); continue; }
+
+      if(OpenSwing(tf, dir, lv, at, g_arm[idx].how)) g_arm[idx].on = false;
+      else ArmNote(idx, "order failed - retrying");
+     }
+  }
+
+bool OpenSwing(const ENUM_TIMEFRAMES tf, const int dir, const double level, const double atr, const string how)
+  {
    trade.SetExpertMagicNumber((ulong)InpMagic);
-   string tfs = (tf == PERIOD_H4) ? "H4" : "H1";
-   string cmt = StringFormat("SW %s %s %.2f", tfs, dir > 0 ? "B" : "S", level);
+   string cmt = StringFormat("SW %s %s %.2f %s", TfStr(tf), dir > 0 ? "B" : "S", level, how);
    bool ok = (dir > 0) ? trade.Buy(NormVol(InpLot), _Symbol, 0.0, 0.0, 0.0, cmt)
                        : trade.Sell(NormVol(InpLot), _Symbol, 0.0, 0.0, 0.0, cmt);
    uint rc = trade.ResultRetcode();
    if(!ok || (rc != TRADE_RETCODE_DONE && rc != TRADE_RETCODE_PLACED))
-     { Print("Swing order failed: ", rc, " ", trade.ResultRetcodeDescription()); return; }
+     { Print("Swing order failed: ", rc, " ", trade.ResultRetcodeDescription()); return false; }
    ulong pos = trade.ResultOrder();
    GVSet("LVL", pos, level);
    GVSet("TF",  pos, (double)PeriodSeconds(tf));
    GVSet("ATR", pos, atr);
-   Notify(StringFormat("%s BREAKOUT %s %.2f lots | level %.2f | ATR %.2f", tfs, dir > 0 ? "BUY" : "SELL", InpLot, level, atr));
+   string hw = (how == "RT") ? "retest" : (how == "CT" ? "continuation" : "breakout candle");
+   Notify(StringFormat("%s BREAKOUT %s %.2f lots | level %.2f | %s | ATR %.2f | structure %s",
+                       TfStr(tf), DirStr(dir), InpLot, level, hw, atr, TrendStr(TFTrend(tf))));
+   return true;
   }
 
 //+------------------------------------------------------------------+
@@ -601,6 +881,9 @@ void ResetCycle()
   {
    g_cycleStart = 0; g_realized = 0.0;
    g_cycOn = false; g_cycPeak = 0.0; g_cycLock = 0.0; g_cycPL = 0.0;
+   for(int i = 0; i < 4; i++) { g_arm[i].on = false; g_arm[i].ready = false; g_arm[i].how = ""; g_arm[i].note = ""; g_arm[i].left = 0; }
+   for(int i = 0; i < 2; i++) { g_st[i].trend = 0; g_st[i].calcBar = 0; g_st[i].hiLbl = "-"; g_st[i].loLbl = "-"; g_st[i].swH = 0; g_st[i].swL = 0; }
+
    if(!MQLInfoInteger(MQL_TESTER) && GlobalVariableCheck(GVCyc())) GlobalVariableDel(GVCyc());
   }
 
@@ -670,10 +953,19 @@ void Panel()
    if(InpUseH1) { HLine(PFX + "H1HI", g_h1Hi, clrDodgerBlue); HLine(PFX + "H1LO", g_h1Lo, clrDodgerBlue); }
    if(InpUseH4) { HLine(PFX + "H4HI", g_h4Hi, clrOrange);     HLine(PFX + "H4LO", g_h4Lo, clrOrange); }
 
-   string tr1 = TFTrend(PERIOD_H1) > 0 ? "UP" : (TFTrend(PERIOD_H1) < 0 ? "DOWN" : "-");
-   string tr4 = TFTrend(PERIOD_H4) > 0 ? "UP" : (TFTrend(PERIOD_H4) < 0 ? "DOWN" : "-");
-   string s = "==== GOLD SWING BREAKOUT v1.00 ====\n";
-   s += StringFormat("Trend H1: %s | H4: %s | ATR H1 %.2f H4 %.2f\n", tr1, tr4, ATRof(PERIOD_H1), ATRof(PERIOD_H4));
+   string md = (InpTrendMode == TREND_STRUCTURE) ? "structure" : (InpTrendMode == TREND_EMA ? "EMA" : "structure+EMA");
+   string s = "==== GOLD SWING BREAKOUT v1.01 ====\n";
+   s += StringFormat("Trend (%s)  H1: %s %s/%s | H4: %s %s/%s\n", md,
+                     TrendStr(TFTrend(PERIOD_H1)), g_st[0].hiLbl, g_st[0].loLbl,
+                     TrendStr(TFTrend(PERIOD_H4)), g_st[1].hiLbl, g_st[1].loLbl);
+   s += StringFormat("Swing H1 %.2f / %.2f | H4 %.2f / %.2f | ATR H1 %.2f H4 %.2f\n",
+                     g_st[0].swH, g_st[0].swL, g_st[1].swH, g_st[1].swL, ATRof(PERIOD_H1), ATRof(PERIOD_H4));
+   string arms = "";
+   for(int i = 0; i < 4; i++)
+      if(g_arm[i].on)
+         arms += StringFormat("%s %s %.2f (%s, %d left) ", i < 2 ? "H1" : "H4", DirStr(g_arm[i].dir), g_arm[i].level,
+                              g_arm[i].ready ? "ready" : "wait retest", g_arm[i].left);
+   s += "Armed: " + (arms == "" ? "none" : arms) + "\n";
    s += StringFormat("H1 range %.2f - %.2f | H4 range %.2f - %.2f\n", g_h1Lo, g_h1Hi, g_h4Lo, g_h4Hi);
    s += StringFormat("Swings: %d | BUY %.2f | SELL %.2f | P/L $%.0f\n", S.sCount, S.sBuy, S.sSell, S.sPL);
    s += StringFormat("Failed (recovery): %d | BUY %.2f | SELL %.2f\n", S.fCount, S.fBuy, S.fSell);

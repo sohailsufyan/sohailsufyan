@@ -304,7 +304,12 @@ Tester: *Every tick based on real ticks* – tight trailing ka asli test isi se 
 
 # GoldSwingBreakoutEA – H1/H4 Breakout Swing + Fast Recovery (XAUUSD)
 
-- **Entry:** H1 (24-candle range) aur H4 (30-candle range) breakout, closed candle par; strong body, spike filter, EMA 21/50 trend (H1 ke liye H4 bhi same)
+- **Trend (v1.01):** market structure – swing high/low (3 candle fractal) par **HH / HL / LH / LL** label chart par;
+  candle close last swing high ke upar = UP (BOS), last swing low ke neeche = DOWN; warna HH+HL = UP, LH+LL = DOWN, baaki MIXED
+- **Entry:** H1 (24-candle range) aur H4 (30-candle range) breakout, closed candle par. Breakout 6 candle tak **armed** rehta hai:
+  strong candle = turant entry; spike/weak candle = continuation close ya level ka **retest** par entry.
+  TF structure trade ke saath, H1 ke liye H4 ulta na ho, level se 2 ATR se zyada door chase nahi, spread wide ho to retry.
+  Har skip/wait ka kaaran Experts log me. Comment: `SW H1 B 3684.20 BO|CT|RT`
 - **Exit:** 1.5 ATR par 50% partial, 1 ATR par server-side breakeven, phir ATR×2 trailing (sab profit me)
 - **Fast recovery:** fake breakout (candle wapas range me) ya 2 ATR ulta → turant 70% hedge, ATR step par hedge DCA (max 100%),
   trend-aware hedge bank, cycle exit (swing + hedge + band hue deals milakar profit me hi sab band)
