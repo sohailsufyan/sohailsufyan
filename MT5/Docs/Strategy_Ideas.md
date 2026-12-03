@@ -53,6 +53,17 @@ Option: isko alag EA banana ya GoldSwingBreakoutEA me 3rd engine ("Daily PO3") k
 
 **Status: NOTE ONLY – build jab bolenge.** Screenshot: `img/liquidity_sweep_mss_ob_3m.png` (XAUUSD 3m, London)
 
+### User ka use-case (important)
+Ye screenshot **RETEST entry**, **CONTINUATION entry** aur **support se BOUNCE** ke liye hai:
+- **Retest:** breakout / MSS ke baad price wapas toote level ya Order Block (support) par aaye →
+  wahan chhota sweep (support ke thoda neeche wick) + M3/M5 par bullish MSS → BUY. Bearish me mirror (resistance retest).
+- **Continuation:** trend chalte waqt har naya bullish OB / pullback low support banta hai
+  ("bullish arrays respected") → har respect par add-on entry.
+- **Support bounce:** support / demand zone par liquidity sweep + MSS = bounce confirmation.
+- Isse **GoldSwingBreakoutEA ke RT (retest) aur CT (continuation) entries** ko sharpen kiya ja sakta hai:
+  abhi RT = price level ke 0.3 ATR andar aaye to entry; future me = level/OB par M3/M5 sweep + MSS confirm ke baad entry
+  (option: swing EA me upgrade ya alag scalper engine).
+
 ### Chart me kya hai
 1. **Liquidity mark karo:**
    - **Buy Side Liquidity (BSL)** = pichle high / equal highs ke upar (buy stops)
