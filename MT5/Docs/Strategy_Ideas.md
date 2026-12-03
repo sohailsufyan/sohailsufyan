@@ -425,6 +425,7 @@ phir naya low: -61, -78, -61, -134, -149 $ ki moves.)
 1. **Price action** (rejection wick, engulfing, structure)
 2. **EMA 50 aur EMA 200**
 3. **Y, 6M, 3M, M, W, 3D, D** ke **open / close / high / low** levels mark karna – ye support / resistance ki tarah kaam karenge
+4. **Fibonacci – MAIN levels** (user: "Fibonacci mainly levels")
 - **H4 = trend + bias**, **H1 = execution**
 
 ### Plan (draft)
@@ -439,15 +440,25 @@ phir naya low: -61, -78, -61, -134, -149 $ ki moves.)
 - Weight: Y=7, 6M=6, 3M=5, M=4, W=3, 3D=2, D=1. Paas-paas ke levels ($3–5 ke andar) ek **zone** ban jaate hain → weight jodkar zone strength
 - Chart par lines + label (jaise "PWH", "PMO", "Q-L")
 
+**B2. Fibonacci (MAIN levels)**
+- H4 ki aakhri impulse leg (swing high → swing low, ya ulta) par fib auto draw
+- Entry zone: **0.5 – 0.618 – 0.705 (golden zone)**, 0.382 = shallow pullback (strong trend me), 0.786 = last chance
+- TP: fib extension **-0.272 / -0.618** (aur leg ka 100% = pichla high/low)
+- Fib HTF ranges par bhi: pichle W / M / Q ka high-low ka **50% (equilibrium)** aur 0.618
+- Confluence: fib golden zone + EMA 50 + HTF level ek jagah = A+ setup (full risk)
+- Nayi swing bane (BOS) to fib dobara draw; price 1.0 ke paar close kare to setup cancel
+
 **C. H1 entry (sirf H4 bias ki direction me)**
 - Setup 1 – **EMA 50 pullback:** price H4 EMA 50 tak aaye + H1 rejection (pin bar / engulfing / CHOCH wapas trend me)
 - Setup 2 – **HTF level rejection:** sell bias me resistance level / zone par H1 rejection (buy me support)
 - Setup 3 – **Break & retest:** level tootkar H1 close, phir retest par rejection (resistance → support flip)
-- Best entry = EMA 50 + HTF zone ek hi jagah (confluence) → full risk; sirf ek cheez → half risk
+- Setup 4 – **Fib pullback (main):** H4 leg ka 0.5–0.705 zone + H1 rejection / CHOCH
+- Score: Fib golden zone +2, EMA 50 +1, HTF level/zone +1 (Y/6M/3M/M +2), H1 PA trigger zaroori
+- Best entry = Fib + EMA 50 + HTF zone ek jagah → full risk; kam confluence → half risk
 
 **D. Exit**
 - SL: rejection wick / zone ke paar + ATR buffer (risk-based lot)
-- TP1: agla HTF level, TP2: uske baad wala level, runner: H1 structure / EMA trail
+- TP1: agla HTF level ya leg ka pichla high/low, TP2: fib extension -0.272 / agla level, runner: -0.618 tak H1 structure / EMA trail
 - $ profit-lock caps (BE / TP1 / trail) – v1.01 jaisa
 
 **E. Filters**
