@@ -306,3 +306,17 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 - **v1.02:** manual trades: SL $5–20 (Fib leg, ATR fallback), TP min $15 aur SL×1.5 (max $40), DCA/hedge line risk ke 0.786 par, BUY+SELL dono khule = sirf SL/TP/BE, aapka apna SL/TP EA nahi chhedta, purane manual SL/TP ek baar theek
 - **v1.03:** manual trades bilkul EA jaisa: Fib SL (1.0 ± $1), Fib TP (1.272 / 1.618, min $15), DCA 3 × $5 aapke lot se aur BUY+SELL dono side, 0.786 hedge (SL 0.5 + $1, TP 1.272). $5–20 seema ab option (`InpManualLimits`, default OFF)
 - **v1.04:** breakeven lock +$0.50 (pehle +$0.20): average se +$5 hote hi SL average + $0.50, EA, hedge aur manual sab trades par
+
+---
+
+# GoldBasketScalperEA – M1 XAUUSD basket scalper (no SL, group profit close)
+
+- **Signals (closed M1 bar):** Close vs EMA200 for trend, EMA7/EMA21 order, pullback into the EMA7–21 zone,
+  confirmation candle closing beyond EMA7, RSI(14) > 50 / < 50 or hidden divergence
+- **Filters:** spread ≤ 25 pts, EMA7–21 gap ≥ 30 pts, ≤ 3 EMA21 crosses in 15 bars, StartHour–EndHour (server time)
+- **Grid:** buys and sells can run together (hedging account), max 10 orders, new order only ≥ 150 pts against the last
+  order on that side, fixed 0.01 lot or BaseLot × Multiplier^n
+- **Exit:** whole basket closes in one loop when Buy net + Sell net (profit + swap + commission) ≥ $5; optional single-order
+  close at $2 when no opposite order is in a loss; no stop-loss on any order
+- **Protection:** emergency equity stop (off by default), no new orders above 20% floating DD, max total lots 1.0, close-all switch
+- **Risk:** without the equity stop the downside is not capped – test on demo first
