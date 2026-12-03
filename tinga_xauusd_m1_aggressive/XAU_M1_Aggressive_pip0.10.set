@@ -1,0 +1,10 @@
+Lot_Fix=0.1
+Lot_Divide=15000
+Distance_pips=10
+Close_pips=15
+EMA_fast=3
+EMA_slow=10
+EMA_Distance_pips=3
+MagicStart=7201
+Password=EXTREME
+lock_password=EXTREME
