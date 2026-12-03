@@ -428,6 +428,7 @@ phir naya low: -61, -78, -61, -134, -149 $ ki moves.)
 4. **Fibonacci – MAIN levels** (user: "Fibonacci mainly levels")
 5. **RSI (7), MACD, RSI divergence**
 6. **Pivot points – Standard (Classic)**
+7. **Stochastic RSI, Volume, POC (Point of Control)**
 - **H4 = trend + bias**, **H1 = execution**
 
 ### Plan (draft)
@@ -463,12 +464,27 @@ phir naya low: -61, -78, -61, -134, -149 $ ki moves.)
 - H4 par MACD zero line ke upar/neeche = bias filter (optional)
 - Score: RSI divergence +1 (HTF/fib zone par +2), MACD confirm +1
 
+**B5. Stochastic RSI (timing)**
+- Standard 14, 14, 3, 3 (ya RSI 7 ke saath fast – user confirm). H1 par:
+  - Sell: StochRSI 80 ke upar se K/D cross neeche; Buy: 20 ke neeche se K/D cross upar
+  - Sirf trend direction me use (counter-trend signal ignore) → pullback ka end pakadne ke liye
+- Score +1
+
+**B6. Volume + POC (Volume Profile)**
+- Gold CFD me real volume nahi hota → MT5 **tick volume** use hoga
+- Volume: trigger candle ka volume > 20-candle average x 1.3 = strong rejection / breakout (+1); breakout low volume par = fake mana jayega
+- **POC** = jis price par sabse zyada volume trade hua. M5/M15 candles ka tick volume price bins ($1) me baant kar banayenge:
+  - Pichle din, pichle hafte aur current H4 swing leg ka POC + **VAH / VAL** (70% value area)
+  - POC / VAH / VAL = magnet + support/resistance → HTF levels list me judenge
+  - Naked POC (jahan price wapas nahi aaya) = strong target / level
+- Score: POC / VAH / VAL fib zone ke saath +1 (naked POC +2)
+
 **C. H1 entry (sirf H4 bias ki direction me)**
 - Setup 1 – **EMA 50 pullback:** price H4 EMA 50 tak aaye + H1 rejection (pin bar / engulfing / CHOCH wapas trend me)
 - Setup 2 – **HTF level rejection:** sell bias me resistance level / zone par H1 rejection (buy me support)
 - Setup 3 – **Break & retest:** level tootkar H1 close, phir retest par rejection (resistance → support flip)
 - Setup 4 – **Fib pullback (main):** H4 leg ka 0.5–0.705 zone + H1 rejection / CHOCH
-- Score: Fib golden zone +2, EMA 50 +1, HTF level/zone +1 (Y/6M/3M/M +2), pivot +1, RSI div +1/+2, MACD +1; H1 PA trigger zaroori
+- Score: Fib golden zone +2, EMA 50 +1, HTF level/zone +1 (Y/6M/3M/M +2), pivot +1, RSI div +1/+2, MACD +1, StochRSI +1, volume +1, POC/VAH/VAL +1/+2; H1 PA trigger zaroori
 - Best entry = Fib + EMA 50 + HTF zone ek jagah → full risk; kam confluence → half risk
 
 **D. Exit**
@@ -485,6 +501,8 @@ phir naya low: -61, -78, -61, -134, -149 $ ki moves.)
 - Risk % aur max lots
 - MACD setting: standard 12/26/9 ya fast (jaise RSI 7)?
 - Pivots: Daily + Weekly + Monthly teeno ya sirf Daily?
+- StochRSI setting: 14/14/3/3 ya fast? POC: Daily + Weekly + swing leg?
+- Itne indicators me se kaunse **zaroori** (filter) aur kaunse sirf **score** (bonus)? – warna trade bahut kam aayenge
 
 ---
 
