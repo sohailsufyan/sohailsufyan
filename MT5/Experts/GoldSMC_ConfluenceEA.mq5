@@ -240,7 +240,7 @@ input int    InpNewsBeforeMin  = 30;       // Minutes before high-impact news
 input int    InpNewsAfterMin   = 30;       // Minutes after
 input string InpNewsCurrency   = "USD";    // News currency
 input double InpMinMarginLevel = 500.0;    // No new trades below this margin level % (0 = off)
-input double InpMaxFloatDDUSD  = 30000.0;  // No new trades when account floating loss > this $ (0 = off)
+input double InpMaxFloatDDPct  = 30.0;     // No new trades when account floating loss > this % of balance (0 = off)
 input double InpMaxAcctDirLots = 0.0;      // Max XAUUSD lots per side, all EAs (0 = off)
 input string InpBlockMagics    = "";       // No new trades while these magics have trades (e.g. 9010)
 input int    InpMaxPerDir      = 2;        // Max unprotected trades per side
@@ -1188,8 +1188,12 @@ string Gate(const int dir, const bool re)
    if(NewsNow(nn)) return "NEWS: " + nn;
    if(InpMinMarginLevel > 0.0 && AccountInfoDouble(ACCOUNT_MARGIN) > 0.0 &&
       AccountInfoDouble(ACCOUNT_MARGIN_LEVEL) < InpMinMarginLevel) return "margin level low";
-   if(InpMaxFloatDDUSD > 0.0 && AccountInfoDouble(ACCOUNT_EQUITY) - AccountInfoDouble(ACCOUNT_BALANCE) < -InpMaxFloatDDUSD)
-      return "account floating DD limit";
+   double balDD = AccountInfoDouble(ACCOUNT_BALANCE);
+   if(InpMaxFloatDDPct > 0.0 && balDD > 0.0)
+     {
+      double ddPct = (balDD - AccountInfoDouble(ACCOUNT_EQUITY)) / balDD * 100.0;
+      if(ddPct > InpMaxFloatDDPct) return StringFormat("account floating DD %.1f%% > %.1f%%", ddPct, InpMaxFloatDDPct);
+     }
    int nb = ArraySize(g_block);
    if(InpMaxAcctDirLots > 0.0 || nb > 0)
      {
