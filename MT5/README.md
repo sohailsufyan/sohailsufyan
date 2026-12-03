@@ -329,7 +329,9 @@ File: `Experts/GoldSMC_ConfluenceEA.mq5` | Preset: `Presets/GoldSMC_Confluence_D
 - **$ profit-lock caps** – ATR(H1) bada hone par exits bahut door the. Ab: BE max $8 move par (`InpBECapUSD`), TP1 max $12 (`InpTP1CapUSD`), TP2 max $25 (`InpTP2CapUSD`), ATR trail distance max $15 (`InpTrailCapUSD`).
 - **D1 against H4 = penalty, block nahi** (`InpD1AgainstMode = D1_PENALTY`) – score -1 (B setup = half risk). Purana behaviour: `D1_BLOCK`.
 - **H1 fallback bias** (`InpH1FallbackBias = true`) – H4 mixed ho to H1 trend use (D1 against ho to phir bhi NONE). Score -1 jab H4 same direction me nahi.
-- **Zyada setups:** FVG min 0.25 ATR, displacement 0.7 ATR, zone 6 touch-candles, signal 3 candles valid, key-level block $2, session 8–22, Asia trade window 15 tak, max 10 trades/day.
+- **Zyada setups:** FVG min 0.25 ATR, displacement 0.7 ATR, zone 6 touch-candles, signal 3 candles valid, key-level block $2, session poora din (0–24, Friday cutoff off), Asia trade window 15 tak, max 10 trades/day.
+- **News filter:** high-impact USD news se 15 min pehle aur 15 min baad tak naya trade nahi.
+- **Max floating DD % me:** `InpMaxFloatDDPct = 30` (balance ka %).
 
 Kisi bhi XAUUSD chart par lagao (chart ka TF farak nahi padta). Hedging account zaroori.
 

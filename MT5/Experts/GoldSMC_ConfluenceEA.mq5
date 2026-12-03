@@ -224,9 +224,9 @@ input bool   InpPO3NeedH4      = true;     // H4 not against
 input int    InpPO3Score       = 3;        // Base score
 
 input group "Filters"
-input int    InpStartHour      = 8;        // Session start (server hour)
-input int    InpEndHour        = 22;       // Session end (server hour)
-input int    InpFridayLastHour = 20;       // Friday: no new trades from this hour
+input int    InpStartHour      = 0;        // Session start (server hour) - 0/24 = whole market time
+input int    InpEndHour        = 24;       // Session end (server hour)
+input int    InpFridayLastHour = 24;       // Friday: no new trades from this hour (24 = off)
 input bool   InpUseChop        = true;     // Chop filter (no new trades, no hedge DCA)
 input ENUM_TIMEFRAMES InpChopTF = PERIOD_H1; // Chop timeframe
 input int    InpADXPeriod      = 14;       // ADX period
@@ -236,8 +236,8 @@ input int    InpChopRangeBars  = 12;       // Vote: range of last N candles ...
 input double InpChopRangeATR   = 2.5;      // ... below ATR x this
 input int    InpChopVotes      = 2;        // Chop when votes >= this (1 = strictest)
 input bool   InpUseNews        = true;     // News filter (MT5 calendar, live only)
-input int    InpNewsBeforeMin  = 30;       // Minutes before high-impact news
-input int    InpNewsAfterMin   = 30;       // Minutes after
+input int    InpNewsBeforeMin  = 15;       // Minutes before high-impact news
+input int    InpNewsAfterMin   = 15;       // Minutes after
 input string InpNewsCurrency   = "USD";    // News currency
 input double InpMinMarginLevel = 500.0;    // No new trades below this margin level % (0 = off)
 input double InpMaxFloatDDPct  = 30.0;     // No new trades when account floating loss > this % of balance (0 = off)
