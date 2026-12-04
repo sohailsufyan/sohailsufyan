@@ -320,3 +320,12 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
   close at $2 when no opposite order is in a loss; no stop-loss on any order
 - **Protection:** emergency equity stop (off by default), no new orders above 20% floating DD, max total lots 1.0, close-all switch
 - **Risk:** without the equity stop the downside is not capped – test on demo first
+
+## SMCTrendHedgeEA (Gold + BTC)
+- **File:** `Experts/SMCTrendHedgeEA.mq5` – guide: `Guides/SMCTrendHedgeEA_Guide.md`
+- **Engines:** scalp (H4/H1 bias → M1 entry) + swing (D1/H4 bias → H1 entry), separate magic numbers
+- **Entries:** 8 SMC/price-action strategies (sweep+MSS, origin OB, FVG, Fib/OTE, breakout-retest, 3-candle,
+  key level/volume profile, EMA 9/21/50), high-probability setups use lot × 5
+- **Exit:** profit only – smart trailing, liquidity/level booking, group exit, pairing recovery; no SL/TP
+- **Hedge:** same lot, Gold $3 / BTC $100 (scalp), H4 structure break (swing), one hedge per order
+- **Protection:** Legs cap, Max DD % close-all + stop, spread filter

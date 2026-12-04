@@ -1,0 +1,48 @@
+# SMCTrendHedgeEA – Guide (Hinglish)
+
+Gold (XAUUSD) aur BTC (BTCUSD) ke liye ek hi EA. Ek copy Gold chart pe, ek copy BTC chart pe lagao.
+EA symbol ka naam padh ke khud Gold ya BTC setting le leta hai.
+
+## Install
+1. `SMCTrendHedgeEA.mq5` ko `MQL5/Experts/` me copy karo.
+2. MetaEditor me kholo, **F7** dabao (compile). Koi error aaye to screenshot bhejo.
+3. Chart pe lagao (koi bhi timeframe chalega, EA andar se M1/M5/H1/H4/D1 khud padhta hai).
+4. **Hedging account** zaroori hai. Algo Trading ON karo.
+
+## Inputs (bas itne)
+| Input | Default | Matlab |
+|---|---|---|
+| Magic | 770100 | Scalp = Magic, Swing = Magic+1 |
+| Lot | 3.00 | Har order ka lot (hedge bhi same lot) |
+| Legs | 20 | Max open orders (hedge milake); hedge ke liye jagah bachi rehti hai |
+| HighProbMult | 5 | High probability pe lot × 5 (3 → 15) |
+| Gold hedge $ | 3 | Scalp order $3 ulta gaya → same lot hedge |
+| BTC hedge $ | 100 | Scalp order $100 ulta gaya → same lot hedge |
+| Max DD % | 30 | Itna DD → sab band, EA ruk jayega (reload karna padega). 0 = off |
+| Max spread Gold / BTC | 0.50 / 30 | Price me ($). Isse zyada spread pe entry nahi |
+| Slippage | 50 | Points |
+| Dashboard | true | Dashboard + levels + HH/HL/LH/LL + OB/FVG/OTE/POC drawing |
+
+## Kaise kaam karta hai
+- **Bias:** fractal swings se HH/HL/LH/LL. HH+HL = BULLISH, LH+LL = BEARISH, CHoCH = NEUTRAL.
+  Scalp: H4 + H1. Swing: D1 + H4. Dono same = STRONG. NEUTRAL pe nayi entry nahi.
+- **Scalp engine:** H1 zone + M5 structure + M1 closed candle confirmation. Har M1 candle pe max 1 order.
+- **Swing engine:** H4 zone + H1 structure + H1 closed candle confirmation.
+- **Strategies (sab hamesha ON):** Liquidity sweep+MSS(+FVG), Origin OB tap, FVG retrace, Fib golden/OTE,
+  Breakout+retest, 3-candle sequence, Key level / Volume profile (POC/HVN) reaction, EMA 9/21/50 fast scalp.
+- **Confirmation:** engulfing, rejection wick, 3-candle.
+- **High probability (5X):** STRONG bias + 2 ya zyada strategies + score 5+.
+- **Key levels:** PY, P6M, P3M, PM, PW, P3D, PD – High/Low/Open/Close. Target bhi, aur W ya bade level ke
+  bilkul paas entry block (breakout-retest chhod ke).
+- **Exit (sirf profit):** koi SL/TP nahi. Smart trailing (trend saath ho to dheela, chop/ulta ho to tight),
+  next liquidity/level pe booking, reversal candle / bias flip pe booking, group (buy+sell milake) trailing
+  exit. Har booking ka ek hissa sabse bade loser ko kam karne me lagta hai (pairing), net phir bhi plus.
+- **Hedge:** ek order ka ek hi hedge (hedge ka hedge nahi). Swing hedge sirf H4 structure toot ne pe.
+  Unlock: bias original ke saath ho + confirmation candle → hedge profit me band.
+- **Gold Friday 21:00 (server time) ke baad:** nayi entry nahi, profit wale book.
+
+## Risk (zaroor padho)
+- SL nahi hai. Loss ki limit sirf **Max DD %** hai – ise apne capital ke hisaab se set karo.
+- 3 lot (HP pe 15 lot) Gold pe $1 move = $300 ($1500). Bada account chahiye.
+- Fast scalp me spread ka kharcha bahut hota hai (3 lot pe har trade ~$60).
+- Pehle **demo / Strategy Tester** pe test karo. Koi bhi EA profit ki guarantee nahi deta.
