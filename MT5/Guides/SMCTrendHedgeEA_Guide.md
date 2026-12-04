@@ -26,6 +26,9 @@ EA symbol ka naam padh ke khud Gold ya BTC setting le leta hai.
 ## Kaise kaam karta hai
 - **Bias:** fractal swings se HH/HL/LH/LL. HH+HL = BULLISH, LH+LL = BEARISH, CHoCH = NEUTRAL.
   Scalp: H4 + H1. Swing: D1 + H4. Dono same = STRONG. NEUTRAL pe nayi entry nahi.
+  Scalp me agar H1 NEUTRAL ho (CHoCH ke baad) aur H4 + M5 ek hi taraf hon, to "M5 TREND" me scalp chalega
+  (normal lot; 5X sirf H4 + H1 dono same hone pe).
+- **Max DD halt:** input badalne ya EA dobara lagane pe halt hat jata hai.
 - **Scalp engine:** H1 zone + M5 structure + M1 closed candle confirmation. Har M1 candle pe max 1 order.
 - **Swing engine:** H4 zone + H1 structure + H1 closed candle confirmation.
 - **Strategies (sab hamesha ON):** Liquidity sweep+MSS(+FVG), Origin OB tap, FVG retrace, Fib golden/OTE,

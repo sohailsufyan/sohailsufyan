@@ -18,6 +18,9 @@
 //   close back through the last HL / LH (CHoCH)               -> NEUTRAL
 //   Normal entries only in the bias direction of the lower bias TF, and never
 //   against the higher bias TF. Both agree = STRONG bias.
+//   Scalp only: if H1 is NEUTRAL (e.g. right after a CHoCH) it follows the H4
+//   bias when the M5 structure agrees ("M5 TREND"), so strong intraday trends
+//   are still traded. High probability (5X) always needs H4 + H1 agreement.
 //
 //  STRATEGIES (any one valid setup = trade immediately, one order per candle)
 //   SWEEP  liquidity sweep (wick through swing low/high, close back inside)
@@ -70,7 +73,7 @@
 //   Nothing here guarantees profit.
 //+------------------------------------------------------------------+
 #property copyright "SMCTrendHedgeEA"
-#property version   "1.00"
+#property version   "1.01"
 #property description "Gold + BTC: SMC multi-strategy scalping (M1) + swing (H1), same-lot hedge, smart recovery, profit-only exits."
 
 #include <Trade/Trade.mqh>
@@ -1185,6 +1188,15 @@ bool VolumeSpike(CTrigger *t)
 //+------------------------------------------------------------------+
 //| Setup evaluation                                                 |
 //+------------------------------------------------------------------+
+// Direction normal entries may take for engine e (0 = none).
+int TradeDir(const int e)
+  {
+   int h = AHi(e).bias, l = ALo(e).bias;
+   if(l != 0) return (h == -l) ? 0 : l;
+   if(e == ENG_SCALP && h != 0 && AMi(e).bias == h) return h;
+   return 0;
+  }
+
 void AddTag(SigResult &s, const string tg)
   {
    if(StringFind(s.tags, tg) >= 0) return;
@@ -1201,9 +1213,9 @@ void Evaluate(const int e, const int d, SigResult &s)
    CTrigger    *t  = TTr(e);
    if(lo.atr <= 0.0 || mi.atr <= 0.0 || t.atr <= 0.0 || t.n < 31) return;
 
-   //--- bias gate
-   if(lo.bias != d || hi.bias == -d) return;
-   bool strong = (hi.bias == d);
+   //--- bias gate (scalp: when H1 is NEUTRAL after a CHoCH, follow H4 if M5 structure agrees)
+   if(TradeDir(e) != d) return;
+   bool strong = (hi.bias == d && lo.bias == d);
 
    int    k     = (d > 0) ? 0 : 1;
    double price = (d > 0) ? Ask() : Bid();
@@ -1600,11 +1612,12 @@ void DashLine(const int i, const string txt, const color clr)
 
 string BiasLine(const int e)
   {
-   int h = AHi(e).bias, l = ALo(e).bias;
-   string st = "NO TRADE";
-   if(l != 0 && h == l) st = "STRONG " + (l > 0 ? "BUY" : "SELL");
-   else if(l != 0 && h == 0) st = "WEAK " + (l > 0 ? "BUY" : "SELL");
-   return st;
+   int h = AHi(e).bias, l = ALo(e).bias, d = TradeDir(e);
+   if(d == 0) return "NO TRADE";
+   string side = (d > 0) ? "BUY" : "SELL";
+   if(l == d && h == d) return "STRONG " + side;
+   if(l == d)           return "WEAK " + side;
+   return "M5 TREND " + side;
   }
 
 void UpdateDashboard(void)
@@ -1625,7 +1638,7 @@ void UpdateDashboard(void)
      }
    double comb = net0 + net1;
    string cur  = AccountInfoString(ACCOUNT_CURRENCY);
-   string st   = g_halted ? "HALTED - Max DD hit (reload EA)" : ((g_closing[0] || g_closing[1]) ? "CLOSING BASKET" : "ACTIVE");
+   string st   = g_halted ? "HALTED - Max DD hit (reload / change input)" : ((g_closing[0] || g_closing[1]) ? "CLOSING BASKET" : "ACTIVE");
 
    DashLine(0,  StringFormat("SMC TREND HEDGE EA  [%s]  %s", (g_isGold ? "GOLD" : "BTC"), _Symbol), clrGold);
    DashLine(1,  "Status   : " + st, g_halted ? clrTomato : clrWhiteSmoke);
@@ -1675,6 +1688,7 @@ int OnInit(void)
       Print("This EA trades Gold (XAUUSD) or Bitcoin (BTCUSD) only. Symbol: ", _Symbol);
       return INIT_FAILED;
      }
+   g_halted    = false;   // inputs changed / EA reloaded -> trading resumes
    g_hedgeDist = g_isGold ? InpGoldHedgeUSD : InpBTCHedgeUSD;
    g_maxSpread = g_isGold ? InpGoldMaxSpread : InpBTCMaxSpread;
    g_magic[ENG_SCALP] = InpMagic;
