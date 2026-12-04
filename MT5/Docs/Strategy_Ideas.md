@@ -577,6 +577,18 @@ Screenshots: `img/idea15_m1_downtrend_ema50_pullback.jpg`, `img/idea15_m1_uptren
 - **Hedge / recovery:** EMA 50 EMA 200 ko against cross kare (trend palta) → 50% hedge → smart recovery (GoldSMC engine)
 - **Trades kaafi aayenge** – max trades per hour/day, spread filter, news 15/15, ek pullback par sirf 1 entry
 
+### Chop market me trade nahi (user: "chop market me trade ni – ye kaise hoga?")
+Har vote = 1. **2 ya zyada votes = CHOP → naya trade aur DCA band** (khule trades ka trailing chalta rahega)
+1. **EMA gap kam:** |EMA 50 − EMA 200| < ATR(M1) x 1.0 → EMAs aapas me chipke / uljhe
+2. **EMA 50 flat:** pichle 10 candles me EMA 50 ka slope < ATR(M1) x 0.3
+3. **Baar-baar cross:** pichle 30 candles me price EMA 50 ke aar-paar 4+ baar close
+4. **ADX kam:** M5 ADX(14) < 20 (M1 ADX bahut noisy, isliye M5)
+5. **Range chhota:** pichle 30 M1 candles ka high-low < ATR(M5) x 2 aur price EMA 50 ke dono taraf
+6. **HTF chop (optional):** H1 chop filter (GoldSMC wala: ADX + ATR ratio + range compression)
+- **Flag box vs chop:** trend ke andar chhota box (chart 3) chop nahi – EMAs abhi bhi door aur slope wale hon to box breakout allowed; EMAs paas aa jayein / flat ho jayein = chop
+- **Chop khatam:** 3 M1 candles lagatar EMA 50 ke ek taraf close + EMA gap wapas bada → trading chalu
+- Panel par: "CHOP: EMA gap + cross x5" jaisa reason dikhega
+
 ### Dhyan
 - Gold_M1_HedgeFund_Scalper (1001/2002/3003) bhi M1 par hai – naya magic, aur dono milakar ek direction me lot cap
 - Idea 14 ka **M1 entry engine** yahi ban sakta hai (H4 direction + H1 levels + M1 EMA trend entry), ya alag M1 trend EA – user decide karega
