@@ -5,6 +5,10 @@ zyada trade ke chance, aur sirf confirmed setups = zyada winning trades.**
 Images `images/` me, video ke frames `videos/` me hain. (Original 2 .mov videos ~53 MB ki thi, repo me
 sirf unke frame sheets rakhe hain.)
 
+> **USER KA RULE (sabse zaroori):** har setup apne aap me ek **alag, independent strategy** hai.
+> "Ye ho tabhi trade" jaisi extra shart **nahi** lagani. **Koi bhi ek accha setup bane → turant trade.**
+> Kai setup ek saath milein to sirf score / lot (5X) badhega – kisi setup ko dusre ka wait nahi karna.
+
 Status column: ✅ = SMCTrendHedgeEA (v1.03) me laga hai, ➕ = abhi nahi laga, agle EA me add kar sakte hain.
 
 ---
@@ -137,3 +141,38 @@ candle pehli ko poora engulf kare). Naya kuch nahi, notes section 9 me hain.
 ## Todo me jodo
 9. **4H Range Reclaim** (video 4).
 10. Harami / morning-evening star / three soldiers-crows confirmation (video 3).
+
+
+## 15. Naye images (26–41) – sab alag-alag strategy banengi (koi extra shart nahi)
+| # | Image | Setup (trade kab) |
+|---|---|---|
+| 26 | `26_institutional_pa_cheatsheet_qm.jpg` | **Quasimodo (QM/QML):** H → HH → LL (purana L tootna) → price QML (left shoulder level) pe wapas = entry. Variants: QM quick/late retest, QM shadow, QM re-entry (small QML), continuation QM, ignored QM (fakeout), 2R/2S fakeout, V-twin, ruler, MPL stop hunt + engulf, flag limit, fakeout V1/V2 (SR flip)/V3 (diamond), double SR, 3-drive, compression (CP), compression liquidity (CPLQ), can-can |
+| 27 | `27_market_structure_lh_sell.jpg` | Downtrend: LL bane → pullback me LH (pichle low ke retest pe) → **LH pe sell**; reversal candle pe close; jab tak naya high pichle high ke upar na bane tab tak har LH pe sell (uptrend me ulta, HL pe buy) |
+| 28 | `28_gold_3m_sweep_mss_ob_arrays.jpg` | XAUUSD 3m London: SSL sweep → MSS → OB high pe entry, target BSL; trend me har **OB open / MB / OB MT** (bullish arrays) pe add/re-entry |
+| 29 | `29_rsi_trendline_breakout.jpg` | **RSI trendline breakout:** RSI oversold me apni downtrend line tode + price trendline tode → buy (overbought me ulta → sell) |
+| 30 | `30_pullbacks_on_support.jpg` | Downtrend channel: tuta hua support → pullback me resistance bane → **wahan sell**, har pullback pe repeat (uptrend me ulta) |
+| 31 | `31_reasons_to_enter_trade.jpg` | Uptrend + trendline + support zone confluence pe **massive bullish candle** → buy |
+| 32 | `32_fibonacci_secrets_786_886.jpg` | 38.2% low probability, 61.8% good, **78.6–88.6% very good** (sell/buy area); 61.8 pe "manipulation" ho sakti hai |
+| 33 | `33_trend_break_pullback_wicks.jpg` | Trendline break → pullback → **multiple wick rejections** pe entry |
+| 34 | `34_moving_average_setups.jpg` | MA setups: 50 mid-term cross (key level), 25 short-term cross, **5-8-13 trend shift** (support/resistance pe), 50/200 golden/death cross, 100 aur 200 pullbacks, **8-15 short-term entries** (resistance pe) |
+| 35 | `35_pullback_vs_breakout.jpg` | Pullback entry (sasta, par pullback na aaye) + breakout entry (bada move, par fake ho sakta) – **dono alag strategy** |
+| 36 | `36_triple_candlestick_patterns.jpg` | Morning/evening star, morning/evening doji star, bullish/bearish abandoned baby, three white soldiers / black crows, bullish/bearish three line strike |
+| 37 | `37_types_of_reversals.jpg` | Fakeout (EQH ke upar jaake girna), quasimodo (BoS + FVG), accumulation (range low pe accumulation phir breakout), V-shape (liquidity sweep ke baad seedha upar), sweep-the-sweep (do baar stop hunt), failure (resistance pe lower high) |
+| 38 | `38_trade_explanation_trendline_volume.jpg` | Trendline toota → naya low → retest pe pichla high nahi toota → previous low break → **strong volume par price push nahi kar paya → sell** |
+| 39 | `39_chart_patterns_buy_sell.jpg` | Bullish: flag, pennant, cup & handle, ascending triangle, symmetrical triangle, measured move up, ascending scallop, 3 rising valleys. Bearish: flag, pennant, inverted cup, descending triangle, symmetrical triangle, measured move down, descending scallop, 3 descending peaks. Reversal: double bottom, diamond bottom, tops rectangle, head & shoulders |
+| 40 | `40_btc_structure_channel_discord.jpg` | BTC: HH/HL/LH/LL + CHoCH, descending channel ka breakout, demand zone (strong low) se reversal |
+| 41 | `41_price_action_edges_volume.jpg` | **Edge:** imbalance se level bana → baad me price usi level pe aaye (unexpected volume aggression ke saath) → reaction / reversal |
+
+## Todo (images 26–41 se) – har ek alag strategy, koi bhi mile to trade
+11. Quasimodo (QML) + uske variants (fakeout, 3-drive, compression, MPL).
+12. LH/HL pullback continuation (har LH pe sell / har HL pe buy jab tak structure na toote).
+13. RSI trendline breakout.
+14. Channel / support-resistance flip pullback.
+15. Trendline + support confluence + massive candle.
+16. Fib 78.6–88.6% deep zone.
+17. Trendline break + pullback + multiple wick rejection.
+18. MA setups: 5-8-13 shift, 8-15, 25/50 cross at key level, 100/200 pullback, golden/death cross.
+19. Triple candle patterns (abandoned baby, three line strike, doji star) as confirmation.
+20. Reversal types: accumulation, V-shape, sweep-the-sweep, failure.
+21. Volume failure (high volume par push nahi) + price-action edge (imbalance level retest).
+22. Chart patterns: flag, pennant, triangles, cup & handle, scallop, measured move, H&S, double/diamond bottom.
