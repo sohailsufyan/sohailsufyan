@@ -100,3 +100,9 @@ Status column: ✅ = SMCTrendHedgeEA (v1.03) me laga hai, ➕ = abhi nahi laga, 
 7. **Harmonic (bat/gartley)** – baad me, sabse complex.
 8. Har naya setup comment me apna tag likhe, taaki History se pata chale kaunsa setup zyada jeet raha hai,
    aur kamzor setup band ya kam score kiya ja sake.
+
+## 11. Mindset (images 24, 25)
+- `24_mindset_end_up_winning.jpg`: "No matter how much you lose, if you end up winning." Raste me loss aayenge,
+  jeetna tabhi hai jab account bacha rahe. EA ke liye matlab: **Max DD hamesha ON**, lot capital ke hisaab se.
+- `25_mindset_patience.jpg`: Zyada trade → experience → shaanti → **patience sabse badi trading skill.**
+  EA ke liye matlab: sirf confirmed setup pe entry, NEUTRAL bias pe wait, averaging nahi.
