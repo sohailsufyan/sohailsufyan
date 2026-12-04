@@ -56,6 +56,8 @@
 //  HEDGE / RECOVERY (hedge lot = same lot as the protected order)
 //   Scalp: price InpGoldHedgeUSD / InpBTCHedgeUSD against the order -> hedge.
 //   Swing: H1 close beyond the last H4 swing low (buy) / high (sell) -> hedge.
+//   While an engine has an open hedge it takes no new entries (basket locked),
+//   and it never adds on a side whose order is already against it (no averaging).
 //   Never a hedge of a hedge. Unlock: when the bias still favours the original
 //   and a confirmation candle appears, the hedge is closed in profit (scalp
 //   also pairs it with part of the original). A new hedge for the same order
@@ -73,7 +75,7 @@
 //   Nothing here guarantees profit.
 //+------------------------------------------------------------------+
 #property copyright "SMCTrendHedgeEA"
-#property version   "1.01"
+#property version   "1.02"
 #property description "Gold + BTC: SMC multi-strategy scalping (M1) + swing (H1), same-lot hedge, smart recovery, profit-only exits."
 
 #include <Trade/Trade.mqh>
@@ -805,6 +807,27 @@ int CountUnhedged(void)
    return c;
   }
 
+// Engine basket is locked when one of its orders has an open hedge.
+bool EngineLocked(const int e)
+  {
+   for(int i = 0; i < g_np; i++)
+      if(g_pos[i].hedge && g_pos[i].eng == e && FindIdx(g_pos[i].parent) >= 0) return true;
+   return false;
+  }
+
+// An order of engine e on side d is already clearly against us (no averaging down).
+bool SameDirAgainst(const int e, const int d)
+  {
+   double lim = (e == ENG_SCALP) ? 0.3 * g_hedgeDist : 0.5 * AMi(e).atr;
+   for(int i = 0; i < g_np; i++)
+     {
+      if(g_pos[i].eng != e || g_pos[i].hedge || g_pos[i].dir != d) continue;
+      double adv = (d > 0) ? g_pos[i].open - Bid() : Ask() - g_pos[i].open;
+      if(adv >= lim) return true;
+     }
+   return false;
+  }
+
 bool SameDirScalpLoser(const int d)
   {
    for(int i = 0; i < g_np; i++)
@@ -1298,6 +1321,10 @@ void TryEntry(const int e)
    if(!s.ok) { dir = -1; Evaluate(e, -1, s); }
    if(!s.ok) { g_entryState[e] = "waiting for setup"; return; }
 
+   if(EngineLocked(e))
+     { g_entryState[e] = "basket locked by hedge - no new entry"; return; }
+   if(SameDirAgainst(e, dir))
+     { g_entryState[e] = "same side already against - no averaging"; return; }
    if(e == ENG_SCALP && s.fastOnly && SameDirScalpLoser(dir))
      { g_entryState[e] = "EMA scalp skipped (same side in loss)"; return; }
 
