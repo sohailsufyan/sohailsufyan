@@ -565,6 +565,7 @@ Screenshots: `img/idea15_m1_downtrend_ema50_pullback.jpg`, `img/idea15_m1_uptren
 3. **Bear flag box (11:00–11:40):** tezi se girne ke baad EMA 50 ke neeche chhota range box → box ke neeche break = sell continuation
 
 ### Rules (draft)
+- **EMAs:** 9, 21, 50, 200 (M1)
 - **Trend (M1):** UP = EMA 50 > EMA 200, dono upar slope, price EMA 50 ke upar. DOWN = ulta. **Sirf trend direction me trade – counter-trend kabhi nahi**
 - **No trade:** price EMA 50 aur 200 ke beech, EMAs flat / cross ho rahe, ya price EMA 200 tak wapas aa gaya (chart 2 ka end)
 - **Entry 1 – EMA 50 pullback:** price EMA 50 tak aaye / touch kare + M1 rejection candle (trend direction me close) → entry
@@ -583,6 +584,24 @@ Screenshots: `img/idea15_m1_downtrend_ema50_pullback.jpg`, `img/idea15_m1_uptren
 - **Smart DCA:** sirf trend zinda ho (EMA 50 > 200 abhi bhi) aur price EMA 200 zone tak pullback + rejection; max DCA + lot caps
 - **Hedge / recovery:** EMA 50 EMA 200 ko against cross kare (trend palta) → 50% hedge → smart recovery (GoldSMC engine)
 - **Trades kaafi aayenge** – max trades per hour/day, spread filter, news 15/15, ek pullback par sirf 1 entry
+
+### EMA 9 / 21 – strong trend entries (user: "specially trend me trade lega")
+- **Strong trend:** EMA 9 > 21 > 50 > 200 (buy) ya 9 < 21 < 50 < 200 (sell), sab same slope
+- Strong trend me pullback EMA 50 tak aata hi nahi → **entry EMA 9 / 21 pullback par:** price EMA 9–21 zone tak aaye + M1 rejection candle trend direction me close
+- EMA 9 / 21 cross trend direction me (50 / 200 ke saath) = trend restart → entry
+- EMA 9 / 21 against cross = momentum khatam → naya entry nahi, runner trail EMA 21 ke peeche (sirf profit me)
+- Normal trend (sirf 50 > 200) me entry EMA 50 pullback par hi (upar wale rules)
+
+### High probability trade – lot aur legs user ke haath me (alag inputs)
+- **High probability** = sab align: M1 strong trend (9>21>50>200) + H1 same + H4 same + level (fib / POC / HTF) + no chop
+- Inputs (user khud set karega):
+  - `InpHPLotMult` – high probability trade ka lot multiplier (jaise 1.0 / 1.5 / 2.0 / 3.0 x normal lot)
+  - `InpHPLegs` – kitne legs (positions) kholne hain (jaise 1–5)
+  - `InpHPLegStepUSD` – legs ke beech doori ($) – 0 = sab ek saath; > 0 = har leg agle pullback par (trend ke saath scale-in)
+  - `InpHPMaxLots` – high probability setup ke total lots ka cap
+- Normal setup = 1 leg, normal lot; half setup (H4 against / neutral) = 1 leg, half lot
+- Har leg ka apna partial-close / trail; basket (sab legs) net profit me band ho sakta hai
+- Panel par: "HP setup: 3 legs x 1.5 lot" jaisa dikhega
 
 ### Chop market me trade nahi (user: "chop market me trade ni – ye kaise hoga?")
 Har vote = 1. **2 ya zyada votes = CHOP → naya trade aur DCA band** (khule trades ka trailing chalta rahega)
