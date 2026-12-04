@@ -551,6 +551,38 @@ phir naya low: -61, -78, -61, -134, -149 $ ki moves.)
 
 ---
 
+## Idea 15: M1 EMA Trend-Follow – sirf trend ki direction me trade  📝 NOTED (abhi banana nahi)
+
+User: "Dekho 1 min hai. Sirf buy lo uptrend me, sirf sell lo downtrend me."
+Screenshots: `img/idea15_m1_downtrend_ema50_pullback.jpg`, `img/idea15_m1_uptrend_ema50_pullback.jpg`, `img/idea15_m1_bear_flag_box.jpg`
+(XAUUSD M1, EMA 50 lal, EMA 200 neela)
+
+### Charts me kya dikha
+1. **Downtrend (06:30–11:00):** upar range box → price box ke neeche toota, EMA 50 EMA 200 ke neeche cross → poora din price lal EMA ke neeche;
+   har pullback lal EMA 50 tak (jaise 10:00) → rejection → naya low. ~$90 ki move
+2. **Uptrend (15:00–19:30):** EMA 50 > EMA 200, pullbacks lal EMA tak (~17:00) → buy → naya high.
+   End me price neele EMA 200 tak wapas aaya = trend kamzor (yahan naya buy nahi)
+3. **Bear flag box (11:00–11:40):** tezi se girne ke baad EMA 50 ke neeche chhota range box → box ke neeche break = sell continuation
+
+### Rules (draft)
+- **Trend (M1):** UP = EMA 50 > EMA 200, dono upar slope, price EMA 50 ke upar. DOWN = ulta. **Sirf trend direction me trade – counter-trend kabhi nahi**
+- **No trade:** price EMA 50 aur 200 ke beech, EMAs flat / cross ho rahe, ya price EMA 200 tak wapas aa gaya (chart 2 ka end)
+- **Entry 1 – EMA 50 pullback:** price EMA 50 tak aaye / touch kare + M1 rejection candle (trend direction me close) → entry
+- **Entry 2 – Flag / box breakout:** trend me chhota consolidation box (N candles, range < ATR x k) → trend direction me box break close → entry
+- **Entry 3 – Trend start:** range box toote + EMA 50/200 cross same direction (chart 1 ka start) → pehli entry (half lot)
+- **Optional HTF filter (Idea 14 tiered):** H1/H4 bhi same direction = full lot, neutral = half lot, against = skip
+- **Exit (no SL / no TP – user rule):** profit me trail EMA 50 ke peeche ya last M1 swing ke peeche; partial close $ caps (v1.01 jaisa);
+  M1 EMA 50 ka against close = runner band (sirf profit me)
+- **Smart DCA:** sirf trend zinda ho (EMA 50 > 200 abhi bhi) aur price EMA 200 zone tak pullback + rejection; max DCA + lot caps
+- **Hedge / recovery:** EMA 50 EMA 200 ko against cross kare (trend palta) → 50% hedge → smart recovery (GoldSMC engine)
+- **Trades kaafi aayenge** – max trades per hour/day, spread filter, news 15/15, ek pullback par sirf 1 entry
+
+### Dhyan
+- Gold_M1_HedgeFund_Scalper (1001/2002/3003) bhi M1 par hai – naya magic, aur dono milakar ek direction me lot cap
+- Idea 14 ka **M1 entry engine** yahi ban sakta hai (H4 direction + H1 levels + M1 EMA trend entry), ya alag M1 trend EA – user decide karega
+
+---
+
 ## Pending ideas (pichli baat-cheet se)
 - **RecoveryHedgeManager chop filter** – range market (ADX kam / H1 range ke andar) me naya hedge / hedge DCA na khule (Strategy Book improvement #5)
 - Scalper lot 7 ya kam rakhna (10–20 lot par range day me bada DD)
