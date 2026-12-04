@@ -570,7 +570,14 @@ Screenshots: `img/idea15_m1_downtrend_ema50_pullback.jpg`, `img/idea15_m1_uptren
 - **Entry 1 – EMA 50 pullback:** price EMA 50 tak aaye / touch kare + M1 rejection candle (trend direction me close) → entry
 - **Entry 2 – Flag / box breakout:** trend me chhota consolidation box (N candles, range < ATR x k) → trend direction me box break close → entry
 - **Entry 3 – Trend start:** range box toote + EMA 50/200 cross same direction (chart 1 ka start) → pehli entry (half lot)
-- **Optional HTF filter (Idea 14 tiered):** H1/H4 bhi same direction = full lot, neutral = half lot, against = skip
+- **HTF filter (user ne chuna – H1 filter, H4 sirf lot size):**
+  | M1 trend | H1 | H4 | Trade | Lot |
+  |---|---|---|---|---|
+  | ✅ | same | same | ✅ | Full |
+  | ✅ | same | neutral / against | ✅ | Half |
+  | ✅ | against | – | ❌ | – |
+  - Wajah: H4 + H1 dono zaroori karne se trade lagbhag aadhe (backtest se confirm karna) aur chart 2 jaisi H4-against ~$90 move chhoot jaati; H1 filter se wo half lot par pakdi jaati
+  - H1 trend = H1 EMA 50 vs 200 + price side + H1 structure (HH/HL ya LH/LL)
 - **Exit (no SL / no TP – user rule):** profit me trail EMA 50 ke peeche ya last M1 swing ke peeche; partial close $ caps (v1.01 jaisa);
   M1 EMA 50 ka against close = runner band (sirf profit me)
 - **Smart DCA:** sirf trend zinda ho (EMA 50 > 200 abhi bhi) aur price EMA 200 zone tak pullback + rejection; max DCA + lot caps
