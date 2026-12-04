@@ -382,9 +382,16 @@ Panel par module + trigger wise trades / win % / fail % / net $. Experts log me 
 
 ---
 
-# GoldM1TrendEA v1.00 – M1 EMA trend-follow (XAUUSD) – Idea 15
+# GoldM1TrendEA v1.01 – M1 EMA trend SCALPER (XAUUSD) – Idea 15
 
 File: `Experts/GoldM1TrendEA.mq5` | Preset: `Presets/GoldM1Trend_Default.set` | Magic **7007**
+
+**v1.01 – PURE SCALPING (user: "pure scalping ye strategy par", ~30 trades/hour target – rule nahi):**
+- Naya **SC** entry: EMA 9 > 21 > 50, candle EMA 9 tak dip karke trend direction me close → har M1 close par entry ho sakti hai
+- Quick exits (virtual, sirf profit me): BE $0.8 (+$0.1), trailing $1 ke baad $0.5 (momentum khatam → $0.3), partial off
+- `InpScalpTPUSD` – fixed quick profit close ($ move, virtual), default 0 = off
+- 1 candle gap, 60 trades/hour, trades/day limit off, 30 open, 30 lots, spread 40 pts, handover $2, daily-min-1-trade off
+- HP setup (legs x lot) same
 
 **Kya karta hai:** sirf M1 trend ki direction me trade – uptrend me sirf BUY, downtrend me sirf SELL.
 - **M1 trend:** EMA 50 > EMA 200 + EMA 50 upar jhuka = UP (ulta = DOWN). **Strong:** EMA 9 > 21 > 50 > 200

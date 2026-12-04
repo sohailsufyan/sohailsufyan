@@ -1,7 +1,11 @@
 //+------------------------------------------------------------------+
 //|                                              GoldM1TrendEA.mq5   |
-//|  XAUUSD M1 EMA 9/21/50/200 trend-follow (Idea 15)                 |
+//|  XAUUSD M1 EMA 9/21/50/200 trend SCALPER (Idea 15)                |
 //+------------------------------------------------------------------+
+//  v1.01 PURE SCALPING: SC entry (micro pullback to EMA9 in a 9>21>50 trend, every M1 close),
+//        quick virtual exits (BE $0.8, trail $0.5 after $1), 1 candle between entries, up to 60 trades/hour,
+//        30 open trades, spread 40 pts, daily-min-1-trade off. HP setup (legs x lot) unchanged.
+//        Optional InpScalpTPUSD = virtual quick profit close (0 = off, no TP on broker).
 //  WHAT IT DOES
 //  - Trades ONLY with the M1 trend: buys in an M1 uptrend, sells in an M1 downtrend.
 //      M1 up   = EMA50 > EMA200 and EMA50 sloping up   (down = mirror)
@@ -12,6 +16,7 @@
 //      P50  normal trend: pullback to EMA50 + rejection candle (close back on the trend side)
 //      BOX  small consolidation box (flag) inside the trend, close breaks it in trend direction
 //      TS   trend start: range box breaks + fresh EMA50/200 cross the same way (half lot)
+//      SC   scalp: EMA9 > 21 > 50, candle dips to EMA9 and closes back above it in trend direction
 //  - H1 filter: H1 trend (close vs EMA50 vs EMA200) must agree.
 //    H4 lot tier: H4 agrees = full lot, H4 neutral / against = half lot.
 //  - Chop filter (votes, >= InpChopVotes = no new trades): EMA50/200 gap small, EMA50 flat,
@@ -39,7 +44,7 @@
 //  Works on any chart timeframe (reads M1 / M5 / H1 / H4 itself). Server time for sessions.
 //+------------------------------------------------------------------+
 #property copyright   "sohailsufyan"
-#property version     "1.00"
+#property version     "1.01"
 #property description "XAUUSD M1 EMA 9/21/50/200 trend-follow. H1 filter, H4 lot tier, HP legs, chop filter."
 #property description "No SL / no TP. Never closes in loss - losers go to RecoveryHedgeManager (add magic 7007)."
 
@@ -75,8 +80,9 @@ input bool   InpUseP21         = true;     // Entry: strong trend pullback to EM
 input bool   InpUseX921        = true;     // Entry: EMA9/21 cross with the trend
 input bool   InpUseP50         = true;     // Entry: pullback to EMA50
 input bool   InpUseBox         = true;     // Entry: flag / box breakout
-input int    InpBoxBars        = 10;       // Box: candles
+input int    InpBoxBars        = 6;        // Box: candles
 input double InpBoxATR         = 3.0;      // Box: range < ATR M1 x this
+input bool   InpUseSC          = true;     // Entry: SCALP micro pullback to EMA9 (9 > 21 > 50)
 input bool   InpUseTS          = true;     // Entry: trend start (range break + EMA50/200 cross)
 input int    InpTSBoxBars      = 30;       // Trend start: range candles before the cross
 input double InpTSBoxATR5      = 2.5;      // Trend start: range < ATR M5 x this
@@ -111,33 +117,34 @@ input bool   InpDrawLevels     = true;     // Draw levels near price
 input double InpDrawRangeUSD   = 40.0;     // Draw levels within this $ of price
 
 input group "Smart trailing - only in profit (no SL / no TP)"
-input double InpBEStartUSD     = 3.0;      // BE lock after this $ move in profit
-input double InpBELockUSD      = 0.5;      // BE lock at entry + this $
-input bool   InpUsePartial     = true;     // Partial close ON
-input double InpPartialUSD     = 5.0;      // Partial close at this $ move
-input double InpPartialPct     = 40.0;     // Partial close %
-input double InpTrailStartUSD  = 5.0;      // Trailing starts after this $ move
-input double InpTrailUSD       = 3.0;      // Trailing distance ($)
-input double InpTightTrailUSD  = 1.5;      // Trailing distance when EMA9 crosses EMA21 against ($)
+input double InpBEStartUSD     = 0.8;      // BE lock after this $ move in profit
+input double InpBELockUSD      = 0.1;      // BE lock at entry + this $
+input bool   InpUsePartial     = false;    // Partial close ON
+input double InpPartialUSD     = 1.5;      // Partial close at this $ move
+input double InpPartialPct     = 50.0;     // Partial close %
+input double InpTrailStartUSD  = 1.0;      // Trailing starts after this $ move
+input double InpTrailUSD       = 0.5;      // Trailing distance ($)
+input double InpTightTrailUSD  = 0.3;      // Trailing distance when EMA9 crosses EMA21 against ($)
 input double InpMinProfitUSD   = 1.0;      // Close only if position net profit >= this (money $)
+input double InpScalpTPUSD     = 0.0;      // Quick profit close at this $ move (virtual, only in profit, 0 = off)
 
 input group "Recovery hand-over (RecoveryHedgeManager)"
-input double InpHandoverUSD    = 3.0;      // Price $ against -> EA stops managing, recovery manager takes it
+input double InpHandoverUSD    = 2.0;      // Price $ against -> EA stops managing, recovery manager takes it
 input bool   InpNoNewSideInRecovery = true; // No new trade on a side with a handed-over trade
 
 input group "Limits"
-input int    InpMaxSpreadPts   = 50;       // Max spread (points)
-input int    InpMaxOpen        = 10;       // Max open trades (this EA)
-input double InpMaxOwnLots     = 20.0;     // Max open lots (this EA)
-input int    InpMaxTradesDay   = 20;       // Max new trades per day (legs count, 0 = off)
-input int    InpMaxTradesHour  = 4;        // Max new trades per hour (0 = off)
-input int    InpMinBarsBetween = 5;        // Min M1 candles between entries on one side
+input int    InpMaxSpreadPts   = 40;       // Max spread (points)
+input int    InpMaxOpen        = 30;       // Max open trades (this EA)
+input double InpMaxOwnLots     = 30.0;     // Max open lots (this EA)
+input int    InpMaxTradesDay   = 0;        // Max new trades per day (legs count, 0 = off)
+input int    InpMaxTradesHour  = 60;       // Max new trades per hour (0 = off)
+input int    InpMinBarsBetween = 1;        // Min M1 candles between entries on one side
 input double InpMaxAcctDirLots = 0.0;      // Max lots one direction, ALL magics on symbol (0 = off)
 input double InpMaxFloatDDPct  = 30.0;     // No new trades when account floating loss > this % of balance (0 = off)
 input double InpMinMarginLevel = 300.0;    // No new trades below this margin level % (0 = off)
 
 input group "Daily min 1 trade"
-input bool   InpMinOneTrade    = true;     // No trade yet today -> allow H1 neutral (half lot)
+input bool   InpMinOneTrade    = false;    // No trade yet today -> allow H1 neutral (half lot)
 input int    InpMinTradeHour   = 16;       // ... from this server hour
 
 input group "Session and news"
@@ -671,7 +678,7 @@ string Gate(const int dir, const double lots, const int legs)
    if(InpMaxTradesDay > 0 && g_tradesToday + legs > InpMaxTradesDay) return "max trades today";
    if(InpMaxTradesHour > 0 && g_tradesHour + legs > InpMaxTradesHour) return "max trades this hour";
    int d = (dir > 0 ? 0 : 1);
-   if(g_lastEntry[d] > 0 && TimeCurrent() - g_lastEntry[d] < InpMinBarsBetween * 60) return "too soon after last entry";
+   if(g_lastEntry[d] > 0 && (iTime(_Symbol, PERIOD_M1, 0) - g_lastEntry[d]) / 60 < InpMinBarsBetween) return "too soon after last entry";
    int cnt, hand; double ol, pl; bool rb, rs;
    OwnStats(cnt, ol, pl, hand, rb, rs);
    if(cnt + legs > InpMaxOpen) return "max open trades";
@@ -737,6 +744,11 @@ string Trigger(const int dir, const bool strong)
          if(dir > 0 && ll > e50[1] - tol && r[1].close > hh && bull) return "BOX";
          if(dir < 0 && hh < e50[1] + tol && r[1].close < ll && bear) return "BOX";
         }
+     }
+   if(InpUseSC)
+     {
+      if(dir > 0 && e9[1] > e21[1] && e21[1] > e50[1] && r[1].low <= e9[1] + tol && r[1].close > e9[1] && bull) return "SC";
+      if(dir < 0 && e9[1] < e21[1] && e21[1] < e50[1] && r[1].high >= e9[1] - tol && r[1].close < e9[1] && bear) return "SC";
      }
    return "";
   }
@@ -816,7 +828,7 @@ void Entries()
         {
          g_hpLeft--; g_hpLast = px; g_hpLots += got;
          CountTrade(1);
-         g_lastEntry[dir > 0 ? 0 : 1] = TimeCurrent();
+         g_lastEntry[dir > 0 ? 0 : 1] = iTime(_Symbol, PERIOD_M1, 0);
          g_lastSig = "HP leg " + side + " " + sig;
          g_hpNote = StringFormat("HP %s: %.2f lots, %d legs left", side, g_hpLots, g_hpLeft);
          Notify(StringFormat("HP leg %s %s %.2f lots @%s", side, sig, got, DoubleToString(px, _Digits)));
@@ -844,7 +856,7 @@ void Entries()
         }
       if(opened == 0) return;
       CountTrade(opened);
-      g_lastEntry[dir > 0 ? 0 : 1] = TimeCurrent();
+      g_lastEntry[dir > 0 ? 0 : 1] = iTime(_Symbol, PERIOD_M1, 0);
       g_hpDir = dir; g_hpLeft = legs - opened; g_hpLast = px; g_hpLots = got;
       g_lastSig = "HP " + side + " " + sig + " @" + lv;
       g_hpNote = StringFormat("HP %s: %d legs x %.2f = %.2f lots (%d left)", side, opened, lot, got, g_hpLeft);
@@ -860,7 +872,7 @@ void Entries()
    double got = OpenLots(dir, lots, InpComment + " " + side + " " + sig + " " + tier);
    if(got <= 0.0) return;
    CountTrade(1);
-   g_lastEntry[dir > 0 ? 0 : 1] = TimeCurrent();
+   g_lastEntry[dir > 0 ? 0 : 1] = iTime(_Symbol, PERIOD_M1, 0);
    g_lastSig = side + " " + sig + " " + tier;
    g_lastGate = "-";
    Notify(StringFormat("%s %s (%s) %.2f lots @%s", (dir > 0 ? "BUY" : "SELL"), sig, tier, got, DoubleToString(px, _Digits)));
@@ -893,6 +905,12 @@ void ManageTrades()
          GVSet(GVKey("H", t), 1.0);
          Notify(StringFormat("#%I64u %s handed over to recovery manager ($%.2f against)", t, (buy ? "BUY" : "SELL"), -fav));
          continue;
+        }
+
+      if(InpScalpTPUSD > 0.0 && fav >= InpScalpTPUSD && pl >= InpMinProfitUSD)
+        {
+         if(trade.PositionClose(t)) { Notify(StringFormat("#%I64u scalp profit %.2f", t, pl)); continue; }
+         Print("Close failed: ", trade.ResultRetcodeDescription());
         }
 
       string kL = GVKey("L", t), kP = GVKey("P", t);
@@ -1022,7 +1040,7 @@ void Panel()
    OwnStats(cnt, lots, pl, hand, rb, rs);
    string lvB = "", lvS = "";
    bool nb = NearLevel(1, lvB), ns = NearLevel(-1, lvS);
-   string s = "GoldM1TrendEA v1.00  magic " + IntegerToString(InpMagic) + (g_paused ? "   [PAUSED]" : "") + "\n";
+   string s = "GoldM1TrendEA v1.01 SCALPER  magic " + IntegerToString(InpMagic) + (g_paused ? "   [PAUSED]" : "") + "\n";
    s += "M1: " + Dir(g_m1) + (g_strongUp ? " (STRONG up 9>21>50>200)" : (g_strongDn ? " (STRONG down)" : "")) +
         "   H1: " + Dir(g_h1) + "   H4: " + Dir(g_h4) + "\n";
    s += "Chop: " + (g_chop ? "YES - " : "no - ") + g_chopWhy + StringFormat("   ATR M1 %.2f  ADX M5 %.0f", g_atr1, g_adx5) + "\n";
