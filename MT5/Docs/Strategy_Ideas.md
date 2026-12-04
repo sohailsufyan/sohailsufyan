@@ -595,13 +595,13 @@ Screenshots: `img/idea15_m1_downtrend_ema50_pullback.jpg`, `img/idea15_m1_uptren
 ### High probability trade – lot aur legs user ke haath me (alag inputs)
 - **High probability** = sab align: M1 strong trend (9>21>50>200) + H1 same + H4 same + level (fib / POC / HTF) + no chop
 - Inputs (user khud set karega):
-  - `InpHPLotMult` – high probability trade ka lot multiplier (jaise 1.0 / 1.5 / 2.0 / 3.0 x normal lot)
-  - `InpHPLegs` – kitne legs (positions) kholne hain (jaise 1–5)
+  - `InpHPLegs` – **legs = trades ki ginti** (user confirmed) – kitne trades kholne hain (jaise 1–5)
+  - `InpHPLotPerLeg` – **har leg ka fixed lot, jo user bharega** (jaise 1.0 → har leg 1 lot; 3 legs x 1.0 = 3 lot total)
   - `InpHPLegStepUSD` – legs ke beech doori ($) – 0 = sab ek saath; > 0 = har leg agle pullback par (trend ke saath scale-in)
   - `InpHPMaxLots` – high probability setup ke total lots ka cap
 - Normal setup = 1 leg, normal lot; half setup (H4 against / neutral) = 1 leg, half lot
 - Har leg ka apna partial-close / trail; basket (sab legs) net profit me band ho sakta hai
-- Panel par: "HP setup: 3 legs x 1.5 lot" jaisa dikhega
+- Panel par: "HP setup: 3 legs x 1.0 lot = 3.0 lot" jaisa dikhega
 
 ### Chop market me trade nahi (user: "chop market me trade ni – ye kaise hoga?")
 Har vote = 1. **2 ya zyada votes = CHOP → naya trade aur DCA band** (khule trades ka trailing chalta rahega)
