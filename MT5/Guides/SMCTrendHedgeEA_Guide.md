@@ -46,6 +46,11 @@ EA symbol ka naam padh ke khud Gold ya BTC setting le leta hai.
   lagbhag breakeven pe band (max spread jitna kharcha), taaki lock ka loss jama na ho. Phir 15 min (scalp) /
   4 ghante (swing) tak trend direction me ek re-entry allowed, comment me `TRAP` likha aayega.
   Naya hedge tabhi jab price phir se poori hedge distance ulta jaye.
+- **Hedge trail + trend re-capture (v1.04):**
+  - Hedge pehle target pe band nahi hota — tight trail karke move ke saath chalta hai (jitna trend, utna profit).
+  - Market palte → hedge profit me bahar (trail hit / reversal candle / unlock), profit ka hissa original ka loss kam karta hai.
+  - Uske baad market phir original direction me jaye aur koi setup mile → re-entry (15 min scalp / 4 h swing), comment `TRAP`.
+  - Lock ab sirf us side pe: hedged order ki side pe nayi entry nahi, lekin naye trend (hedge side) me entry allowed.
 - **Hedge:** ek order ka ek hi hedge (hedge ka hedge nahi). Swing hedge sirf H4 structure toot ne pe.
   Unlock: bias original ke saath ho + confirmation candle → hedge profit me band.
 - **Gold Friday 21:00 (server time) ke baad:** nayi entry nahi, profit wale book.

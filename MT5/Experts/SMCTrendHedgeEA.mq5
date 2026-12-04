@@ -56,8 +56,13 @@
 //  HEDGE / RECOVERY (hedge lot = same lot as the protected order)
 //   Scalp: price InpGoldHedgeUSD / InpBTCHedgeUSD against the order -> hedge.
 //   Swing: H1 close beyond the last H4 swing low (buy) / high (sell) -> hedge.
-//   While an engine has an open hedge it takes no new entries (basket locked),
-//   and it never adds on a side whose order is already against it (no averaging).
+//   While an order is hedged its side takes no new entries (locked); entries
+//   with the new trend (hedge side) stay allowed. It never adds on a side
+//   whose order is already against it (no averaging).
+//   v1.04: a hedge is not booked at the first target - it trails tight and
+//   rides the move. When the market turns and the hedge is booked in profit,
+//   one re-entry in the original order's direction is allowed (15 min scalp /
+//   4 h swing) as soon as a setup appears, comment "TRAP".
 //   Trap: if price comes back and the trend resumes for the original order,
 //   the hedge is closed near breakeven (max ~spread cost) and one re-entry in
 //   the trend is allowed for 15 min (scalp) / 4 h (swing), comment "TRAP".
@@ -78,7 +83,7 @@
 //   Nothing here guarantees profit.
 //+------------------------------------------------------------------+
 #property copyright "SMCTrendHedgeEA"
-#property version   "1.03"
+#property version   "1.04"
 #property description "Gold + BTC: SMC multi-strategy scalping (M1) + swing (H1), same-lot hedge, smart recovery, profit-only exits."
 
 #include <Trade/Trade.mqh>
@@ -813,10 +818,16 @@ int CountUnhedged(void)
   }
 
 // Engine basket is locked when one of its orders has an open hedge.
-bool EngineLocked(const int e)
+// Locked = a hedged order of this engine on side d. Only that side is blocked:
+// entries with the new trend (the hedge side) stay allowed.
+bool EngineLocked(const int e, const int d)
   {
    for(int i = 0; i < g_np; i++)
-      if(g_pos[i].hedge && g_pos[i].eng == e && FindIdx(g_pos[i].parent) >= 0) return true;
+     {
+      if(!g_pos[i].hedge || g_pos[i].eng != e) continue;
+      int pi = FindIdx(g_pos[i].parent);
+      if(pi >= 0 && g_pos[pi].dir == d) return true;
+     }
    return false;
   }
 
@@ -931,6 +942,13 @@ bool BookPosition(const int i, const bool pairing, const string why)
    PrintFormat("Booked #%I64u %s %.2f net %.2f (%s)", w.ticket, (w.dir > 0 ? "BUY" : "SELL"), w.vol, w.net, why);
    if(w.hedge && w.parent > 0)                          // fresh move needed before the next hedge
       GVSet(w.parent, "R", (w.dir > 0) ? Ask() : Bid()); // parent is the opposite side
+   if(w.hedge && w.net > 0.0)                           // hedge out in profit: market turned,
+     {                                                  // re-enter if a setup comes back in the
+      g_trapDir[w.eng]   = -w.dir;                      // original order's direction
+      g_trapUntil[w.eng] = TimeCurrent() + ((w.eng == ENG_SCALP) ? 15 * 60 : 4 * 3600);
+      PrintFormat("Hedge #%I64u booked in profit - re-entry %s allowed if a setup appears",
+                  w.ticket, (w.dir > 0 ? "SELL" : "BUY"));
+     }
    ReadPositions();
    if(!pairing) return true;
 
@@ -1326,8 +1344,8 @@ void TryEntry(const int e)
    if(!s.ok) { dir = -1; Evaluate(e, -1, s); }
    if(!s.ok) { g_entryState[e] = "waiting for setup"; return; }
 
-   if(EngineLocked(e))
-     { g_entryState[e] = "basket locked by hedge - no new entry"; return; }
+   if(EngineLocked(e, dir))
+     { g_entryState[e] = "this side locked by hedge - no new entry"; return; }
    bool trapRe = (g_trapDir[e] == dir && TimeCurrent() < g_trapUntil[e]);
    if(!trapRe && SameDirAgainst(e, dir))
      { g_entryState[e] = "same side already against - no averaging"; return; }
@@ -1494,8 +1512,8 @@ bool ManageTrailing(const bool scalpBar, const bool swingBar)
          double tgt = NextTarget(e, pd, g_pos[i].open + pd * 0.3 * atr);
          if(tgt > 0.0 && ((pd > 0 && price >= tgt) || (pd < 0 && price <= tgt)))
            {
-            if(e == ENG_SCALP) return BookPosition(i, true, "liquidity target");
-            k = MathMin(k, 0.5);                       // swing: squeeze, trail tight at targets
+            if(e == ENG_SCALP && !g_pos[i].hedge) return BookPosition(i, true, "liquidity target");
+            k = MathMin(k, (e == ENG_SCALP) ? 0.3 : 0.5); // hedge / swing: keep riding, trail tight
            }
         }
 

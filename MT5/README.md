@@ -327,5 +327,5 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 - **Entries:** 8 SMC/price-action strategies (sweep+MSS, origin OB, FVG, Fib/OTE, breakout-retest, 3-candle,
   key level/volume profile, EMA 9/21/50), high-probability setups use lot × 5
 - **Exit:** profit only – smart trailing, liquidity/level booking, group exit, pairing recovery; no SL/TP
-- **Hedge:** same lot, Gold $3 / BTC $100 (scalp), H4 structure break (swing), one hedge per order
+- **Hedge:** same lot, Gold $3 / BTC $100 (scalp), H4 structure break (swing), one hedge per order; hedge trails the move, and after it is booked in profit a re-entry in the original direction is allowed (v1.04)
 - **Protection:** Legs cap, Max DD % close-all + stop, spread filter
