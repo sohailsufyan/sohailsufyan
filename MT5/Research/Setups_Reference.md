@@ -176,3 +176,34 @@ candle pehli ko poora engulf kare). Naya kuch nahi, notes section 9 me hain.
 20. Reversal types: accumulation, V-shape, sweep-the-sweep, failure.
 21. Volume failure (high volume par push nahi) + price-action edge (imbalance level retest).
 22. Chart patterns: flag, pennant, triangles, cup & handle, scallop, measured move, H&S, double/diamond bottom.
+
+## 16. Naye setups (images 42–48) – har ek alag strategy, koi bhi mile to trade
+| # | Image | Setup |
+|---|---|---|
+| 42 | `42_gold_1h_key_levels_3m_wo_4h_open_dsr.jpg` | Gold 1H: **4H open** ke upar hold + **D SR** (daily support/resistance) se bounce → buy, target **WO** (weekly open) aur **3M** level. Naye levels: **4H open, Weekly open, Daily SR** |
+| 43 | `43_gold_h1_m15_bsl_sweep_mss_fvg_sell.jpg` | Gold H1→M15: BSL ke upar sweep → MSS → FVG retest pe sell → target SSL |
+| 44 | `44_gold_h1_m15_bsl_ob_fvg_sell.jpg` | Gold H1→M15: BSL sweep, $$ (EQL liquidity) le ke upar jaana, bearish OB + FVG pe sell, target neeche ki liquidity |
+| 45 | `45_guide_chart_patterns_sr.jpg` | Reversal (double top/bottom, H&S, inverse H&S, rising/falling wedge), continuation (wedge, rectangle, pennant), bilateral (asc/desc/sym triangle). **Trigger = breakout, entry = retest.** Bada TF = zyada reliable. S/R: horizontal, trendline, dynamic (EMA), structure flip |
+| 46 | `46_guide_candlestick_patterns_all.jpg` | Saare bullish/bearish candle patterns: hammer, engulfing, piercing, morning star, harami, belt hold, three line strike, kicking, tasuki gap, rising/falling three methods, hanging man, shooting star, dark cloud, evening star, tower top/bottom, advance block. **Candle close ka wait** |
+| 47 | `47_guide_candle_context_wicks_ema.jpg` | Context zaroori: candle ko location (S/R, EMA) ke saath dekho. Bade candle = strong trend, trend ke end me chhote candle = kamzori. Key level pe lambe wick = rejection. Evening star + MA rejection = sell |
+| 48 | `48_guide_ema50_ema200_rules.jpg` | EMA50/200: golden cross (50 upar) / death cross (50 neeche) swing bias ke liye; price EMA200 ke upar = uptrend filter; EMA resistance se support ban jaata hai; steep EMA = strong trend |
+
+(`26` wala QM cheat sheet dobara aaya tha – already saved.)
+
+## 17. Mindset (images 49–55)
+- **21 rules:** plan follow karo feelings nahi, discipline > intelligence, chhota loss = strength, trade jo dikhe
+  wo (hope nahi), **zabardasti trade se miss karna behtar**, revenge nahi, risk pehle – profit baad me,
+  "market impatient se patient ko paisa deta hai".
+- **7 habits:** capital pehle bachao, weekend review, sirf apna edge trade karo, journal, backtest, kab trade
+  nahi karna wo jaano, stats track karo.
+- Discipline trades jitata hai, consistency game jitati hai. 0% focus money, **100% focus risk**.
+  Calculated risk, all-in nahi. Retracement se mat daro – price seedhi line me nahi chalta.
+  Opportunity na ho to **wait**, FOMO nahi, rules nahi todne.
+
+**EA ke liye matlab:** Max DD ON, lot capital ke hisaab se, har trade ka tag + stats (kaunsa setup jeet raha),
+setup na ho to trade nahi – par setup bane to bina extra shart turant trade.
+
+## Todo (images 42–48 se)
+23. Naye key levels: **4H open, Weekly open (WO), Daily SR** – target + reaction setup.
+24. Candle pattern library poori (section 46 ki list) as confirmation / standalone at level.
+25. EMA50/200 golden/death cross + EMA200 trend filter (score), EMA flip (resistance→support) setup.
