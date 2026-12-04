@@ -551,7 +551,9 @@ phir naya low: -61, -78, -61, -134, -149 $ ki moves.)
 
 ---
 
-## Idea 15: M1 EMA Trend-Follow – sirf trend ki direction me trade  📝 NOTED (abhi banana nahi)
+## Idea 15: M1 EMA Trend-Follow – sirf trend ki direction me trade  ✅ BUILT – GoldM1TrendEA v1.00 (magic 7007)
+
+> Build notes: apna DCA / hedge NAHI – losing trade $3 against par RecoveryHedgeManager ko (user: "recovery manager me magic add kar denge"). Idea 14 se levels (H1 fib, POC/VAH/VAL, D/W/M OHLC, pivots) sirf HP setup ke liye; RSI / MACD / StochRSI abhi nahi. Normal lot = fixed input.
 
 User: "Dekho 1 min hai. Sirf buy lo uptrend me, sirf sell lo downtrend me."
 Screenshots: `img/idea15_m1_downtrend_ema50_pullback.jpg`, `img/idea15_m1_uptrend_ema50_pullback.jpg`, `img/idea15_m1_bear_flag_box.jpg`

@@ -379,3 +379,26 @@ Panel par module + trigger wise trades / win % / fail % / net $. Experts log me 
 - RecoveryHedgeManager: `InpManageAll=false`, `InpWatchMagics=1001,2002,3003`.
 - MetaEditor me compile karo (F7). Error aaye to screenshot bhejo.
 - Strategy Tester: "Every tick based on real ticks". News filter aur DXY tester me OFF rehte hain.
+
+---
+
+# GoldM1TrendEA v1.00 – M1 EMA trend-follow (XAUUSD) – Idea 15
+
+File: `Experts/GoldM1TrendEA.mq5` | Preset: `Presets/GoldM1Trend_Default.set` | Magic **7007**
+
+**Kya karta hai:** sirf M1 trend ki direction me trade – uptrend me sirf BUY, downtrend me sirf SELL.
+- **M1 trend:** EMA 50 > EMA 200 + EMA 50 upar jhuka = UP (ulta = DOWN). **Strong:** EMA 9 > 21 > 50 > 200
+- **Entries (M1 candle close par):** P21 (strong trend me EMA 9–21 pullback), X921 (EMA 9/21 cross trend me), P50 (EMA 50 pullback + rejection), BOX (flag box breakout), TS (range break + naya EMA 50/200 cross, half lot)
+- **H1 filter:** H1 trend same hona zaroori. **H4:** same = full lot, warna half lot
+- **Chop filter:** EMA gap kam, EMA 50 flat, baar-baar cross, M5 ADX < 20, chhota range – 2+ votes = naya trade nahi
+- **HP setup:** strong M1 + H1 + H4 same + no chop + level (H1 fib 0.5–0.705, pichle din ka POC/VAH/VAL, D/W/M O-H-L-C, daily pivots) → `InpHPLegs` trades x `InpHPLotPerLeg` lot (aap bharoge)
+- **Din me kam se kam 1 trade:** 16:00 (server) tak trade nahi hua → H1 neutral par bhi half lot
+- **No SL / no TP. Loss me kabhi close nahi.** Profit me virtual smart trailing: BE $3 par (+$0.5 lock), partial 40% $5 par, trail $3 (EMA 9/21 ulta cross ho to $1.5)
+- **Losing trade:** $3 against jaate hi EA use chhod deta hai → **RecoveryHedgeManager** sambhalega. Us side naya trade nahi
+- **Buttons:** Pause/Resume, Close profit trades, Close all (sirf net profit me)
+- **Limits:** spread, news 15/15, max 10 open, max 20 lots, 20 trades/day, 4/hour, floating DD 30%, margin level 300%
+
+**Setup:**
+1. RecoveryHedgeManager me `InpWatchMagics` me `7007` jodo (jaise `1001,2002,3003,0,7007`) – ya `InpManageAll = true` rakho
+2. XAUUSD kisi bhi chart TF par lagao (EA khud M1/M5/H1/H4 padhta hai), preset load karo
+3. Pehle demo / Strategy Tester (every tick based on real ticks) – no SL wala system hai, downside EA limit nahi karta
