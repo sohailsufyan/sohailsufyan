@@ -1,0 +1,12 @@
+; SMCTrendHedgeEA v1.00 - BTCUSD chart
+InpMagic=770200
+InpLot=3.00
+InpLegs=20
+InpHighProbMult=5.0
+InpGoldHedgeUSD=3.0
+InpBTCHedgeUSD=100.0
+InpMaxDDPercent=30.0
+InpGoldMaxSpread=0.50
+InpBTCMaxSpread=30.0
+InpSlippagePoints=50
+InpShowDashboard=true
