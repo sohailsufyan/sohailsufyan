@@ -432,6 +432,7 @@ phir naya low: -61, -78, -61, -134, -149 $ ki moves.)
 8. **Daily kam se kam 1 trade**
 9. **No SL, no TP** (broker par) → exit EA khud karega, sirf profit me
 10. **Smart DCA + smart recovery + hedging**
+11. **M1 trend se entry timing** (user: zyada trades chahiye, bade TF ka full alignment trades kam karega)
 - **H4 = trend + bias**, **H1 = execution**
 
 ### Plan (draft)
@@ -502,6 +503,19 @@ phir naya low: -61, -78, -61, -134, -149 $ ki moves.)
 - SL: rejection wick / zone ke paar + ATR buffer (risk-based lot)
 - TP1: agla HTF level ya leg ka pichla high/low, TP2: fib extension -0.272 / agla level, runner: -0.618 tak H1 structure / EMA trail
 - $ profit-lock caps (BE / TP1 / trail) – v1.01 jaisa
+
+**C2. Timeframe roles + tiered alignment (zyada trades ke liye)**
+- **H4** = sirf direction (kis taraf trade, kis taraf nahi) – har trade ke liye zaroori shart nahi
+- **H1** = levels: fib, POC / HVN, HTF levels, pivots – price inke paas ho tabhi entry
+- **M1** = entry timing: level par M1 trend palte (M1 CHOCH / M1 EMA cross) → entry, H1 close ka intezaar nahi
+- Lot by alignment:
+  | Kya align hai | Trade | Lot |
+  |---|---|---|
+  | H4 bias + H1 level/zone + M1 trend | A+ | Full |
+  | H1 level/zone + M1 trend (H4 neutral) | B | Half |
+  | Sirf M1 trend, koi level nahi | Nahi | – |
+  | H4 bias ke ulta | Nahi (sirf recovery / hedge) | – |
+- M1 noise se bachne ke liye: spread filter, M1 trigger sirf level/zone ke andar, ek zone par max 1–2 entries
 
 **D2. Daily min 1 trade**
 - Din me A/A+ setup na mile to fallback: London/NY session ke baad (jaise server 18:00 tak) best available setup (H4 bias + H1 PA trigger + kam se kam 1 level) **half lot** par
