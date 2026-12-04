@@ -5,6 +5,9 @@ zyada trade ke chance, aur sirf confirmed setups = zyada winning trades.**
 Images `images/` me, video ke frames `videos/` me hain. (Original 2 .mov videos ~53 MB ki thi, repo me
 sirf unke frame sheets rakhe hain.)
 
+> **Ye kya hai:** user ke personally use kiye jaane wale setups aur mindset – learning / reference ke liye.
+> EA me tabhi jodna jab user bole.
+>
 > **USER KA RULE (sabse zaroori):** har setup apne aap me ek **alag, independent strategy** hai.
 > "Ye ho tabhi trade" jaisi extra shart **nahi** lagani. **Koi bhi ek accha setup bane → turant trade.**
 > Kai setup ek saath milein to sirf score / lot (5X) badhega – kisi setup ko dusre ka wait nahi karna.
