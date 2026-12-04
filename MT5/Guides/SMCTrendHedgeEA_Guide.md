@@ -42,6 +42,10 @@ EA symbol ka naam padh ke khud Gold ya BTC setting le leta hai.
   exit. Har booking ka ek hissa sabse bade loser ko kam karne me lagta hai (pairing), net phir bhi plus.
 - **Lock rule (v1.02):** engine me koi hedge khula ho to us engine ki nayi entry band. Jis side ka order pehle se
   ulta chal raha ho (scalp: hedge distance ka 30%), us side pe aur order nahi (averaging nahi).
+- **Trap rule (v1.03):** hedge khulne ke baad market wapas original ke trend me aa jaye (trap), to hedge
+  lagbhag breakeven pe band (max spread jitna kharcha), taaki lock ka loss jama na ho. Phir 15 min (scalp) /
+  4 ghante (swing) tak trend direction me ek re-entry allowed, comment me `TRAP` likha aayega.
+  Naya hedge tabhi jab price phir se poori hedge distance ulta jaye.
 - **Hedge:** ek order ka ek hi hedge (hedge ka hedge nahi). Swing hedge sirf H4 structure toot ne pe.
   Unlock: bias original ke saath ho + confirmation candle → hedge profit me band.
 - **Gold Friday 21:00 (server time) ke baad:** nayi entry nahi, profit wale book.

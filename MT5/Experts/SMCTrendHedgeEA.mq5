@@ -58,6 +58,9 @@
 //   Swing: H1 close beyond the last H4 swing low (buy) / high (sell) -> hedge.
 //   While an engine has an open hedge it takes no new entries (basket locked),
 //   and it never adds on a side whose order is already against it (no averaging).
+//   Trap: if price comes back and the trend resumes for the original order,
+//   the hedge is closed near breakeven (max ~spread cost) and one re-entry in
+//   the trend is allowed for 15 min (scalp) / 4 h (swing), comment "TRAP".
 //   Never a hedge of a hedge. Unlock: when the bias still favours the original
 //   and a confirmation candle appears, the hedge is closed in profit (scalp
 //   also pairs it with part of the original). A new hedge for the same order
@@ -75,7 +78,7 @@
 //   Nothing here guarantees profit.
 //+------------------------------------------------------------------+
 #property copyright "SMCTrendHedgeEA"
-#property version   "1.02"
+#property version   "1.03"
 #property description "Gold + BTC: SMC multi-strategy scalping (M1) + swing (H1), same-lot hedge, smart recovery, profit-only exits."
 
 #include <Trade/Trade.mqh>
@@ -615,6 +618,8 @@ bool     g_grpActive[2];
 double   g_grpPeak[2];
 string   g_lastSignal[2];
 string   g_entryState[2];
+int      g_trapDir[2];      // trap re-entry side after a hedge closed at breakeven
+datetime g_trapUntil[2];
 PosInfo  g_pos[];
 int      g_np = 0;
 
@@ -1323,9 +1328,10 @@ void TryEntry(const int e)
 
    if(EngineLocked(e))
      { g_entryState[e] = "basket locked by hedge - no new entry"; return; }
-   if(SameDirAgainst(e, dir))
+   bool trapRe = (g_trapDir[e] == dir && TimeCurrent() < g_trapUntil[e]);
+   if(!trapRe && SameDirAgainst(e, dir))
      { g_entryState[e] = "same side already against - no averaging"; return; }
-   if(e == ENG_SCALP && s.fastOnly && SameDirScalpLoser(dir))
+   if(!trapRe && e == ENG_SCALP && s.fastOnly && SameDirScalpLoser(dir))
      { g_entryState[e] = "EMA scalp skipped (same side in loss)"; return; }
 
    double lot    = InpLot * (s.high ? InpHighProbMult : 1.0);
@@ -1335,13 +1341,14 @@ void TryEntry(const int e)
    if(g_np + CountUnhedged() + 2 * chunks > InpLegs)
      { g_entryState[e] = StringFormat("legs full (%d/%d, room kept for hedges)", g_np, InpLegs); return; }
 
-   string cmt = (e == ENG_SCALP ? "SC|" : "SW|") + (s.high ? "HP|" : "") + s.tags;
+   string cmt = (e == ENG_SCALP ? "SC|" : "SW|") + (trapRe ? "TRAP|" : "") + (s.high ? "HP|" : "") + s.tags;
    cmt = StringSubstr(cmt, 0, 30);
    if(OpenSplit(g_magic[e], dir, lot, cmt) > 0)
      {
       g_lastSignal[e] = StringFormat("%s %.2f %s%s @%s", (dir > 0 ? "BUY" : "SELL"), lot, (s.high ? "HP " : ""),
                                      s.tags, TimeToString(TimeCurrent(), TIME_MINUTES));
-      g_entryState[e] = "order sent";
+      g_entryState[e] = trapRe ? "trap re-entry sent" : "order sent";
+      if(trapRe) { g_trapDir[e] = 0; g_trapUntil[e] = 0; }
       PrintFormat("%s entry: %s (score %d)", (e == ENG_SCALP ? "Scalp" : "Swing"), g_lastSignal[e], s.conf);
       ReadPositions();
      }
@@ -1395,6 +1402,46 @@ void ManageHedges(const bool swingBar)
   }
 
 // Hedge unlock: bias still with the original and a confirmation candle appears.
+// Trap: the hedge was triggered, then price came back and the trend resumes in
+// the original order's direction. The hedge is closed around breakeven (at most
+// about the spread cost) so no locked loss builds up, and one re-entry in the
+// trend direction is allowed for a short time (comment "TRAP").
+bool ManageTrap(const bool scalpBar, const bool swingBar)
+  {
+   for(int i = 0; i < g_np; i++)
+     {
+      if(!g_pos[i].hedge) continue;
+      int pi = FindIdx(g_pos[i].parent);
+      if(pi < 0) continue;
+      int    e  = g_pos[i].eng;
+      int    pd = g_pos[pi].dir;
+      double mn = MinNet(g_pos[i].vol);
+      double hn = g_pos[i].net;
+      if(hn >= mn || hn < -1.5 * mn) continue;          // profit: unlock/trail handles it | deep loss: wait
+      if(TradeDir(e) != pd && AMi(e).bias != pd) continue;
+      double hpk  = GVGet(g_pos[i].ticket, "P", g_pos[i].open);
+      double ran  = (g_pos[i].dir > 0) ? hpk - g_pos[i].open : g_pos[i].open - hpk;
+      double need = (e == ENG_SCALP) ? 0.25 * g_hedgeDist : 0.5 * AMi(e).atr;
+      bool   bar  = (e == ENG_SCALP) ? scalpBar : swingBar;
+      bool   trap = (need > 0.0 && ran >= need) || (bar && Confirm(TTr(e), pd));
+      if(!trap) continue;
+      ulong pt = g_pos[i].parent, ht = g_pos[i].ticket;
+      if(!ClosePos(ht))
+        {
+         PrintFormat("Trap close of hedge #%I64u failed: %u %s", ht, trade.ResultRetcode(), trade.ResultRetcodeDescription());
+         continue;
+        }
+      GVSet(pt, "R", (pd > 0) ? Bid() : Ask());           // next hedge needs a fresh full move
+      g_trapDir[e]   = pd;
+      g_trapUntil[e] = TimeCurrent() + ((e == ENG_SCALP) ? 15 * 60 : 4 * 3600);
+      PrintFormat("TRAP: hedge #%I64u closed near breakeven (net %.2f), trend back to %s - re-entry allowed",
+                  ht, hn, (pd > 0 ? "BUY" : "SELL"));
+      ReadPositions();
+      return true;
+     }
+   return false;
+  }
+
 bool ManageUnlock(const int e)
   {
    for(int i = 0; i < g_np; i++)
@@ -1724,6 +1771,7 @@ int OnInit(void)
      {
       g_closing[e] = false; g_grpActive[e] = false; g_grpPeak[e] = 0;
       g_lastSignal[e] = "-"; g_entryState[e] = "starting";
+      g_trapDir[e] = 0; g_trapUntil[e] = 0;
      }
 
    trade.SetDeviationInPoints((ulong)InpSlippagePoints);
@@ -1800,6 +1848,7 @@ void OnTick(void)
    if(g_closing[ENG_SCALP] || g_closing[ENG_SWING]) { UpdateDashboard(); return; }
 
    if(scalpBar && ManageUnlock(ENG_SCALP)) { UpdateDashboard(); return; }
+   if(ManageTrap(scalpBar, swingBar)) { UpdateDashboard(); return; }
    if(swingBar && ManageUnlock(ENG_SWING)) { UpdateDashboard(); return; }
 
    if(ManageTrailing(scalpBar, swingBar)) { UpdateDashboard(); return; }
