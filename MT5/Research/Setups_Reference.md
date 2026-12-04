@@ -106,3 +106,34 @@ Status column: ✅ = SMCTrendHedgeEA (v1.03) me laga hai, ➕ = abhi nahi laga, 
   jeetna tabhi hai jab account bacha rahe. EA ke liye matlab: **Max DD hamesha ON**, lot capital ke hisaab se.
 - `25_mindset_patience.jpg`: Zyada trade → experience → shaanti → **patience sabse badi trading skill.**
   EA ke liye matlab: sirf confirmed setup pe entry, NEUTRAL bias pe wait, averaging nahi.
+
+## 12. Video 3 – FVG + entry candles (`videos/video3_fvg_entry_candles.jpg`)
+Price FVG me wapas aaye, **FVG ke andar confirmation candle bane tab entry**:
+| Bullish FVG (buy) | Bearish FVG (sell) | Status |
+|---|---|---|
+| Hammer | Inverted hammer / shooting star | ✅ rejection wick |
+| Bullish engulfing | Bearish engulfing | ✅ |
+| Bullish harami | Bearish harami | ➕ |
+| Morning star | Evening star | ➕ (3C se thoda cover) |
+| Three white soldiers | Three black crows | ➕ (3C se thoda cover) |
+
+Agle EA me: harami, morning/evening star, three soldiers/crows ko bhi confirmation list me jodna.
+
+## 13. Video 4 – 4H range + 5m scalping (BTC) (`videos/video4_4h_range_5m_scalp.jpg`)
+1. **Step 1:** din ki pehli 4H candle ka High aur Low mark karo = range.
+2. **Step 2:** 5m chart pe ek candle range ke **bahar close** kare (fake breakout / sweep).
+3. **Step 3:** phir 5m candle wapas **range ke andar close** kare → entry range ke andar ki taraf.
+   SL bahar gaye wick ke extreme pe, TP range ki doosri side (~2R).
+4. Din khatam hone pe (end of day) nayi entry valid nahi.
+5. Video ka claim: ~72% winrate (3 din ke examples) – khud bade sample pe test karna zaroori.
+Status: ➕ – naya setup. Hamare sweep logic jaisa hai par **fixed 4H opening range** pe; Gold aur BTC dono ke
+liye agle EA me "4H Range Reclaim" strategy ke roop me jod sakte hain (session ke hisaab se server time set karna hoga).
+
+## 14. Video 2 dobara (poora version) (`videos/video2_fib_strategies_full.jpg`)
+Section 9 wali hi video (~6 min): fractals, swing → Fib 0.5–0.618, swap zones (S/R flip), Strategy #2 MA
+confluence (MA pe bounce + Fib), Strategy #3 anchored VWAP, entry trigger engulfing bar (2-candle, doosri
+candle pehli ko poora engulf kare). Naya kuch nahi, notes section 9 me hain.
+
+## Todo me jodo
+9. **4H Range Reclaim** (video 4).
+10. Harami / morning-evening star / three soldiers-crows confirmation (video 3).
