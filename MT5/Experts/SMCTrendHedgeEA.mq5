@@ -18,14 +18,9 @@
 //   close back through the last HL / LH (CHoCH)               -> NEUTRAL
 //   Normal entries only in the bias direction of the lower bias TF, and never
 //   against the higher bias TF. Both agree = STRONG bias.
-//   v1.07: also ETHUSD and US Oil (USOUSD / WTI / XTI / OIL), same inputs:
-//   ETH uses the BTC inputs scaled by the live ETH/BTC price, refreshed every
-//   minute automatically (BTC $100 -> ETH ~$7, max spread / 10); Oil uses the Gold inputs (hedge / 30 = $0.10, max spread
-//   / 5 = $0.10) and the Friday close window like Gold.
-//   v1.09: DXY strength (broker DXY symbol or synthetic from 6 FX pairs, H1
-//   EMA 20/50). Confluence only, never blocks a trade: dollar in favour adds
-//   score (+1, +2 if strong) and tag "DXY"; a strong dollar against the trade
-//   removes 5X (normal lot). Shown on the dashboard.
+//   v1.07/1.10: also ETHUSD and US Oil (USOUSD / WTI / XTI / OIL), each with
+//   its own hedge $ and max spread inputs like Gold and BTC. Oil uses the
+//   Friday close window like Gold.
 //   v1.06: if the bias TFs conflict or are NEUTRAL (volatile market, CHoCH)
 //   the faster trend is followed: scalp M5, swing H1 ("FAST TREND").
 //   High probability (5X) always needs both bias TFs to agree.
@@ -97,7 +92,7 @@
 //   Nothing here guarantees profit.
 //+------------------------------------------------------------------+
 #property copyright "SMCTrendHedgeEA"
-#property version   "1.09"
+#property version   "1.10"
 #property description "Gold / BTC / ETH / US Oil: SMC multi-strategy scalping (M1) + swing (H1), same-lot hedge, smart recovery, profit-only exits."
 
 #include <Trade/Trade.mqh>
@@ -112,11 +107,15 @@ input double InpHighProbMult   = 5.0;     // High-probability lot multiplier
 input group "Hedge"
 input double InpGoldHedgeUSD   = 3.0;     // Gold: scalp hedge after this $ move against
 input double InpBTCHedgeUSD    = 100.0;   // BTC: scalp hedge after this $ move against
+input double InpETHHedgeUSD    = 5.0;     // ETH: scalp hedge after this $ move against
+input double InpOilHedgeUSD    = 0.10;    // US Oil: scalp hedge after this $ move against
 
 input group "Protection"
 input double InpMaxDDPercent   = 30.0;    // Max DD % -> close all + stop (0 = off)
 input double InpGoldMaxSpread  = 0.50;    // Gold: max spread ($ price)
 input double InpBTCMaxSpread   = 30.0;    // BTC: max spread ($ price)
+input double InpETHMaxSpread   = 3.0;     // ETH: max spread ($ price)
+input double InpOilMaxSpread   = 0.10;    // US Oil: max spread ($ price)
 input int    InpSlippagePoints = 50;      // Slippage (points)
 
 input group "Display"
@@ -1872,34 +1871,10 @@ void UpdateDashboard(void)
 //+------------------------------------------------------------------+
 //| Init / Deinit                                                    |
 //+------------------------------------------------------------------+
-// ETH/BTC price ratio from the broker's BTC symbol (same suffix); 0 if not available
-double EthBtcRatio(void)
-  {
-   string btc = _Symbol;
-   StringReplace(btc, "ETH", "BTC");
-   StringReplace(btc, "eth", "btc");
-   StringReplace(btc, "Eth", "Btc");
-   double eb = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   if(btc != _Symbol && SymbolSelect(btc, true))
-     {
-      double bb = SymbolInfoDouble(btc, SYMBOL_BID);
-      if(bb > 0.0 && eb > 0.0) return eb / bb;
-     }
-   return 0.0;
-  }
-
-// ETH hedge distance kept in step with the live ETH/BTC price (auto, also after weekends)
-void UpdateEthHedge(void)
-  {
-   if(!g_isETH) return;
-   double r = EthBtcRatio();
-   if(r > 0.0) g_hedgeDist = InpBTCHedgeUSD * r;
-   else if(g_hedgeDist <= 0.0) g_hedgeDist = InpBTCHedgeUSD / 14.0;  // no BTC price yet
-  }
-
 int OnInit(void)
   {
    if(InpLot <= 0.0 || InpLegs < 2 || InpHighProbMult < 1.0 || InpGoldHedgeUSD <= 0.0 || InpBTCHedgeUSD <= 0.0 ||
+      InpETHHedgeUSD <= 0.0 || InpOilHedgeUSD <= 0.0 || InpETHMaxSpread <= 0.0 || InpOilMaxSpread <= 0.0 ||
       InpMaxDDPercent < 0.0 || InpMaxDDPercent >= 100.0 || InpGoldMaxSpread <= 0.0 || InpBTCMaxSpread <= 0.0)
      {
       Print("Invalid inputs: Lot > 0, Legs >= 2, multiplier >= 1, hedge/spread > 0, Max DD 0..99.");
@@ -1928,17 +1903,8 @@ int OnInit(void)
    g_pendEntry[0] = false; g_pendEntry[1] = false;   // inputs changed / EA reloaded -> trading resumes
    g_hedgeDist = g_isGold ? InpGoldHedgeUSD : InpBTCHedgeUSD;
    g_maxSpread = g_isGold ? InpGoldMaxSpread : InpBTCMaxSpread;
-   if(g_isETH)                                         // ETH uses the BTC inputs, scaled to ETH price
-     {
-      g_hedgeDist = 0.0;
-      UpdateEthHedge();
-      g_maxSpread = InpBTCMaxSpread / 10.0;
-     }
-   if(g_isOil)                                         // Oil uses the Gold inputs, scaled to oil moves
-     {
-      g_hedgeDist = InpGoldHedgeUSD / 30.0;            // Gold $3 -> oil $0.10
-      g_maxSpread = InpGoldMaxSpread / 5.0;            // Gold $0.50 -> oil $0.10
-     }
+   if(g_isETH) { g_hedgeDist = InpETHHedgeUSD; g_maxSpread = InpETHMaxSpread; }
+   if(g_isOil) { g_hedgeDist = InpOilHedgeUSD; g_maxSpread = InpOilMaxSpread; }
    g_magic[ENG_SCALP] = InpMagic;
    g_magic[ENG_SWING] = InpMagic + 1;
    for(int e = 0; e < 2; e++)
@@ -2014,7 +1980,7 @@ void OnTick(void)
    aM5.Update();
    bool scalpBar = tM1.NewBar();
    bool swingBar = tH1.NewBar();
-   if(scalpBar) { UpdateEthHedge(); DxyUpdate(); }                      // ETH: refresh hedge distance every minute
+   if(scalpBar) DxyUpdate();
    if(scalpBar) g_pendEntry[ENG_SCALP] = true;         // kept until the entry check really runs
    if(swingBar) g_pendEntry[ENG_SWING] = true;
    if(swingBar) CleanupGV();
