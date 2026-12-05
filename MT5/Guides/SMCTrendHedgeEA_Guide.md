@@ -59,6 +59,9 @@ EA symbol ka naam padh ke khud Gold ya BTC setting le leta hai.
   4. Phir jidhar trend jaye, setup milte hi re-entry (`TRAP`).
   - Averaging nahi: jo order bina hedge ke loss me hai, us side pe aur order nahi.
   - Inputs same hain (koi naya input nahi).
+- **Entry fix (v1.06):** volatility me H4/H1 ulte ya NEUTRAL hon to bhi trade milega – scalp M5 trend,
+  swing H1 trend follow karta hai (dashboard: `M5 TREND` / `H1 TREND`). Naye candle ka entry check ab kabhi
+  skip nahi hota (pehle booking wale tick pe skip ho jata tha). Inputs same.
 - **Hedge:** ek order ka ek hi hedge (hedge ka hedge nahi). Swing hedge sirf H4 structure toot ne pe.
   Unlock: bias original ke saath ho + confirmation candle → hedge profit me band.
 - **Gold Friday 21:00 (server time) ke baad:** nayi entry nahi, profit wale book.

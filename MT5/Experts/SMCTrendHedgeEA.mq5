@@ -18,9 +18,11 @@
 //   close back through the last HL / LH (CHoCH)               -> NEUTRAL
 //   Normal entries only in the bias direction of the lower bias TF, and never
 //   against the higher bias TF. Both agree = STRONG bias.
-//   Scalp only: if H1 is NEUTRAL (e.g. right after a CHoCH) it follows the H4
-//   bias when the M5 structure agrees ("M5 TREND"), so strong intraday trends
-//   are still traded. High probability (5X) always needs H4 + H1 agreement.
+//   v1.06: if the bias TFs conflict or are NEUTRAL (volatile market, CHoCH)
+//   the faster trend is followed: scalp M5, swing H1 ("FAST TREND").
+//   High probability (5X) always needs both bias TFs to agree.
+//   An entry bar is never skipped: if a booking used that tick, the entry
+//   check runs on the next tick.
 //
 //  STRATEGIES (any one valid setup = trade immediately, one order per candle)
 //   SWEEP  liquidity sweep (wick through swing low/high, close back inside)
@@ -87,7 +89,7 @@
 //   Nothing here guarantees profit.
 //+------------------------------------------------------------------+
 #property copyright "SMCTrendHedgeEA"
-#property version   "1.05"
+#property version   "1.06"
 #property description "Gold + BTC: SMC multi-strategy scalping (M1) + swing (H1), same-lot hedge, smart recovery, profit-only exits."
 
 #include <Trade/Trade.mqh>
@@ -622,6 +624,7 @@ bool     g_isGold = false, g_isBTC = false;
 double   g_hedgeDist = 0, g_maxSpread = 0;
 long     g_magic[2];
 bool     g_halted = false;
+bool     g_pendEntry[2];    // a new entry bar is waiting to be checked (never skipped)
 bool     g_closing[2];
 bool     g_grpActive[2];
 double   g_grpPeak[2];
@@ -1235,9 +1238,9 @@ bool VolumeSpike(CTrigger *t)
 int TradeDir(const int e)
   {
    int h = AHi(e).bias, l = ALo(e).bias;
-   if(l != 0) return (h == -l) ? 0 : l;
-   if(e == ENG_SCALP && h != 0 && AMi(e).bias == h) return h;
-   return 0;
+   if(l != 0 && h != -l) return l;                     // bias agrees (or higher TF neutral)
+   return AMi(e).bias;                                 // conflict / neutral: follow the faster trend
+                                                       // (scalp M5, swing H1) so volatile moves are traded
   }
 
 void AddTag(SigResult &s, const string tg)
@@ -1708,7 +1711,7 @@ string BiasLine(const int e)
    string side = (d > 0) ? "BUY" : "SELL";
    if(l == d && h == d) return "STRONG " + side;
    if(l == d)           return "WEAK " + side;
-   return "M5 TREND " + side;
+   return ((e == ENG_SCALP) ? "M5 TREND " : "H1 TREND ") + side;
   }
 
 void UpdateDashboard(void)
@@ -1779,7 +1782,8 @@ int OnInit(void)
       Print("This EA trades Gold (XAUUSD) or Bitcoin (BTCUSD) only. Symbol: ", _Symbol);
       return INIT_FAILED;
      }
-   g_halted    = false;   // inputs changed / EA reloaded -> trading resumes
+   g_halted    = false;
+   g_pendEntry[0] = false; g_pendEntry[1] = false;   // inputs changed / EA reloaded -> trading resumes
    g_hedgeDist = g_isGold ? InpGoldHedgeUSD : InpBTCHedgeUSD;
    g_maxSpread = g_isGold ? InpGoldMaxSpread : InpBTCMaxSpread;
    g_magic[ENG_SCALP] = InpMagic;
@@ -1854,6 +1858,8 @@ void OnTick(void)
    aM5.Update();
    bool scalpBar = tM1.NewBar();
    bool swingBar = tH1.NewBar();
+   if(scalpBar) g_pendEntry[ENG_SCALP] = true;         // kept until the entry check really runs
+   if(swingBar) g_pendEntry[ENG_SWING] = true;
    if(swingBar) CleanupGV();
    if(redraw && CanDraw()) { DrawLevels(); DrawStructure(); DrawZones(); }
 
@@ -1876,8 +1882,8 @@ void OnTick(void)
          if(g_pos[i].net >= MinNet(g_pos[i].vol)) { BookPosition(i, true, "Friday close"); break; }
      }
 
-   if(scalpBar) TryEntry(ENG_SCALP);
-   if(swingBar) TryEntry(ENG_SWING);
+   if(g_pendEntry[ENG_SCALP]) { g_pendEntry[ENG_SCALP] = false; TryEntry(ENG_SCALP); }
+   if(g_pendEntry[ENG_SWING]) { g_pendEntry[ENG_SWING] = false; TryEntry(ENG_SWING); }
 
    UpdateDashboard();
   }
