@@ -1349,11 +1349,11 @@ void DxyUpdate(void)
 
 string DxyLine(void)
   {
-   if(g_dxySym == "" && !g_dxySynth) return "DXY      : not available (ignored)";
+   if(g_dxySym == "" && !g_dxySynth) return "DXY      : n/a (ignored)";
    if(g_dxyLast <= 0.0)              return "DXY      : loading...";
    string st = (g_dxyDir == 0) ? "FLAT" : (g_dxyStrong ? "STRONG " : "WEAK ") + (g_dxyDir > 0 ? "UP" : "DOWN");
-   string fav = (g_dxyDir == 0) ? "no bias" : (g_dxyDir > 0 ? "favours SELL" : "favours BUY");
-   return StringFormat("DXY      : %.2f %s (24h %+.2f%%) -> %s %s", g_dxyLast, st, g_dxyDay, g_symTag, fav);
+   string fav = (g_dxyDir == 0) ? "-" : (g_dxyDir > 0 ? "SELL" : "BUY");
+   return StringFormat("DXY      : %.2f %s %+.2f%% -> %s", g_dxyLast, st, g_dxyDay, fav);
   }
 
 void Evaluate(const int e, const int d, SigResult &s)

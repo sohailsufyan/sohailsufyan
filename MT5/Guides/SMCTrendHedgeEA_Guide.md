@@ -87,6 +87,6 @@ EA symbol ka naam padh ke khud Gold ya BTC setting le leta hai.
 - **Koi trade nahi rokta** (aapka rule: setup mile to trade). Sirf:
   - DXY trade ke favour me → score +1 (strong ho to +2), comment me `DXY` tag.
   - DXY strong aur trade ke against → 5X nahi lagega, normal lot.
-- Panel ki last line: `DXY : 99.12 STRONG UP (24h +0.35%) -> GOLD favours SELL`. DXY na mile to "not available (ignored)".
+- Panel ki last line: `DXY : 99.12 STRONG UP +0.35% -> SELL` (24h change, kis side ko support). DXY na mile to `n/a (ignored)`.
 - Inputs same.
 
