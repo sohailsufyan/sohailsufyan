@@ -1,0 +1,12 @@
+; SMCTrendHedgeEA v1.07 - ETHUSD chart (uses the BTC inputs, scaled to ETH automatically)
+InpMagic=770300
+InpLot=3.00
+InpLegs=20
+InpHighProbMult=5.0
+InpGoldHedgeUSD=3.0
+InpBTCHedgeUSD=100.0
+InpMaxDDPercent=30.0
+InpGoldMaxSpread=0.50
+InpBTCMaxSpread=30.0
+InpSlippagePoints=50
+InpShowDashboard=true

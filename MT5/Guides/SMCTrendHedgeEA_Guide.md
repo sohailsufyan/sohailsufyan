@@ -62,6 +62,13 @@ EA symbol ka naam padh ke khud Gold ya BTC setting le leta hai.
 - **Entry fix (v1.06):** volatility me H4/H1 ulte ya NEUTRAL hon to bhi trade milega – scalp M5 trend,
   swing H1 trend follow karta hai (dashboard: `M5 TREND` / `H1 TREND`). Naye candle ka entry check ab kabhi
   skip nahi hota (pehle booking wale tick pe skip ho jata tha). Inputs same.
+- **ETH + US Oil (v1.07):** panel aur inputs same, sab rules same.
+  - **ETHUSD:** BTC wale inputs, ETH ke price ke hisaab se khud chhote (BTC $100 → ETH ~$7, spread ÷ 10).
+    Load file `SMCTrendHedge_ETH.set` (magic 770300).
+  - **USOUSD (WTI oil):** Gold wale inputs, oil ke hisaab se (hedge $3 → $0.10, spread $0.50 → $0.10),
+    Friday close rule bhi. Load file `SMCTrendHedge_Oil.set` (magic 770400).
+  - **Oil warning:** contract 1000 → 1 lot pe $1 move = $1,000. Load file me Lot 0.10 rakha hai.
+    Swap: SELL raat bhar ~−$66/lot (Vantage), lamba hedge lock mehenga.
 - **Hedge:** ek order ka ek hi hedge (hedge ka hedge nahi). Swing hedge sirf H4 structure toot ne pe.
   Unlock: bias original ke saath ho + confirmation candle → hedge profit me band.
 - **Gold Friday 21:00 (server time) ke baad:** nayi entry nahi, profit wale book.

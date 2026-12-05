@@ -18,6 +18,10 @@
 //   close back through the last HL / LH (CHoCH)               -> NEUTRAL
 //   Normal entries only in the bias direction of the lower bias TF, and never
 //   against the higher bias TF. Both agree = STRONG bias.
+//   v1.07: also ETHUSD and US Oil (USOUSD / WTI / XTI / OIL), same inputs:
+//   ETH uses the BTC inputs scaled by the ETH/BTC price (BTC $100 -> ETH ~$7,
+//   max spread / 10); Oil uses the Gold inputs (hedge / 30 = $0.10, max spread
+//   / 5 = $0.10) and the Friday close window like Gold.
 //   v1.06: if the bias TFs conflict or are NEUTRAL (volatile market, CHoCH)
 //   the faster trend is followed: scalp M5, swing H1 ("FAST TREND").
 //   High probability (5X) always needs both bias TFs to agree.
@@ -89,8 +93,8 @@
 //   Nothing here guarantees profit.
 //+------------------------------------------------------------------+
 #property copyright "SMCTrendHedgeEA"
-#property version   "1.06"
-#property description "Gold + BTC: SMC multi-strategy scalping (M1) + swing (H1), same-lot hedge, smart recovery, profit-only exits."
+#property version   "1.07"
+#property description "Gold / BTC / ETH / US Oil: SMC multi-strategy scalping (M1) + swing (H1), same-lot hedge, smart recovery, profit-only exits."
 
 #include <Trade/Trade.mqh>
 
@@ -620,7 +624,8 @@ CTrade      trade;
 CTFAnalyzer aD1, aH4, aH1, aM5;
 CTrigger    tM1, tH1;
 
-bool     g_isGold = false, g_isBTC = false;
+bool     g_isGold = false, g_isBTC = false, g_isETH = false, g_isOil = false;
+string   g_symTag = "";
 double   g_hedgeDist = 0, g_maxSpread = 0;
 long     g_magic[2];
 bool     g_halted = false;
@@ -704,7 +709,7 @@ double CurrentDDPct(void)
 
 bool WeekendWindow(void)
   {
-   if(!g_isGold) return false;
+   if(!g_isGold && !g_isOil) return false;
    MqlDateTime t;
    TimeToStruct(TimeCurrent(), t);
    return (t.day_of_week == 5 && t.hour >= 21);
@@ -1734,7 +1739,7 @@ void UpdateDashboard(void)
    string cur  = AccountInfoString(ACCOUNT_CURRENCY);
    string st   = g_halted ? "HALTED - Max DD hit (reload / change input)" : ((g_closing[0] || g_closing[1]) ? "CLOSING BASKET" : "ACTIVE");
 
-   DashLine(0,  StringFormat("SMC TREND HEDGE EA  [%s]  %s", (g_isGold ? "GOLD" : "BTC"), _Symbol), clrGold);
+   DashLine(0,  StringFormat("SMC TREND HEDGE EA  [%s]  %s", g_symTag, _Symbol), clrGold);
    DashLine(1,  "Status   : " + st, g_halted ? clrTomato : clrWhiteSmoke);
    DashLine(2,  StringFormat("Scalp    : H4 %s | H1 %s -> %s", BiasStr(aH4.bias), BiasStr(aH1.bias), BiasLine(ENG_SCALP)), clrWhiteSmoke);
    DashLine(3,  StringFormat("Swing    : D1 %s | H4 %s -> %s", BiasStr(aD1.bias), BiasStr(aH4.bias), BiasLine(ENG_SWING)), clrWhiteSmoke);
@@ -1760,6 +1765,22 @@ void UpdateDashboard(void)
 //+------------------------------------------------------------------+
 //| Init / Deinit                                                    |
 //+------------------------------------------------------------------+
+// ETH/BTC price ratio: from the broker's BTC symbol (same suffix), else 1/14
+double EthBtcRatio(void)
+  {
+   string btc = _Symbol;
+   StringReplace(btc, "ETH", "BTC");
+   StringReplace(btc, "eth", "btc");
+   StringReplace(btc, "Eth", "Btc");
+   double eb = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   if(btc != _Symbol && SymbolSelect(btc, true))
+     {
+      double bb = SymbolInfoDouble(btc, SYMBOL_BID);
+      if(bb > 0.0 && eb > 0.0) return eb / bb;
+     }
+   return 1.0 / 14.0;
+  }
+
 int OnInit(void)
   {
    if(InpLot <= 0.0 || InpLegs < 2 || InpHighProbMult < 1.0 || InpGoldHedgeUSD <= 0.0 || InpBTCHedgeUSD <= 0.0 ||
@@ -1776,16 +1797,32 @@ int OnInit(void)
    string up = _Symbol;
    StringToUpper(up);
    g_isGold = (StringFind(up, "XAU") >= 0 || StringFind(up, "GOLD") >= 0);
-   g_isBTC  = (StringFind(up, "BTC") >= 0);
-   if(!g_isGold && !g_isBTC)
+   g_isBTC  = (!g_isGold && StringFind(up, "BTC") >= 0);
+   g_isETH  = (!g_isGold && !g_isBTC && StringFind(up, "ETH") >= 0);
+   g_isOil  = (!g_isGold && !g_isBTC && !g_isETH &&
+               (StringFind(up, "USO") >= 0 || StringFind(up, "WTI") >= 0 ||
+                StringFind(up, "XTI") >= 0 || StringFind(up, "OIL") >= 0));
+   if(!g_isGold && !g_isBTC && !g_isETH && !g_isOil)
      {
-      Print("This EA trades Gold (XAUUSD) or Bitcoin (BTCUSD) only. Symbol: ", _Symbol);
+      Print("This EA trades Gold, BTC, ETH or US Oil (WTI) only. Symbol: ", _Symbol);
       return INIT_FAILED;
      }
+   g_symTag = g_isGold ? "GOLD" : g_isBTC ? "BTC" : g_isETH ? "ETH" : "OIL";
    g_halted    = false;
    g_pendEntry[0] = false; g_pendEntry[1] = false;   // inputs changed / EA reloaded -> trading resumes
    g_hedgeDist = g_isGold ? InpGoldHedgeUSD : InpBTCHedgeUSD;
    g_maxSpread = g_isGold ? InpGoldMaxSpread : InpBTCMaxSpread;
+   if(g_isETH)                                         // ETH uses the BTC inputs, scaled to ETH price
+     {
+      double r = EthBtcRatio();
+      g_hedgeDist = InpBTCHedgeUSD * r;
+      g_maxSpread = InpBTCMaxSpread / 10.0;
+     }
+   if(g_isOil)                                         // Oil uses the Gold inputs, scaled to oil moves
+     {
+      g_hedgeDist = InpGoldHedgeUSD / 30.0;            // Gold $3 -> oil $0.10
+      g_maxSpread = InpGoldMaxSpread / 5.0;            // Gold $0.50 -> oil $0.10
+     }
    g_magic[ENG_SCALP] = InpMagic;
    g_magic[ENG_SWING] = InpMagic + 1;
    for(int e = 0; e < 2; e++)
@@ -1810,7 +1847,7 @@ int OnInit(void)
    ArrayResize(g_commValue, 0);
    if(CanDraw()) CreateDashboard();
    PrintFormat("SMCTrendHedgeEA started on %s (%s): lot %.2f, legs %d, hedge %.2f, max spread %.2f, Max DD %.1f%%",
-               _Symbol, (g_isGold ? "GOLD" : "BTC"), InpLot, InpLegs, g_hedgeDist, g_maxSpread, InpMaxDDPercent);
+               _Symbol, g_symTag, InpLot, InpLegs, g_hedgeDist, g_maxSpread, InpMaxDDPercent);
    return INIT_SUCCEEDED;
   }
 
