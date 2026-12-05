@@ -50,7 +50,15 @@ EA symbol ka naam padh ke khud Gold ya BTC setting le leta hai.
   - Hedge pehle target pe band nahi hota — tight trail karke move ke saath chalta hai (jitna trend, utna profit).
   - Market palte → hedge profit me bahar (trail hit / reversal candle / unlock), profit ka hissa original ka loss kam karta hai.
   - Uske baad market phir original direction me jaye aur koi setup mile → re-entry (15 min scalp / 4 h swing), comment `TRAP`.
-  - Lock ab sirf us side pe: hedged order ki side pe nayi entry nahi, lekin naye trend (hedge side) me entry allowed.
+- **Smart hedge (v1.05) – scalp + swing dono:**
+  1. Loss lock hote hi BUY + SELL dono khule. Ab koi lock nahi – trend jidhar jaye, setup milte hi entry.
+  2. Jo side jeete wo smart trail (trend saath = thoda dheela) / tight trail (trend kamzor ya ulta) kare.
+     Market palte to profit book karke bahar.
+  3. Loss wali trade: (a) pairing – har booking ke hisse se uska part close, (b) market wapas aaye to
+     profit me aakar trail se band, (c) group exit – sab ka net plus to sab band. Max DD last safety.
+  4. Phir jidhar trend jaye, setup milte hi re-entry (`TRAP`).
+  - Averaging nahi: jo order bina hedge ke loss me hai, us side pe aur order nahi.
+  - Inputs same hain (koi naya input nahi).
 - **Hedge:** ek order ka ek hi hedge (hedge ka hedge nahi). Swing hedge sirf H4 structure toot ne pe.
   Unlock: bias original ke saath ho + confirmation candle → hedge profit me band.
 - **Gold Friday 21:00 (server time) ke baad:** nayi entry nahi, profit wale book.

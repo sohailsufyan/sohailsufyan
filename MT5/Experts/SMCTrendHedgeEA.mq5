@@ -56,9 +56,13 @@
 //  HEDGE / RECOVERY (hedge lot = same lot as the protected order)
 //   Scalp: price InpGoldHedgeUSD / InpBTCHedgeUSD against the order -> hedge.
 //   Swing: H1 close beyond the last H4 swing low (buy) / high (sell) -> hedge.
-//   While an order is hedged its side takes no new entries (locked); entries
-//   with the new trend (hedge side) stay allowed. It never adds on a side
-//   whose order is already against it (no averaging).
+//   v1.05: no lock. Once a loss is hedged both sides are open and the EA
+//   follows whichever way the trend goes: a setup on either side is taken.
+//   It never adds on a side whose unhedged order is against it (no averaging).
+//   The hedge trails smart (wider with the trend) and tight (trend weak or
+//   against), books on reversal; part of each booking pays down the loser
+//   (pairing); the loser itself trails out once back in profit; group exit
+//   closes everything when the basket net is in profit.
 //   v1.04: a hedge is not booked at the first target - it trails tight and
 //   rides the move. When the market turns and the hedge is booked in profit,
 //   one re-entry in the original order's direction is allowed (15 min scalp /
@@ -83,7 +87,7 @@
 //   Nothing here guarantees profit.
 //+------------------------------------------------------------------+
 #property copyright "SMCTrendHedgeEA"
-#property version   "1.04"
+#property version   "1.05"
 #property description "Gold + BTC: SMC multi-strategy scalping (M1) + swing (H1), same-lot hedge, smart recovery, profit-only exits."
 
 #include <Trade/Trade.mqh>
@@ -818,17 +822,10 @@ int CountUnhedged(void)
   }
 
 // Engine basket is locked when one of its orders has an open hedge.
-// Locked = a hedged order of this engine on side d. Only that side is blocked:
-// entries with the new trend (the hedge side) stay allowed.
-bool EngineLocked(const int e, const int d)
+// A hedged order: its loss is locked, so it does not block trend entries.
+bool IsHedged(const int i)
   {
-   for(int i = 0; i < g_np; i++)
-     {
-      if(!g_pos[i].hedge || g_pos[i].eng != e) continue;
-      int pi = FindIdx(g_pos[i].parent);
-      if(pi >= 0 && g_pos[pi].dir == d) return true;
-     }
-   return false;
+   return (!g_pos[i].hedge && HedgeIdxOf(g_pos[i].ticket) >= 0);
   }
 
 // An order of engine e on side d is already clearly against us (no averaging down).
@@ -837,7 +834,7 @@ bool SameDirAgainst(const int e, const int d)
    double lim = (e == ENG_SCALP) ? 0.3 * g_hedgeDist : 0.5 * AMi(e).atr;
    for(int i = 0; i < g_np; i++)
      {
-      if(g_pos[i].eng != e || g_pos[i].hedge || g_pos[i].dir != d) continue;
+      if(g_pos[i].eng != e || g_pos[i].hedge || g_pos[i].dir != d || IsHedged(i)) continue;
       double adv = (d > 0) ? g_pos[i].open - Bid() : Ask() - g_pos[i].open;
       if(adv >= lim) return true;
      }
@@ -847,7 +844,7 @@ bool SameDirAgainst(const int e, const int d)
 bool SameDirScalpLoser(const int d)
   {
    for(int i = 0; i < g_np; i++)
-      if(g_pos[i].eng == ENG_SCALP && !g_pos[i].hedge && g_pos[i].dir == d && g_pos[i].net < 0) return true;
+      if(g_pos[i].eng == ENG_SCALP && !g_pos[i].hedge && g_pos[i].dir == d && g_pos[i].net < 0 && !IsHedged(i)) return true;
    return false;
   }
 
@@ -1344,8 +1341,6 @@ void TryEntry(const int e)
    if(!s.ok) { dir = -1; Evaluate(e, -1, s); }
    if(!s.ok) { g_entryState[e] = "waiting for setup"; return; }
 
-   if(EngineLocked(e, dir))
-     { g_entryState[e] = "this side locked by hedge - no new entry"; return; }
    bool trapRe = (g_trapDir[e] == dir && TimeCurrent() < g_trapUntil[e]);
    if(!trapRe && SameDirAgainst(e, dir))
      { g_entryState[e] = "same side already against - no averaging"; return; }
@@ -1517,7 +1512,11 @@ bool ManageTrailing(const bool scalpBar, const bool swingBar)
            }
         }
 
-      double act = ((e == ENG_SCALP) ? 0.6 : 1.0) * atr;
+      bool   liveHedge = (g_pos[i].hedge && FindIdx(g_pos[i].parent) >= 0);
+      if(liveHedge)                                    // hedge: smart + tight trail
+         k = MathMin(k, (lb == pd) ? ((e == ENG_SCALP) ? 0.6 : 1.2)
+                                   : ((e == ENG_SCALP) ? 0.25 : 0.5));
+      double act = ((e == ENG_SCALP) ? 0.6 : 1.0) * atr * (liveHedge ? 0.7 : 1.0);
       if(fav < act) continue;
       double lvl = (pd > 0) ? peak - k * atr : peak + k * atr;
       if(e == ENG_SWING)                               // trail behind the H1 structure
