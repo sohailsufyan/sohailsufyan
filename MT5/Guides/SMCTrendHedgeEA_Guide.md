@@ -64,6 +64,7 @@ EA symbol ka naam padh ke khud Gold ya BTC setting le leta hai.
   skip nahi hota (pehle booking wale tick pe skip ho jata tha). Inputs same.
 - **ETH + US Oil (v1.07):** panel aur inputs same, sab rules same.
   - **ETHUSD:** BTC wale inputs, ETH ke price ke hisaab se khud chhote (BTC $100 → ETH ~$7, spread ÷ 10).
+    v1.08: ETH/BTC ratio har minute khud update hota hai (weekend ke baad bhi), EA reload ki zarurat nahi.
     Load file `SMCTrendHedge_ETH.set` (magic 770300).
   - **USOUSD (WTI oil):** Gold wale inputs, oil ke hisaab se (hedge $3 → $0.10, spread $0.50 → $0.10),
     Friday close rule bhi. Load file `SMCTrendHedge_Oil.set` (magic 770400).

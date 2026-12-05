@@ -19,8 +19,8 @@
 //   Normal entries only in the bias direction of the lower bias TF, and never
 //   against the higher bias TF. Both agree = STRONG bias.
 //   v1.07: also ETHUSD and US Oil (USOUSD / WTI / XTI / OIL), same inputs:
-//   ETH uses the BTC inputs scaled by the ETH/BTC price (BTC $100 -> ETH ~$7,
-//   max spread / 10); Oil uses the Gold inputs (hedge / 30 = $0.10, max spread
+//   ETH uses the BTC inputs scaled by the live ETH/BTC price, refreshed every
+//   minute automatically (BTC $100 -> ETH ~$7, max spread / 10); Oil uses the Gold inputs (hedge / 30 = $0.10, max spread
 //   / 5 = $0.10) and the Friday close window like Gold.
 //   v1.06: if the bias TFs conflict or are NEUTRAL (volatile market, CHoCH)
 //   the faster trend is followed: scalp M5, swing H1 ("FAST TREND").
@@ -93,7 +93,7 @@
 //   Nothing here guarantees profit.
 //+------------------------------------------------------------------+
 #property copyright "SMCTrendHedgeEA"
-#property version   "1.07"
+#property version   "1.08"
 #property description "Gold / BTC / ETH / US Oil: SMC multi-strategy scalping (M1) + swing (H1), same-lot hedge, smart recovery, profit-only exits."
 
 #include <Trade/Trade.mqh>
@@ -1765,7 +1765,7 @@ void UpdateDashboard(void)
 //+------------------------------------------------------------------+
 //| Init / Deinit                                                    |
 //+------------------------------------------------------------------+
-// ETH/BTC price ratio: from the broker's BTC symbol (same suffix), else 1/14
+// ETH/BTC price ratio from the broker's BTC symbol (same suffix); 0 if not available
 double EthBtcRatio(void)
   {
    string btc = _Symbol;
@@ -1778,7 +1778,16 @@ double EthBtcRatio(void)
       double bb = SymbolInfoDouble(btc, SYMBOL_BID);
       if(bb > 0.0 && eb > 0.0) return eb / bb;
      }
-   return 1.0 / 14.0;
+   return 0.0;
+  }
+
+// ETH hedge distance kept in step with the live ETH/BTC price (auto, also after weekends)
+void UpdateEthHedge(void)
+  {
+   if(!g_isETH) return;
+   double r = EthBtcRatio();
+   if(r > 0.0) g_hedgeDist = InpBTCHedgeUSD * r;
+   else if(g_hedgeDist <= 0.0) g_hedgeDist = InpBTCHedgeUSD / 14.0;  // no BTC price yet
   }
 
 int OnInit(void)
@@ -1814,8 +1823,8 @@ int OnInit(void)
    g_maxSpread = g_isGold ? InpGoldMaxSpread : InpBTCMaxSpread;
    if(g_isETH)                                         // ETH uses the BTC inputs, scaled to ETH price
      {
-      double r = EthBtcRatio();
-      g_hedgeDist = InpBTCHedgeUSD * r;
+      g_hedgeDist = 0.0;
+      UpdateEthHedge();
       g_maxSpread = InpBTCMaxSpread / 10.0;
      }
    if(g_isOil)                                         // Oil uses the Gold inputs, scaled to oil moves
@@ -1895,6 +1904,7 @@ void OnTick(void)
    aM5.Update();
    bool scalpBar = tM1.NewBar();
    bool swingBar = tH1.NewBar();
+   if(scalpBar) UpdateEthHedge();                      // ETH: refresh hedge distance every minute
    if(scalpBar) g_pendEntry[ENG_SCALP] = true;         // kept until the entry check really runs
    if(swingBar) g_pendEntry[ENG_SWING] = true;
    if(swingBar) CleanupGV();
