@@ -79,3 +79,14 @@ EA symbol ka naam padh ke khud Gold ya BTC setting le leta hai.
 - 3 lot (HP pe 15 lot) Gold pe $1 move = $300 ($1500). Bada account chahiye.
 - Fast scalp me spread ka kharcha bahut hota hai (3 lot pe har trade ~$60).
 - Pehle **demo / Strategy Tester** pe test karo. Koi bhi EA profit ki guarantee nahi deta.
+
+## v1.09 – DXY (Dollar Index) strength
+- EA dollar ki taakat dekhta hai: broker ka DXY symbol (DXY / USDX / DX ...) mile to wo, warna 6 FX pairs
+  (EURUSD, USDJPY, GBPUSD, USDCAD, USDSEK, USDCHF) se DXY khud banata hai. H1 EMA 20/50 se trend.
+- Gold / BTC / ETH / Oil dollar me hain: **dollar strong = SELL ko support, dollar weak = BUY ko support.**
+- **Koi trade nahi rokta** (aapka rule: setup mile to trade). Sirf:
+  - DXY trade ke favour me → score +1 (strong ho to +2), comment me `DXY` tag.
+  - DXY strong aur trade ke against → 5X nahi lagega, normal lot.
+- Panel ki last line: `DXY : 99.12 STRONG UP (24h +0.35%) -> GOLD favours SELL`. DXY na mile to "not available (ignored)".
+- Inputs same.
+

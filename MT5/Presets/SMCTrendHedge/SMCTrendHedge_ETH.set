@@ -1,4 +1,4 @@
-; SMCTrendHedgeEA v1.08 - ETHUSD chart (uses the BTC inputs, scaled to ETH automatically)
+; SMCTrendHedgeEA v1.09 - ETHUSD chart (uses the BTC inputs, scaled to ETH automatically)
 InpMagic=770300
 InpLot=3.00
 InpLegs=20

@@ -22,6 +22,10 @@
 //   ETH uses the BTC inputs scaled by the live ETH/BTC price, refreshed every
 //   minute automatically (BTC $100 -> ETH ~$7, max spread / 10); Oil uses the Gold inputs (hedge / 30 = $0.10, max spread
 //   / 5 = $0.10) and the Friday close window like Gold.
+//   v1.09: DXY strength (broker DXY symbol or synthetic from 6 FX pairs, H1
+//   EMA 20/50). Confluence only, never blocks a trade: dollar in favour adds
+//   score (+1, +2 if strong) and tag "DXY"; a strong dollar against the trade
+//   removes 5X (normal lot). Shown on the dashboard.
 //   v1.06: if the bias TFs conflict or are NEUTRAL (volatile market, CHoCH)
 //   the faster trend is followed: scalp M5, swing H1 ("FAST TREND").
 //   High probability (5X) always needs both bias TFs to agree.
@@ -93,7 +97,7 @@
 //   Nothing here guarantees profit.
 //+------------------------------------------------------------------+
 #property copyright "SMCTrendHedgeEA"
-#property version   "1.08"
+#property version   "1.09"
 #property description "Gold / BTC / ETH / US Oil: SMC multi-strategy scalping (M1) + swing (H1), same-lot hedge, smart recovery, profit-only exits."
 
 #include <Trade/Trade.mqh>
@@ -123,7 +127,7 @@ input bool   InpShowDashboard  = true;    // Dashboard + chart levels
 #define ENG_SWING      1
 #define KL_MAX         28
 #define RECOVERY_SHARE 0.70   // part of a booked profit used to pay down losers
-#define DASH_LINES     17
+#define DASH_LINES     18
 
 //+------------------------------------------------------------------+
 //| Timeframe analyzer: structure, bias, OB, FVG, leg, EQ, sweep...  |
@@ -1255,6 +1259,103 @@ void AddTag(SigResult &s, const string tg)
    s.strat++;
   }
 
+//+------------------------------------------------------------------+
+//| DXY (US Dollar Index) strength - confluence only, never blocks   |
+//| Gold / BTC / ETH / Oil are priced in USD: strong dollar favours  |
+//| SELL, weak dollar favours BUY. Uses the broker's DXY symbol, or  |
+//| builds the index from EURUSD, USDJPY, GBPUSD, USDCAD, USDSEK and |
+//| USDCHF. If neither is available DXY is simply ignored.           |
+//+------------------------------------------------------------------+
+string   g_dxySym   = "";      // real index symbol, "" if synthetic / none
+bool     g_dxySynth = false;
+string   g_dxyPair[6];
+int      g_dxyDir   = 0;       // +1 dollar up, -1 dollar down, 0 flat
+bool     g_dxyStrong = false;
+double   g_dxyLast  = 0.0, g_dxyPct = 0.0, g_dxyDay = 0.0;
+datetime g_dxyTime  = 0;
+
+bool DxyHas(const string nm)
+  {
+   bool cust = false;
+   if(!SymbolExist(nm, cust)) return false;
+   return SymbolSelect(nm, true);
+  }
+
+void DxyInit(void)
+  {
+   g_dxySym = ""; g_dxySynth = false; g_dxyDir = 0; g_dxyStrong = false; g_dxyLast = 0.0; g_dxyTime = 0;
+   string up = _Symbol; StringToUpper(up);
+   int    u  = StringFind(up, "USD", 3);
+   string sfx = (u >= 0) ? StringSubstr(_Symbol, u + 3) : "";
+   string names[] = {"DXY", "USDX", "DX", "USDINDEX", "DOLLARINDEX", "USIDX", "DXY_Z", "DX.F"};
+   for(int i = 0; i < ArraySize(names); i++)
+     {
+      if(sfx != "" && DxyHas(names[i] + sfx)) { g_dxySym = names[i] + sfx; return; }
+      if(DxyHas(names[i]))                    { g_dxySym = names[i];       return; }
+     }
+   string base[] = {"EURUSD", "USDJPY", "GBPUSD", "USDCAD", "USDSEK", "USDCHF"};
+   for(int i = 0; i < 6; i++)
+     {
+      if(sfx != "" && DxyHas(base[i] + sfx)) g_dxyPair[i] = base[i] + sfx;
+      else if(DxyHas(base[i]))               g_dxyPair[i] = base[i];
+      else return;                                     // no index available
+     }
+   g_dxySynth = true;
+  }
+
+double DxyEma(const double &a[], const int n, const int per)
+  {
+   double k = 2.0 / (per + 1.0), e = a[0];
+   for(int i = 1; i < n; i++) e = a[i] * k + e * (1.0 - k);
+   return e;
+  }
+
+// H1 closes of the index, oldest first; refreshed every 5 minutes
+void DxyUpdate(void)
+  {
+   if(g_dxySym == "" && !g_dxySynth) return;
+   if(TimeCurrent() - g_dxyTime < 300) return;
+   g_dxyTime = TimeCurrent();
+   const int N = 80;
+   double dx[];
+   ArrayResize(dx, N);
+   if(g_dxySym != "")
+     {
+      if(CopyClose(g_dxySym, PERIOD_H1, 0, N, dx) != N) return;
+     }
+   else
+     {
+      double w[] = {-0.576, 0.136, -0.119, 0.091, 0.042, 0.036};
+      ArrayInitialize(dx, 50.14348112);
+      for(int j = 0; j < 6; j++)
+        {
+         double c[];
+         if(CopyClose(g_dxyPair[j], PERIOD_H1, 0, N, c) != N) return;
+         for(int i = 0; i < N; i++)
+           {
+            if(c[i] <= 0.0) return;
+            dx[i] *= MathPow(c[i], w[j]);
+           }
+        }
+     }
+   double c0  = dx[N - 1];
+   double e20 = DxyEma(dx, N, 20), e50 = DxyEma(dx, N, 50);
+   g_dxyLast = c0;
+   g_dxyPct  = (e50 > 0.0) ? (c0 - e50) / e50 * 100.0 : 0.0;
+   g_dxyDay  = (dx[N - 25] > 0.0) ? (c0 - dx[N - 25]) / dx[N - 25] * 100.0 : 0.0;
+   g_dxyDir  = (c0 > e20 && e20 > e50) ? 1 : (c0 < e20 && e20 < e50) ? -1 : 0;
+   g_dxyStrong = (g_dxyDir != 0 && MathAbs(g_dxyPct) >= 0.15);
+  }
+
+string DxyLine(void)
+  {
+   if(g_dxySym == "" && !g_dxySynth) return "DXY      : not available (ignored)";
+   if(g_dxyLast <= 0.0)              return "DXY      : loading...";
+   string st = (g_dxyDir == 0) ? "FLAT" : (g_dxyStrong ? "STRONG " : "WEAK ") + (g_dxyDir > 0 ? "UP" : "DOWN");
+   string fav = (g_dxyDir == 0) ? "no bias" : (g_dxyDir > 0 ? "favours SELL" : "favours BUY");
+   return StringFormat("DXY      : %.2f %s (24h %+.2f%%) -> %s %s", g_dxyLast, st, g_dxyDay, g_symTag, fav);
+  }
+
 void Evaluate(const int e, const int d, SigResult &s)
   {
    s.ok = false; s.high = false; s.fastOnly = false; s.strat = 0; s.conf = 0; s.tags = "";
@@ -1327,8 +1428,13 @@ void Evaluate(const int e, const int d, SigResult &s)
    if(Divergence(t, d)) s.conf++;
    if(VolumeSpike(t)) s.conf++;
 
+   //--- DXY: dollar against the trade direction = confluence, never a block
+   int  dxFav     = -g_dxyDir;                         // USD-priced symbols move opposite the dollar
+   bool dxAgainst = (g_dxyStrong && dxFav == -d);
+   if(g_dxyDir != 0 && dxFav == d) { s.conf++; if(g_dxyStrong) s.conf++; s.tags += "+DXY"; } // tag only, not a strategy
+
    s.ok       = true;
-   s.high     = (strong && s.strat >= 2 && s.conf >= 5);
+   s.high     = (strong && s.strat >= 2 && s.conf >= 5 && !dxAgainst); // no 5X against a strong dollar
    s.fastOnly = (s.strat == 1 && fast);
   }
 
@@ -1759,6 +1865,7 @@ void UpdateDashboard(void)
    DashLine(14, "Scalp    : " + g_entryState[ENG_SCALP] + " | " + g_lastSignal[ENG_SCALP], clrSilver);
    DashLine(15, "Swing    : " + g_entryState[ENG_SWING] + " | " + g_lastSignal[ENG_SWING], clrSilver);
    DashLine(16, StringFormat("Hedge at : scalp %.2f against | swing H4 structure break", g_hedgeDist), clrSilver);
+   DashLine(17, DxyLine(), (g_dxyDir > 0) ? clrTomato : (g_dxyDir < 0) ? clrLimeGreen : clrSilver);
    ChartRedraw(0);
   }
 
@@ -1854,6 +1961,9 @@ int OnInit(void)
      }
    ArrayResize(g_commTicket, 0);
    ArrayResize(g_commValue, 0);
+   DxyInit();
+   DxyUpdate();
+   PrintFormat("DXY source: %s", (g_dxySym != "") ? g_dxySym : (g_dxySynth ? "synthetic (6 FX pairs)" : "not available"));
    if(CanDraw()) CreateDashboard();
    PrintFormat("SMCTrendHedgeEA started on %s (%s): lot %.2f, legs %d, hedge %.2f, max spread %.2f, Max DD %.1f%%",
                _Symbol, g_symTag, InpLot, InpLegs, g_hedgeDist, g_maxSpread, InpMaxDDPercent);
@@ -1904,7 +2014,7 @@ void OnTick(void)
    aM5.Update();
    bool scalpBar = tM1.NewBar();
    bool swingBar = tH1.NewBar();
-   if(scalpBar) UpdateEthHedge();                      // ETH: refresh hedge distance every minute
+   if(scalpBar) { UpdateEthHedge(); DxyUpdate(); }                      // ETH: refresh hedge distance every minute
    if(scalpBar) g_pendEntry[ENG_SCALP] = true;         // kept until the entry check really runs
    if(swingBar) g_pendEntry[ENG_SWING] = true;
    if(swingBar) CleanupGV();
