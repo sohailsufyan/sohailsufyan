@@ -1,0 +1,368 @@
+//@version=6
+// ═══════════════════════════════════════════════════════════════════════════
+//  FIB GOLDEN ZONE + DOMINANCE CANDLE  –  sirf EDUCATIONAL backtesting ke liye
+//
+//  1) Clean impulse leg : swing low -> swing high (ya ulta), kam se kam X ATR,
+//     limited bars, aur leg mein opposite candles kam (single-sided move).
+//  2) Retracement 0.50 – 0.618 Golden Zone tak aaye.
+//  3) Zone mein trend direction ki Dominance Candle (badi body, chhoti wicks).
+//  4) Agli candle Dominance High (buy) / Low (sell) tode -> STOP order turant fill.
+//  5) Fallback: 0.786 ke neeche close ho gaya to swing base par Double Bottom /
+//     Double Top rejection ka wait, phir uski candle ka break.
+//  Exit: SL Dominance candle / 0.786 ke neeche, TP = RR ya Fib -0.272 extension,
+//        1R par Break-Even, phir ATR / Swing-structure trailing.
+//
+//  Non-repainting: pivots confirm hone ke baad hi use, saare decisions candle
+//  CLOSE par, koi request.security nahi. Stop order band candle par lagta hai.
+//  Backtest result past data hai – future ki guarantee nahi.
+// ═══════════════════════════════════════════════════════════════════════════
+strategy("Fib Golden Zone + Dominance Candle [Educational]", "GZ Dominance", overlay = true,
+     process_orders_on_close = false, calc_on_every_tick = false, pyramiding = 0,
+     initial_capital = 10000, commission_type = strategy.commission.percent,
+     commission_value = 0.02, slippage = 2, margin_long = 1, margin_short = 1,
+     max_lines_count = 100, max_boxes_count = 50, max_labels_count = 300, max_bars_back = 300)
+
+// ─────────────────────────────── INPUTS ───────────────────────────────
+gL      = "1) Impulse Leg"
+swLen   = input.int(5, "Swing Length", minval = 2, maxval = 20, group = gL)
+minImp  = input.float(3.0, "Min Leg Size (x ATR)", minval = 0.5, step = 0.5, group = gL)
+maxBars = input.int(40, "Max Leg Duration (bars)", minval = 5, maxval = 150, group = gL)
+maxOpp  = input.float(0.4, "Max Opposite Candles in Leg", minval = 0.0, maxval = 1.0, step = 0.05, group = gL, tooltip = "0.4 = leg ki max 40% candles ulti colour ki. Kam = zyada clean / single-sided move.")
+emaOn   = input.bool(false, "Trend Filter: EMA 200", group = gL)
+dirSel  = input.string("Both", "Direction", options = ["Both", "Long Only", "Short Only"], group = gL)
+
+gZ      = "2) Golden Zone + Dominance Candle"
+zTop    = input.float(0.5, "Golden Zone Start", step = 0.01, group = gZ)
+zBot    = input.float(0.618, "Golden Zone End", step = 0.01, group = gZ)
+invL    = input.float(0.786, "Invalidation Level", step = 0.01, group = gZ)
+domBody = input.float(0.7, "Dominance: Min Body % of Range", minval = 0.5, maxval = 1.0, step = 0.05, group = gZ)
+domAtr  = input.float(0.8, "Dominance: Min Candle Size (x ATR)", minval = 0.2, step = 0.1, group = gZ)
+maxWait = input.int(30, "Setup Valid For (bars)", minval = 5, group = gZ)
+
+gF      = "3) Fallback: Double Bottom / Top"
+fbOn    = input.bool(true, "Enable Fallback after 0.786 Breach", group = gF)
+fbTol   = input.float(0.3, "Swing Base Tolerance (x ATR)", minval = 0.05, step = 0.05, group = gF)
+fbWait  = input.int(40, "Fallback Valid For (bars)", minval = 5, group = gF)
+
+gR      = "4) Risk & Exit"
+slRef   = input.string("Dominance Candle", "Stop-Loss Below", options = ["Dominance Candle", "Fib 0.786"], group = gR)
+slBuf   = input.float(0.1, "SL Buffer (x ATR)", minval = 0.0, step = 0.05, group = gR)
+tpMode  = input.string("Risk:Reward", "Take-Profit", options = ["Risk:Reward", "Fib -0.272 Extension"], group = gR)
+rr      = input.float(3.0, "Risk : Reward", minval = 0.5, step = 0.5, group = gR)
+riskPct = input.float(1.0, "Risk per Trade (% Equity)", minval = 0.1, step = 0.1, group = gR)
+beOn    = input.bool(true, "Break-Even at 1R", group = gR)
+trMode  = input.string("ATR", "Smart Trailing (after 1R)", options = ["ATR", "Swing Structure", "Off"], group = gR)
+trAtr   = input.float(2.0, "ATR Trailing Distance", minval = 0.2, step = 0.1, group = gR)
+
+gV       = "5) Display"
+showFib  = input.bool(true, "Show Leg + Golden Zone", group = gV)
+showLbl  = input.bool(true, "Show Labels", group = gV)
+showDash = input.bool(true, "Show Status Panel", group = gV)
+
+// ─────────────────────────────── CORE SERIES ───────────────────────────────
+atr     = ta.atr(14)
+ema200  = ta.ema(close, 200)
+body    = math.abs(close - open)
+rng     = high - low
+domBull = close > open and rng > 0 and body >= rng * domBody and rng >= atr * domAtr
+domBear = close < open and rng > 0 and body >= rng * domBody and rng >= atr * domAtr
+rejBull = close > open and close >= (high + low) / 2      // double-bottom rejection candle
+rejBear = close < open and close <= (high + low) / 2
+lowAfter  = ta.lowest(low, swLen)     // pivot ke baad (confirm hone tak) ka low / high
+highAfter = ta.highest(high, swLen)
+ready   = bar_index > 200 and atr > 0
+buf     = atr * slBuf
+
+// Leg mein ulti colour ki candles gino (clean / single-sided check)
+f_opp(int fromOff, int len, bool bullLeg) =>
+    int c = 0
+    for i = fromOff to fromOff + len - 1
+        if bullLeg ? close[i] < open[i] : close[i] > open[i]
+            c += 1
+    c
+
+f_qty(float d) =>
+    d > 0 ? strategy.equity * riskPct / 100 / (d * syminfo.pointvalue) : na
+
+// ─────────────────────────────── SWINGS + LEGS ───────────────────────────────
+ph     = ta.pivothigh(high, swLen, swLen)
+pl     = ta.pivotlow(low, swLen, swLen)
+pivBar = bar_index - swLen
+var float lastPH  = na
+var int   lastPHb = na
+var float lastPL  = na
+var int   lastPLb = na
+
+// Bull leg (Low -> High) : buy setup | Bear leg (High -> Low) : sell setup
+newBull = false
+if not na(ph) and not na(lastPL) and lastPLb < pivBar
+    n = pivBar - lastPLb
+    if n <= maxBars and ph - lastPL >= atr * minImp and (not emaOn or close > ema200)
+        newBull := f_opp(swLen, n, true) <= n * maxOpp
+newBear = false
+if not na(pl) and not na(lastPH) and lastPHb < pivBar
+    n = pivBar - lastPHb
+    if n <= maxBars and lastPH - pl >= atr * minImp and (not emaOn or close < ema200)
+        newBear := f_opp(swLen, n, false) <= n * maxOpp
+
+// ─────────────────────────────── STATE ───────────────────────────────
+// Setup state: 0 = none | 1 = zone / dominance ka wait | 2 = dominance -> stop order laga
+//              3 = 0.786 breach -> double bottom/top ka wait | 4 = DB/DT -> stop order laga
+var int   lSt = 0
+var float lHi = na
+var float lLo = na
+var int   lBar = na
+var int   sSt = 0
+var float sHi = na
+var float sLo = na
+var int   sBar = na
+
+// Pending order + open trade
+var int    pDir = 0
+var int    pBar = na
+var float  pSL  = na
+var float  pTP  = na
+var string pTag = ""
+var int    tDir = 0
+var float  tE   = na
+var float  tSL  = na
+var float  tTP  = na
+var float  tR   = na
+var bool   t1R  = false
+var int    eBar = na
+var int    lastCnt = 0
+
+// Drawings
+var box  lBox = na
+var line lLeg = na
+var line l786 = na
+var box  sBox = na
+var line sLeg = na
+var line s786 = na
+
+// Naya bull leg -> setup arm
+if newBull and pDir != 1 and dirSel != "Short Only"
+    lHi  := ph
+    lLo  := lastPL
+    lBar := bar_index
+    lSt  := 1
+    r     = lHi - lLo
+    if lowAfter < lHi - r * invL           // confirm hone tak hi 0.786 toot gaya
+        lSt := fbOn ? 3 : 0
+    if showFib
+        box.delete(lBox)
+        line.delete(lLeg)
+        line.delete(l786)
+        lLeg := line.new(lastPLb, lLo, pivBar, lHi, color = #089981, width = 2)
+        lBox := box.new(pivBar, lHi - r * zTop, bar_index + maxWait, lHi - r * zBot, border_color = color.new(#FFB300, 30), bgcolor = color.new(#FFB300, 80), text = "Golden Zone (Buy)", text_size = size.small, text_color = #8D6E00, text_halign = text.align_right)
+        l786 := line.new(pivBar, lHi - r * invL, bar_index + maxWait, lHi - r * invL, color = #F23645, style = line.style_dashed)
+
+if newBear and pDir != -1 and dirSel != "Long Only"
+    sHi  := lastPH
+    sLo  := pl
+    sBar := bar_index
+    sSt  := 1
+    r     = sHi - sLo
+    if highAfter > sLo + r * invL
+        sSt := fbOn ? 3 : 0
+    if showFib
+        box.delete(sBox)
+        line.delete(sLeg)
+        line.delete(s786)
+        sLeg := line.new(lastPHb, sHi, pivBar, sLo, color = #F23645, width = 2)
+        sBox := box.new(pivBar, sLo + r * zBot, bar_index + maxWait, sLo + r * zTop, border_color = color.new(#FFB300, 30), bgcolor = color.new(#FFB300, 80), text = "Golden Zone (Sell)", text_size = size.small, text_color = #8D6E00, text_halign = text.align_right)
+        s786 := line.new(pivBar, sLo + r * invL, bar_index + maxWait, sLo + r * invL, color = #F23645, style = line.style_dashed)
+
+// Swing points update (leg check ke BAAD, taaki pichhla swing use ho)
+if not na(ph)
+    lastPH  := ph
+    lastPHb := pivBar
+if not na(pl)
+    lastPL  := pl
+    lastPLb := pivBar
+
+// Fib levels
+lR    = lHi - lLo
+lf50  = lHi - lR * zTop
+lf786 = lHi - lR * invL
+lExt  = lHi + lR * 0.272
+sR    = sHi - sLo
+sf50  = sLo + sR * zTop
+sf786 = sLo + sR * invL
+sExt  = sLo - sR * 0.272
+
+// ─────────────────────────────── ORDER FILL / CANCEL ───────────────────────────────
+cnt       = strategy.opentrades + strategy.closedtrades
+filledNow = pDir != 0 and cnt > lastCnt
+lastCnt  := cnt
+filledL   = filledNow and pDir == 1
+filledS   = filledNow and pDir == -1
+cancelL   = false
+cancelS   = false
+
+if filledNow
+    inPos = strategy.position_size != 0
+    fillPx = inPos ? strategy.position_avg_price : strategy.closedtrades.entry_price(strategy.closedtrades - 1)
+    if inPos
+        tDir := pDir
+        tE   := fillPx
+        tSL  := pSL
+        tTP  := pTP
+        tR   := math.abs(tE - tSL)
+        t1R  := false
+        eBar := bar_index
+    if showLbl
+        txt = (pDir == 1 ? "BUY " : "SELL ") + pTag + "\nE " + str.tostring(fillPx, format.mintick) + "\nSL " + str.tostring(pSL, format.mintick) + "\nTP " + str.tostring(pTP, format.mintick)
+        if pDir == 1
+            label.new(bar_index, low, txt, yloc = yloc.belowbar, style = label.style_label_up, color = #089981, textcolor = color.white, size = size.small, textalign = text.align_left)
+        else
+            label.new(bar_index, high, txt, yloc = yloc.abovebar, style = label.style_label_down, color = #F23645, textcolor = color.white, size = size.small, textalign = text.align_left)
+    alert((pDir == 1 ? "BUY" : "SELL") + " FILLED " + syminfo.ticker + " @ " + str.tostring(fillPx, format.mintick) + " SL " + str.tostring(pSL, format.mintick) + " TP " + str.tostring(pTP, format.mintick), alert.freq_once_per_bar_close)
+    pDir := 0
+else if pDir != 0 and bar_index > pBar
+    // Agli candle ne break nahi kiya -> order cancel
+    cancelL := pDir == 1
+    cancelS := pDir == -1
+    strategy.cancel(pDir == 1 ? "L" : "S")
+    strategy.cancel(pDir == 1 ? "XL" : "XS")
+    pDir := 0
+
+if tDir != 0 and strategy.position_size == 0
+    tDir := 0
+
+// ─────────────────────────────── SMART TRAILING ───────────────────────────────
+if tDir == 1 and bar_index > eBar
+    if not t1R and high >= tE + tR
+        t1R := true
+        if beOn
+            tSL := math.max(tSL, tE)
+    if t1R and trMode == "ATR"
+        tSL := math.max(tSL, close - atr * trAtr)
+    if t1R and trMode == "Swing Structure" and not na(lastPL) and lastPLb > eBar
+        tSL := math.max(tSL, lastPL - buf)
+if tDir == -1 and bar_index > eBar
+    if not t1R and low <= tE - tR
+        t1R := true
+        if beOn
+            tSL := math.min(tSL, tE)
+    if t1R and trMode == "ATR"
+        tSL := math.min(tSL, close + atr * trAtr)
+    if t1R and trMode == "Swing Structure" and not na(lastPH) and lastPHb > eBar
+        tSL := math.min(tSL, lastPH + buf)
+if tDir == 1
+    strategy.exit("XL", "L", stop = tSL, limit = tTP, comment_loss = "SL", comment_profit = "TP")
+if tDir == -1
+    strategy.exit("XS", "S", stop = tSL, limit = tTP, comment_loss = "SL", comment_profit = "TP")
+
+// ─────────────────────────────── SETUP STATE MACHINES ───────────────────────────────
+canPlace = ready and barstate.isconfirmed and pDir == 0 and tDir == 0 and strategy.position_size == 0
+bool   reqL  = false
+bool   reqS  = false
+float  rqE   = na
+float  rqSL  = na
+string rqTag = ""
+bool   domMark = false
+
+// ---- BUY side ----
+if lSt == 2 or lSt == 4
+    if filledL
+        lSt := 0
+    else if cancelL
+        lSt := lSt == 2 ? 1 : 3
+if lSt == 1
+    if bar_index - lBar > maxWait or high > lHi
+        lSt := 0
+    else if close < lf786
+        lSt  := fbOn ? 3 : 0
+        lBar := bar_index
+    else if domBull and low <= lf50 and low > lf786 and canPlace
+        reqL   := true
+        rqE    := high + syminfo.mintick
+        rqSL   := slRef == "Dominance Candle" ? low - buf : lf786 - buf
+        rqTag  := "GZ"
+        domMark := true
+        lSt    := 2
+else if lSt == 3
+    if bar_index - lBar > fbWait or close < lLo - atr * fbTol
+        lSt := 0
+    else if rejBull and low <= lLo + atr * fbTol and low >= lLo - atr * fbTol and canPlace
+        reqL  := true
+        rqE   := high + syminfo.mintick
+        rqSL  := math.min(low, lLo) - buf
+        rqTag := "Double Bottom"
+        lSt   := 4
+
+// ---- SELL side ----
+if sSt == 2 or sSt == 4
+    if filledS
+        sSt := 0
+    else if cancelS
+        sSt := sSt == 2 ? 1 : 3
+if sSt == 1
+    if bar_index - sBar > maxWait or low < sLo
+        sSt := 0
+    else if close > sf786
+        sSt  := fbOn ? 3 : 0
+        sBar := bar_index
+    else if domBear and high >= sf50 and high < sf786 and canPlace and not reqL
+        reqS   := true
+        rqE    := low - syminfo.mintick
+        rqSL   := slRef == "Dominance Candle" ? high + buf : sf786 + buf
+        rqTag  := "GZ"
+        domMark := true
+        sSt    := 2
+else if sSt == 3
+    if bar_index - sBar > fbWait or close > sHi + atr * fbTol
+        sSt := 0
+    else if rejBear and high >= sHi - atr * fbTol and high <= sHi + atr * fbTol and canPlace and not reqL
+        reqS  := true
+        rqE   := low - syminfo.mintick
+        rqSL  := math.max(high, sHi) + buf
+        rqTag := "Double Top"
+        sSt   := 4
+
+// ─────────────────────────────── ORDER PLACEMENT ───────────────────────────────
+// Candle close par STOP order: agli candle ne High/Low toda to turant fill
+if reqL and rqE - rqSL > 0
+    risk = rqE - rqSL
+    rqTP = tpMode == "Risk:Reward" or lExt <= rqE + risk ? rqE + risk * rr : lExt
+    strategy.entry("L", strategy.long, qty = f_qty(risk), stop = rqE, comment = "BUY " + rqTag)
+    strategy.exit("XL", "L", stop = rqSL, limit = rqTP, comment_loss = "SL", comment_profit = "TP")
+    pDir := 1
+    pBar := bar_index
+    pSL  := rqSL
+    pTP  := rqTP
+    pTag := rqTag
+    alert("BUY STOP @ " + str.tostring(rqE, format.mintick) + " (" + rqTag + ") " + syminfo.ticker, alert.freq_once_per_bar_close)
+if reqS and rqSL - rqE > 0
+    risk = rqSL - rqE
+    rqTP = tpMode == "Risk:Reward" or sExt >= rqE - risk ? rqE - risk * rr : sExt
+    strategy.entry("S", strategy.short, qty = f_qty(risk), stop = rqE, comment = "SELL " + rqTag)
+    strategy.exit("XS", "S", stop = rqSL, limit = rqTP, comment_loss = "SL", comment_profit = "TP")
+    pDir := -1
+    pBar := bar_index
+    pSL  := rqSL
+    pTP  := rqTP
+    pTag := rqTag
+    alert("SELL STOP @ " + str.tostring(rqE, format.mintick) + " (" + rqTag + ") " + syminfo.ticker, alert.freq_once_per_bar_close)
+
+// ─────────────────────────────── VISUALS ───────────────────────────────
+plotshape(showLbl and domMark and reqL, "Dominance Bull", shape.triangleup, location.belowbar, #2962FF, size = size.tiny, text = "DOM", textcolor = #2962FF)
+plotshape(showLbl and domMark and reqS, "Dominance Bear", shape.triangledown, location.abovebar, #2962FF, size = size.tiny, text = "DOM", textcolor = #2962FF)
+plotshape(showLbl and reqL and not domMark, "Double Bottom", shape.diamond, location.belowbar, #7E57C2, size = size.tiny, text = "DB", textcolor = #7E57C2)
+plotshape(showLbl and reqS and not domMark, "Double Top", shape.diamond, location.abovebar, #7E57C2, size = size.tiny, text = "DT", textcolor = #7E57C2)
+plot(tDir != 0 ? tSL : na, "Stop-Loss (Trailing)", color = #F23645, style = plot.style_linebr, linewidth = 2)
+plot(tDir != 0 ? tTP : na, "Take-Profit", color = #089981, style = plot.style_linebr, linewidth = 2)
+plot(tDir != 0 ? tE : na, "Entry", color = color.gray, style = plot.style_linebr)
+
+
+// Status panel (white theme)
+f_st(int s) => s == 1 ? "Golden Zone / DOM wait" : s == 2 ? "DOM -> stop order" : s == 3 ? "0.786 toota -> DB/DT wait" : s == 4 ? "DB/DT -> stop order" : "-"
+var table dash = table.new(position.top_right, 2, 3, border_width = 1, border_color = #D1D4DC)
+if showDash and (barstate.islastconfirmedhistory or barstate.isrealtime)
+    table.cell(dash, 0, 0, "Buy Setup", text_color = #131722, bgcolor = #F0F3FA, text_size = size.small)
+    table.cell(dash, 1, 0, f_st(lSt), text_color = #131722, bgcolor = color.white, text_size = size.small)
+    table.cell(dash, 0, 1, "Sell Setup", text_color = #131722, bgcolor = #F0F3FA, text_size = size.small)
+    table.cell(dash, 1, 1, f_st(sSt), text_color = #131722, bgcolor = color.white, text_size = size.small)
+    table.cell(dash, 0, 2, "Position", text_color = #131722, bgcolor = #F0F3FA, text_size = size.small)
+    table.cell(dash, 1, 2, tDir == 1 ? "LONG" : tDir == -1 ? "SHORT" : "Flat", text_color = color.white, bgcolor = tDir == 1 ? #089981 : tDir == -1 ? #F23645 : color.gray, text_size = size.small)
