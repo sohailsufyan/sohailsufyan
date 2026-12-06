@@ -1,0 +1,536 @@
+//@version=6
+// ═══════════════════════════════════════════════════════════════════════════
+//  SMART RISK 5-FILTER A+ SETUP + 3 ENTRY MODELS  (Strategy #24)
+//  Sirf EDUCATIONAL backtesting / learning ke liye.
+//
+//  5 A+ Filters (sab pass hone chahiye):
+//   F1  HTF Control      : fresh (unmitigated) HTF Demand / Supply zone se price aaya
+//   F2  Sweep + BOS      : zone ke origin OB ne pichhla swing low/high sweep kiya,
+//                          phir full candle-body close se BOS
+//   F3  FVG              : OB ke bilkul saath 3-candle FVG, zone banne tak unmitigated
+//   F4  Premium/Discount : Buy sirf Discount (< 50%), Sell sirf Premium (> 50%)
+//   F5  HTF Target       : opposite HTF liquidity tak kam se kam Min RR (default 1:3)
+//
+//  Entry Models:
+//   Mode 1 Aggressive        : HTF POI tap (edge / 50%) par turant Market order
+//   Mode 2 Conservative      : POI tap -> execution TF CHoCH + naya LTF OB -> entry
+//   Mode 3 Ultra-Conservative: POI tap -> ITF CHoCH -> ITF zone tap -> LTF CHoCH -> entry
+//
+//  Non-repainting: HTF / ITF data TradingView docs wale tareeke se
+//  (lookahead_off + realtime / history index shift) – sirf BAND candles ka data.
+//  Saare signals candle close par. Past result = future ki guarantee NAHI.
+// ═══════════════════════════════════════════════════════════════════════════
+strategy("Smart Risk 5-Filter A+ Setup [Educational]", "A+ 5-Filter", overlay = true,
+     process_orders_on_close = true, calc_on_every_tick = false, pyramiding = 0,
+     initial_capital = 10000, commission_type = strategy.commission.percent,
+     commission_value = 0.02, slippage = 2, margin_long = 1, margin_short = 1,
+     max_boxes_count = 200, max_lines_count = 100, max_labels_count = 300, max_bars_back = 500)
+
+// ─────────────────────────────── INPUTS ───────────────────────────────
+gT     = "Timeframes"
+htf    = input.timeframe("60", "HTF – Zones / Target (F1, F5)", group = gT)
+itf    = input.timeframe("15", "Intermediate TF (Mode 3)", group = gT)
+
+gM     = "Entry Model"
+mode   = input.string("Mode 2 - Conservative", "Entry Mode", options = ["Mode 1 - Aggressive", "Mode 2 - Conservative", "Mode 3 - Ultra-Conservative"], group = gM)
+useMid = input.bool(false, "Mode 1: Tap at POI 50% (edge ki jagah)", group = gM)
+tapMem = input.int(60, "Setup Memory after POI Tap (bars)", minval = 5, maxval = 500, group = gM)
+ltfLen = input.int(3, "Execution TF Swing Length", minval = 2, maxval = 10, group = gM)
+dirSel = input.string("Both", "Direction", options = ["Both", "Long Only", "Short Only"], group = gM)
+
+gZ     = "HTF Zones"
+hLen   = input.int(3, "HTF Swing Length", minval = 2, maxval = 10, group = gZ)
+obLook = input.int(15, "OB Origin Lookback (HTF bars)", minval = 5, maxval = 40, group = gZ)
+
+gR      = "Smart Risk"
+minRR   = input.float(3.0, "Min RR to HTF Target (F5)", minval = 1.0, step = 0.5, group = gR)
+tpMode  = input.string("HTF Liquidity Target", "Take-Profit", options = ["HTF Liquidity Target", "Fixed RR"], group = gR)
+rr      = input.float(3.0, "Fixed RR", minval = 1.0, step = 0.5, group = gR)
+bufMode = input.string("ATR", "SL Buffer Type", options = ["ATR", "Ticks"], group = gR)
+bufVal  = input.float(0.2, "SL Buffer (ATR x  /  Ticks)", minval = 0.0, step = 0.1, group = gR)
+riskPct = input.float(1.0, "Risk per Trade (% Equity)", minval = 0.1, step = 0.1, group = gR)
+beOn    = input.bool(true, "Break-Even at 1:1", group = gR)
+trMode  = input.string("Swing Structure", "Trailing after 1R", options = ["Swing Structure", "ATR", "Off"], group = gR)
+trAtr   = input.float(2.0, "ATR Trailing Distance", minval = 0.2, step = 0.1, group = gR)
+
+gV       = "Display"
+showZone = input.bool(true, "Show HTF Zones + FVG", group = gV)
+showLbl  = input.bool(true, "Show Labels", group = gV)
+showTbl  = input.bool(true, "Show Filter Status Table", group = gV)
+
+// ─────────────────────────────── HELPERS ───────────────────────────────
+atr  = ta.atr(14)
+buf  = bufMode == "ATR" ? atr * bufVal : bufVal * syminfo.mintick
+warm = bar_index > 100 and atr > 0
+mName = mode == "Mode 1 - Aggressive" ? "Aggressive" : mode == "Mode 2 - Conservative" ? "Conservative" : "Ultra-Cons"
+
+f_recent(int b, int n) => not na(b) and bar_index - b <= n
+// na-safe 'not equal' (Pine me x != na hamesha false deta hai)
+f_ne(float a, float b) => na(b) ? not na(a) : a != b
+
+f_qty(float d) =>
+    d > 0 ? strategy.equity * riskPct / 100 / (d * syminfo.pointvalue) : na
+
+// ─────────────────────────────── HTF ENGINE (runs on HTF) ───────────────────────────────
+// Bullish BOS par Demand zone banta hai (origin OB), Bearish BOS par Supply zone.
+// Har zone ke saath: sweep hua? (F2), adjacent FVG unmitigated? (F3), mitigated?, range extreme (F4/F5).
+f_htf(int k, int look, int o) =>
+    ph = ta.pivothigh(high, k, k)
+    pl = ta.pivotlow(low, k, k)
+    var float sH  = na
+    var float sL  = na
+    var int   sHb = na
+    var int   sLb = na
+    var float pSH = na
+    var float pSL = na
+    var bool  sHUsed = false
+    var bool  sLUsed = false
+    var float dT  = na
+    var float dB  = na
+    var float dFt = na
+    var float dFb = na
+    var bool  dSw = false
+    var bool  dFv = false
+    var bool  dMit = true
+    var float dHi = na
+    var float uT  = na
+    var float uB  = na
+    var float uFt = na
+    var float uFb = na
+    var bool  uSw = false
+    var bool  uFv = false
+    var bool  uMit = true
+    var float uLo = na
+    if not na(ph)
+        pSH := sH
+        sH  := ph
+        sHb := bar_index - k
+        sHUsed := false
+    if not na(pl)
+        pSL := sL
+        sL  := pl
+        sLb := bar_index - k
+        sLUsed := false
+    // Active zones: dealing-range extreme update; HTF candle zone ke paar CLOSE = zone invalid
+    // (pehla tap hi trade hota hai – "fresh" ka check execution TF par first-tap se hota hai)
+    if not dMit
+        dHi := math.max(dHi, high)
+        if close < dB
+            dMit := true
+    if not uMit
+        uLo := math.min(uLo, low)
+        if close > uT
+            uMit := true
+    // Bullish BOS (full body close) -> naya Demand zone
+    if not na(sH) and not sHUsed and close > sH
+        sHUsed := true
+        int   j  = 0
+        float lo = low
+        for i = 1 to look - 1
+            if low[i] < lo
+                lo := low[i]
+                j  := i
+        int ob = j
+        for i = j to j + 3
+            if close[i] < open[i]
+                ob := i
+                break
+        oBar = bar_index - j
+        float prior = na
+        if not na(sLb)
+            prior := sLb < oBar ? sL : pSL
+        dT  := high[ob]
+        dB  := math.min(low[ob], lo)
+        dSw := not na(prior) and lo < prior
+        dFv := false
+        dFt := na
+        dFb := na
+        if ob >= 2
+            for i = ob - 2 to math.max(ob - 3, 0)
+                if low[i] > high[i + 2]
+                    dFv := true
+                    dFt := low[i]
+                    dFb := high[i + 2]
+                    if i > 0
+                        for m = 0 to i - 1
+                            if low[m] <= dFb
+                                dFv := false
+                    break
+        dHi := high
+        for i = 0 to ob
+            dHi := math.max(dHi, high[i])
+        dMit := false
+    // Bearish BOS -> naya Supply zone
+    if not na(sL) and not sLUsed and close < sL
+        sLUsed := true
+        int   j  = 0
+        float hi = high
+        for i = 1 to look - 1
+            if high[i] > hi
+                hi := high[i]
+                j  := i
+        int ob = j
+        for i = j to j + 3
+            if close[i] > open[i]
+                ob := i
+                break
+        oBar = bar_index - j
+        float prior = na
+        if not na(sHb)
+            prior := sHb < oBar ? sH : pSH
+        uB  := low[ob]
+        uT  := math.max(high[ob], hi)
+        uSw := not na(prior) and hi > prior
+        uFv := false
+        uFt := na
+        uFb := na
+        if ob >= 2
+            for i = ob - 2 to math.max(ob - 3, 0)
+                if high[i] < low[i + 2]
+                    uFv := true
+                    uFt := low[i + 2]
+                    uFb := high[i]
+                    if i > 0
+                        for m = 0 to i - 1
+                            if high[m] >= uFt
+                                uFv := false
+                    break
+        uLo := low
+        for i = 0 to ob
+            uLo := math.min(uLo, low[i])
+        uMit := false
+    [dT[o], dB[o], dFt[o], dFb[o], dSw[o], dFv[o], dMit[o], dHi[o], uT[o], uB[o], uFt[o], uFb[o], uSw[o], uFv[o], uMit[o], uLo[o]]
+
+// ─────────────────────────────── ITF ENGINE (Mode 3) ───────────────────────────────
+f_itf(int o) =>
+    ph = ta.pivothigh(high, 2, 2)
+    pl = ta.pivotlow(low, 2, 2)
+    var float lh = na
+    var float ll = na
+    var int   d  = 0
+    var float bT = na
+    var float bB = na
+    var float sT = na
+    var float sB = na
+    if not na(ph)
+        lh := ph
+    if not na(pl)
+        ll := pl
+    if not na(lh) and close > lh
+        if d != 1
+            for i = 0 to 9
+                if close[i] < open[i]
+                    bT := high[i]
+                    bB := low[i]
+                    break
+        d  := 1
+        lh := na
+    if not na(ll) and close < ll
+        if d != -1
+            for i = 0 to 9
+                if close[i] > open[i]
+                    sT := high[i]
+                    sB := low[i]
+                    break
+        d  := -1
+        ll := na
+    [d[o], bT[o], bB[o], sT[o], sB[o]]
+
+// Non-repainting request (Pine docs pattern): history par current-TF [1], realtime par HTF [1]
+idxH = barstate.isrealtime ? 1 : 0
+idxC = barstate.isrealtime ? 0 : 1
+[h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15] = request.security(syminfo.tickerid, htf, f_htf(hLen, obLook, idxH), barmerge.gaps_off, barmerge.lookahead_off)
+[i0, i1, i2, i3, i4] = request.security(syminfo.tickerid, itf, f_itf(idxH), barmerge.gaps_off, barmerge.lookahead_off)
+
+dTop = h0[idxC]
+dBot = h1[idxC]
+dFt  = h2[idxC]
+dFb  = h3[idxC]
+dSw  = h4[idxC]
+dFv  = h5[idxC]
+dMit = h6[idxC]
+dHi  = h7[idxC]
+uTop = h8[idxC]
+uBot = h9[idxC]
+uFt  = h10[idxC]
+uFb  = h11[idxC]
+uSw  = h12[idxC]
+uFv  = h13[idxC]
+uMit = h14[idxC]
+uLo  = h15[idxC]
+iDir = i0[idxC]
+iBT  = i1[idxC]
+iBB  = i2[idxC]
+iST  = i3[idxC]
+iSB  = i4[idxC]
+
+// ─────────────────────────────── EXECUTION TF STRUCTURE ───────────────────────────────
+ph = ta.pivothigh(high, ltfLen, ltfLen)
+pl = ta.pivotlow(low, ltfLen, ltfLen)
+var float lastPH  = na
+var float lastPL  = na
+var int   lastPHb = na
+var int   lastPLb = na
+var bool  phUsed  = false
+var bool  plUsed  = false
+var int   msDir   = 0
+if not na(ph)
+    lastPH  := ph
+    lastPHb := bar_index - ltfLen
+    phUsed  := false
+if not na(pl)
+    lastPL  := pl
+    lastPLb := bar_index - ltfLen
+    plUsed  := false
+bosUp   = not na(lastPH) and not phUsed and close > lastPH
+bosDn   = not na(lastPL) and not plUsed and close < lastPL
+chochUp = bosUp and msDir == -1
+chochDn = bosDn and msDir == 1
+// CHoCH ke saath naya LTF Order Block (CHoCH se pehle ki aakhri opposite candle)
+bool  lobL  = false
+bool  lobS  = false
+float lobT  = na
+float lobB  = na
+int   lobAt = na
+if chochUp
+    for i = 1 to 10
+        if close[i] < open[i]
+            lobL  := true
+            lobT  := high[i]
+            lobB  := low[i]
+            lobAt := bar_index - i
+            break
+if chochDn
+    for i = 1 to 10
+        if close[i] > open[i]
+            lobS  := true
+            lobT  := high[i]
+            lobB  := low[i]
+            lobAt := bar_index - i
+            break
+if bosUp
+    phUsed := true
+    msDir  := 1
+if bosDn
+    plUsed := true
+    msDir  := -1
+
+// ─────────────────────────────── FILTERS : BUY ───────────────────────────────
+var float usedL = na      // jis demand zone se trade ho gaya / jo toot gaya
+var float usedS = na
+var int   tapLBar = na
+var float tapLZ   = na
+var int   tapSBar = na
+var float tapSZ   = na
+
+htfL = not na(dTop) and not na(dBot) and not na(dHi) and not dMit
+if htfL and f_ne(dTop, usedL) and close < dBot - buf          // zone ke neeche close = zone khatam
+    usedL := dTop
+zoneL   = htfL and f_ne(dTop, usedL) and dirSel != "Short Only"
+tapLvlL = useMid ? (dTop + dBot) / 2 : dTop
+tapL    = zoneL and low <= tapLvlL and close >= dBot
+if tapL and f_ne(dTop, tapLZ)                                 // sirf PEHLA tap (fresh zone)
+    tapLBar := bar_index
+    tapLZ   := dTop
+slL  = dBot - buf
+eqL  = (dBot + dHi) / 2
+f1L  = zoneL and f_recent(tapLBar, tapMem) and tapLZ == dTop
+f2L  = zoneL and dSw
+f3L  = zoneL and dFv
+f4L  = zoneL and close < eqL
+f5L  = zoneL and close > slL and dHi - close >= minRR * (close - slL)
+allL = f1L and f2L and f3L and f4L and f5L
+
+// ─────────────────────────────── FILTERS : SELL ───────────────────────────────
+htfS = not na(uTop) and not na(uBot) and not na(uLo) and not uMit
+if htfS and f_ne(uBot, usedS) and close > uTop + buf
+    usedS := uBot
+zoneS   = htfS and f_ne(uBot, usedS) and dirSel != "Long Only"
+tapLvlS = useMid ? (uTop + uBot) / 2 : uBot
+tapS    = zoneS and high >= tapLvlS and close <= uTop
+if tapS and f_ne(uBot, tapSZ)
+    tapSBar := bar_index
+    tapSZ   := uBot
+slS  = uTop + buf
+eqS  = (uTop + uLo) / 2
+f1S  = zoneS and f_recent(tapSBar, tapMem) and tapSZ == uBot
+f2S  = zoneS and uSw
+f3S  = zoneS and uFv
+f4S  = zoneS and close > eqS
+f5S  = zoneS and close < slS and close - uLo >= minRR * (slS - close)
+allS = f1S and f2S and f3S and f4S and f5S
+
+// ─────────────────────────────── ENTRY MODELS ───────────────────────────────
+// Mode 3 state: HTF tap -> ITF CHoCH (zone banta hai) -> ITF zone tap -> LTF CHoCH
+itfUp = iDir == 1 and nz(iDir[1]) != 1
+itfDn = iDir == -1 and nz(iDir[1]) != -1
+var bool  m3L   = false
+var float m3LT  = na
+var float m3LB  = na
+var int   m3LTap = na
+var float m3LZ  = na
+var bool  m3S   = false
+var float m3ST  = na
+var float m3SB  = na
+var int   m3STap = na
+var float m3SZ  = na
+if itfUp and f1L
+    m3L    := true
+    m3LT   := iBT
+    m3LB   := iBB
+    m3LTap := na
+    m3LZ   := dTop
+if m3L and (iDir == -1 or not f1L or f_ne(dTop, m3LZ))
+    m3L := false
+if m3L and not na(m3LT) and low <= m3LT and close >= m3LB
+    m3LTap := bar_index
+if itfDn and f1S
+    m3S    := true
+    m3ST   := iST
+    m3SB   := iSB
+    m3STap := na
+    m3SZ   := uBot
+if m3S and (iDir == 1 or not f1S or f_ne(uBot, m3SZ))
+    m3S := false
+if m3S and not na(m3SB) and high >= m3SB and close <= m3ST
+    m3STap := bar_index
+
+trigL = mode == "Mode 1 - Aggressive" ? tapL : mode == "Mode 2 - Conservative" ? f1L and chochUp and lobL : m3L and f_recent(m3LTap, tapMem) and chochUp
+trigS = mode == "Mode 1 - Aggressive" ? tapS : mode == "Mode 2 - Conservative" ? f1S and chochDn and lobS : m3S and f_recent(m3STap, tapMem) and chochDn
+
+// ─────────────────────────────── TRADE ENGINE ───────────────────────────────
+var int   tDir = 0
+var float tE   = na
+var float tSL  = na
+var float tTP  = na
+var float tR   = na
+var bool  t1R  = false
+var int   eBar = na
+if tDir != 0 and strategy.position_size == 0 and bar_index > eBar
+    tDir := 0
+
+canTrade = warm and barstate.isconfirmed and strategy.position_size == 0 and tDir == 0
+goL = canTrade and allL and trigL
+goS = canTrade and allS and trigS and not goL
+
+if goL
+    risk = close - slL
+    tp   = tpMode == "HTF Liquidity Target" ? dHi : close + risk * rr
+    tDir := 1
+    tE   := close
+    tSL  := slL
+    tTP  := tp
+    tR   := risk
+    t1R  := false
+    eBar := bar_index
+    usedL := dTop
+    m3L   := false
+    strategy.entry("L", strategy.long, qty = f_qty(risk), comment = "A+ BUY [" + mName + "]")
+    if showLbl
+        label.new(bar_index, low, "A+ BUY [" + mName + "]\nE " + str.tostring(close, format.mintick) + "\nSL " + str.tostring(slL, format.mintick) + "\nTP " + str.tostring(tp, format.mintick), yloc = yloc.belowbar, style = label.style_label_up, color = #089981, textcolor = color.white, size = size.small, textalign = text.align_left)
+    alert("A+ BUY [" + mName + "] " + syminfo.ticker + " @ " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+if goS
+    risk = slS - close
+    tp   = tpMode == "HTF Liquidity Target" ? uLo : close - risk * rr
+    tDir := -1
+    tE   := close
+    tSL  := slS
+    tTP  := tp
+    tR   := risk
+    t1R  := false
+    eBar := bar_index
+    usedS := uBot
+    m3S   := false
+    strategy.entry("S", strategy.short, qty = f_qty(risk), comment = "A+ SELL [" + mName + "]")
+    if showLbl
+        label.new(bar_index, high, "A+ SELL [" + mName + "]\nE " + str.tostring(close, format.mintick) + "\nSL " + str.tostring(slS, format.mintick) + "\nTP " + str.tostring(tp, format.mintick), yloc = yloc.abovebar, style = label.style_label_down, color = #F23645, textcolor = color.white, size = size.small, textalign = text.align_left)
+    alert("A+ SELL [" + mName + "] " + syminfo.ticker + " @ " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+
+// Smart trailing: 1:1 par Break-Even, phir swing structure / ATR ke peeche
+if tDir == 1 and bar_index > eBar
+    if not t1R and high >= tE + tR
+        t1R := true
+        if beOn
+            tSL := math.max(tSL, tE)
+    if t1R and trMode == "Swing Structure" and not na(lastPL) and lastPLb > eBar
+        tSL := math.max(tSL, lastPL - buf)
+    if t1R and trMode == "ATR"
+        tSL := math.max(tSL, close - atr * trAtr)
+if tDir == -1 and bar_index > eBar
+    if not t1R and low <= tE - tR
+        t1R := true
+        if beOn
+            tSL := math.min(tSL, tE)
+    if t1R and trMode == "Swing Structure" and not na(lastPH) and lastPHb > eBar
+        tSL := math.min(tSL, lastPH + buf)
+    if t1R and trMode == "ATR"
+        tSL := math.min(tSL, close + atr * trAtr)
+if tDir == 1
+    strategy.exit("XL", "L", stop = tSL, limit = tTP, comment_loss = "SL", comment_profit = "TP")
+if tDir == -1
+    strategy.exit("XS", "S", stop = tSL, limit = tTP, comment_loss = "SL", comment_profit = "TP")
+
+// ─────────────────────────────── VISUALS ───────────────────────────────
+var box dBox  = na
+var box dFBox = na
+var box uBox  = na
+var box uFBox = na
+newD = not na(dTop) and (f_ne(dTop, dTop[1]) or f_ne(dBot, dBot[1]))
+newU = not na(uBot) and (f_ne(uBot, uBot[1]) or f_ne(uTop, uTop[1]))
+if showZone and newD
+    box.set_bgcolor(dBox, color.new(color.gray, 90))
+    box.set_bgcolor(dFBox, color.new(color.gray, 92))
+    dBox := box.new(bar_index, dTop, bar_index + 10, dBot, border_color = color.new(#089981, 40), bgcolor = color.new(#089981, 82), text = "HTF Demand", text_size = size.small, text_color = #056656, text_halign = text.align_right)
+    dFBox := na
+    if not na(dFt)
+        dFBox := box.new(bar_index, dFt, bar_index + 10, dFb, border_color = color.new(#2962FF, 50), bgcolor = color.new(#2962FF, 88), text = "FVG", text_size = size.tiny, text_color = #2962FF, text_halign = text.align_right)
+if showZone and newU
+    box.set_bgcolor(uBox, color.new(color.gray, 90))
+    box.set_bgcolor(uFBox, color.new(color.gray, 92))
+    uBox := box.new(bar_index, uTop, bar_index + 10, uBot, border_color = color.new(#F23645, 40), bgcolor = color.new(#F23645, 82), text = "HTF Supply", text_size = size.small, text_color = #B22833, text_halign = text.align_right)
+    uFBox := na
+    if not na(uFt)
+        uFBox := box.new(bar_index, uFt, bar_index + 10, uFb, border_color = color.new(#2962FF, 50), bgcolor = color.new(#2962FF, 88), text = "FVG", text_size = size.tiny, text_color = #2962FF, text_halign = text.align_right)
+if zoneL
+    box.set_right(dBox, bar_index + 10)
+    if f3L
+        box.set_right(dFBox, bar_index + 10)
+if zoneS
+    box.set_right(uBox, bar_index + 10)
+    if f3S
+        box.set_right(uFBox, bar_index + 10)
+if showZone and (lobL and zoneL or lobS and zoneS)
+    box.new(lobAt, lobT, bar_index, lobB, border_color = color.new(#7E57C2, 40), bgcolor = color.new(#7E57C2, 85), text = "LTF OB", text_size = size.tiny, text_color = #7E57C2)
+
+plot(zoneL ? eqL : na, "Equilibrium (Buy range)", color = color.new(#089981, 30), style = plot.style_linebr, linewidth = 1)
+plot(zoneS ? eqS : na, "Equilibrium (Sell range)", color = color.new(#F23645, 30), style = plot.style_linebr, linewidth = 1)
+plot(tDir != 0 ? tE : na, "Entry", color = color.gray, style = plot.style_linebr)
+plot(tDir != 0 ? tSL : na, "Trailing SL", color = #F23645, style = plot.style_linebr, linewidth = 2)
+plot(tDir != 0 ? tTP : na, "Take-Profit", color = #089981, style = plot.style_linebr, linewidth = 2)
+
+// ─────────────────────────────── STATUS TABLE ───────────────────────────────
+var table tb = table.new(position.top_right, 3, 8, border_width = 1, border_color = #D1D4DC)
+var bool tbMerged = false
+f_ck(bool b) => b ? "✓" : "✗"
+f_cc(bool b) => b ? #089981 : #F23645
+f_row(int r, string name, bool bL, bool bS) =>
+    table.cell(tb, 0, r, name, text_color = #131722, bgcolor = #F0F3FA, text_size = size.small, text_halign = text.align_left)
+    table.cell(tb, 1, r, f_ck(bL), text_color = color.white, bgcolor = f_cc(bL), text_size = size.small)
+    table.cell(tb, 2, r, f_ck(bS), text_color = color.white, bgcolor = f_cc(bS), text_size = size.small)
+if showTbl and (barstate.islastconfirmedhistory or barstate.isrealtime)
+    table.cell(tb, 0, 0, "A+ Filter", text_color = color.white, bgcolor = #131722, text_size = size.small)
+    table.cell(tb, 1, 0, "Buy", text_color = color.white, bgcolor = #131722, text_size = size.small)
+    table.cell(tb, 2, 0, "Sell", text_color = color.white, bgcolor = #131722, text_size = size.small)
+    f_row(1, "F1 HTF Zone (fresh + tap)", f1L, f1S)
+    f_row(2, "F2 Sweep + BOS", f2L, f2S)
+    f_row(3, "F3 Unmitigated FVG", f3L, f3S)
+    f_row(4, "F4 Discount / Premium", f4L, f4S)
+    f_row(5, "F5 HTF Target >= " + str.tostring(minRR) + "R", f5L, f5S)
+    table.cell(tb, 0, 6, "Mode", text_color = #131722, bgcolor = #F0F3FA, text_size = size.small, text_halign = text.align_left)
+    table.cell(tb, 1, 6, mName, text_color = #131722, bgcolor = color.white, text_size = size.small)
+    table.cell(tb, 2, 6, tDir == 1 ? "LONG" : tDir == -1 ? "SHORT" : "Flat", text_color = color.white, bgcolor = tDir == 1 ? #089981 : tDir == -1 ? #F23645 : color.gray, text_size = size.small)
+    tfBad = timeframe.in_seconds() >= timeframe.in_seconds(htf) or timeframe.in_seconds() > timeframe.in_seconds(itf)
+    table.cell(tb, 0, 7, tfBad ? "⚠ Chart TF, ITF/HTF se chhota rakho" : "Chart " + timeframe.period + " | ITF " + itf + " | HTF " + htf, text_color = tfBad ? color.white : #131722, bgcolor = tfBad ? color.orange : color.white, text_size = size.tiny)
+    if not tbMerged
+        table.merge_cells(tb, 0, 7, 2, 7)
+        tbMerged := true
