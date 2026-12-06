@@ -2,7 +2,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 //  A+ 23-SETUP ENGINE  –  sirf EDUCATIONAL BACKTESTING ke liye
 //  PART 1 : Core Engine + Strategies #1 – #12
-//  PART 2 : Strategies #13 – #23 (alag section, neeche "PART 2" marker)
+//  PART 2 : Strategies #13 – #23 (neeche "PART 2" section)
 //
 //  • Har setup apne aap mein independent hai, sab OR logic se jude hain.
 //  • Signal sirf candle CLOSE par (barstate.isconfirmed) -> Market order turant.
@@ -27,6 +27,7 @@ riskPct  = input.float(1.0, "Risk per Trade (% of Equity)", minval = 0.1, step =
 beOn     = input.bool(true, "Move SL to Break-Even at 1R", group = gR)
 trailOn  = input.bool(true, "Smart Trailing SL after 1R", group = gR)
 trailAtr = input.float(2.0, "Trailing Distance (ATR)", minval = 0.2, step = 0.1, group = gR)
+revOn    = input.bool(true, "Opposite Signal par Reverse (turant)", group = gR)
 
 // ─────────────────────────────── INPUTS : ENGINE ─────────────────────────────
 gE       = "Engine"
@@ -53,6 +54,25 @@ gC  = "Structure (#10 - #12)"
 e10 = input.bool(true, "#10 External Swing BoS Continuation", group = gC)
 e11 = input.bool(true, "#11 3-Tier Fractal Alignment", group = gC)
 e12 = input.bool(true, "#12 ICT Dealing Range (Discount / Premium)", group = gC)
+
+// ─────────────────────────────── INPUTS : TOGGLES 13-23 ──────────────────────
+gD  = "Liquidity & Zones (#13 - #18)"
+e13 = input.bool(true, "#13 Trendline Liquidity Inducement Trap", group = gD)
+e14 = input.bool(true, "#14 A+ Fresh S/D Zone (6 Filters)", group = gD)
+e15 = input.bool(true, "#15 Order Block 50% Mean Threshold", group = gD)
+e16 = input.bool(true, "#16 Mitigation Block (Failure Swing)", group = gD)
+e17 = input.bool(true, "#17 Failed OB Flip (Breaker)", group = gD)
+e18 = input.bool(true, "#18 Asian Range Sweep + Killzone", group = gD)
+gF  = "Volume & Patterns (#19 - #23)"
+e19 = input.bool(true, "#19 Wyckoff Effort vs Result (Volume)", group = gF)
+e20 = input.bool(true, "#20 Volume Profile POC Bounce", group = gF)
+e21 = input.bool(true, "#21 Multi-Tested (3+) S/R Breakout", group = gF)
+e22 = input.bool(true, "#22 Turtle Soup (Equal H/L Sweep)", group = gF)
+e23 = input.bool(true, "#23 Impulse - Range - Sweep (IRS)", group = gF)
+gS  = "Sessions #18 (UTC)"
+asSess = input.session("0000-0700", "Asian Range", group = gS)
+kzLon  = input.session("0700-1000", "London Killzone", group = gS)
+kzNy   = input.session("1200-1500", "New York Killzone", group = gS)
 
 // ═════════════════════════════════════════════════════════════════════════════
 //                                  CORE ENGINE
@@ -99,12 +119,20 @@ var bool  phUsed   = false
 var bool  plUsed   = false
 var float phBot    = na    // pivot high candle ka body top (supply zone bottom)
 var float plTop    = na    // pivot low candle ka body bottom (demand zone top)
+var float prevPH   = na    // usse pehle wala swing (Part 2 ke liye)
+var float prevPL   = na
+var int   prevPHb  = na
+var int   prevPLb  = na
 if not na(ph)
+    prevPH  := lastPH
+    prevPHb := lastPHb
     lastPH  := ph
     lastPHb := bar_index - swLen
     phUsed  := false
     phBot   := math.max(open[swLen], close[swLen])
 if not na(pl)
+    prevPL  := lastPL
+    prevPLb := lastPLb
     lastPL  := pl
     lastPLb := bar_index - swLen
     plUsed  := false
@@ -155,10 +183,18 @@ var float bFvgTop = na
 var float bFvgBot = na
 var float sFvgTop = na
 var float sFvgBot = na
+var bool  fvgUpSincePL = false   // swing low ke baad koi bull FVG bana? (#14)
+var bool  fvgDnSincePH = false
+if not na(pl)
+    fvgUpSincePL := false
+if not na(ph)
+    fvgDnSincePH := false
 if low > high[2]
+    fvgUpSincePL := true
     bFvgTop := low
     bFvgBot := high[2]
 if high < low[2]
+    fvgDnSincePH := true
     sFvgTop := low[2]
     sFvgBot := high
 bullIFVG = not na(sFvgTop) and close > sFvgTop and close[1] <= sFvgTop
@@ -216,7 +252,8 @@ mDir = request.security(syminfo.tickerid, mtf, f_mtf(), lookahead = barmerge.loo
 [mO, mC] = request.security(syminfo.tickerid, "M", [open[1], close[1]], lookahead = barmerge.lookahead_on)
 
 htfNew   = timeframe.change(htf)
-lastOfHtf = time_close == time_close(htf)
+// FIX: session gap wale symbols par bhi HTF ki aakhri candle pakdo
+lastOfHtf = time_close >= time_close(htf) or session.islastbar
 
 // HTF sweep (pichhli 10 band HTF candles ka low / high)
 htfSweepL = not na(hLL) and low < hLL and close > hLL
@@ -484,17 +521,299 @@ if s12L
 if s12S
     drOnS := false
 
+f_tag(bool c, string t) => c ? t + " " : ""
+
 // ═════════════════════════════════════════════════════════════════════════════
 //                          PART 2 : STRATEGIES #13 – #23
-//            (agle message mein yahan add honge, abhi sirf placeholder)
 // ═════════════════════════════════════════════════════════════════════════════
-p2L = ""
-p2S = ""
+
+// ── Part 2 ke global series (consistency warning se bachne ke liye bahar) ──
+volSma = ta.sma(nz(volume), 20)
+lo20p  = ta.lowest(low, 20)[1]
+hi20p  = ta.highest(high, 20)[1]
+lo4p   = ta.lowest(low, 4)[1]
+hi4p   = ta.highest(high, 4)[1]
+pHi    = ta.highest(high, 100)[1]
+pLo    = ta.lowest(low, 100)[1]
+
+// ─── #13 Trendline Liquidity Inducement Trap ───
+// 2 higher lows se trendline. Price TL todta hai (retail stops) par structural low safe,
+// 5 bars ke andar wapas TL ke upar bullish close = trap -> entry. Short ulta.
+tlSlL = not na(prevPL) and lastPL > prevPL and lastPLb > prevPLb ? (lastPL - prevPL) / (lastPLb - prevPLb) : na
+tlSlS = not na(prevPH) and lastPH < prevPH and lastPHb > prevPHb ? (lastPH - prevPH) / (lastPHb - prevPHb) : na
+tlL   = na(tlSlL) ? na : lastPL + tlSlL * (bar_index - lastPLb)
+tlS   = na(tlSlS) ? na : lastPH + tlSlS * (bar_index - lastPHb)
+var int  tlBrkL = na
+var int  tlBrkS = na
+var bool tlDnL  = false
+var bool tlDnS  = false
+if not na(pl)
+    tlBrkL := na
+    tlDnL  := false
+if not na(ph)
+    tlBrkS := na
+    tlDnS  := false
+s13L = not tlDnL and not na(tlL) and f_recent(tlBrkL, 5) and bar_index > tlBrkL and close > tlL and bullC and low > prevPL
+s13S = not tlDnS and not na(tlS) and f_recent(tlBrkS, 5) and bar_index > tlBrkS and close < tlS and bearC and high < prevPH
+if not na(tlL) and close < tlL and low > prevPL and not tlDnL
+    tlBrkL := bar_index
+if not na(tlS) and close > tlS and high < prevPH and not tlDnS
+    tlBrkS := bar_index
+if s13L
+    tlDnL := true
+if s13S
+    tlDnS := true
+
+// ─── #14 A+ Fresh S/D Zone – 6 filters ───
+// 1) BOS  2) zone se FVG/imbalance  3) fresh (pehla tap)  4) impulse speed > pullback speed
+// 5) zone patla (<= 1.5 ATR)  6) EMA200 trend side
+var float z14bL = na
+var float z14tL = na
+var float imp14L = na
+var float pk14L  = na
+var int   pk14Lb = na
+var bool  on14L  = false
+var int   b14L   = na
+var float z14bS = na
+var float z14tS = na
+var float imp14S = na
+var float pk14S  = na
+var int   pk14Sb = na
+var bool  on14S  = false
+var int   b14S   = na
+if on14L and high > pk14L
+    pk14L  := high
+    pk14Lb := bar_index
+if on14S and low < pk14S
+    pk14S  := low
+    pk14Sb := bar_index
+pbSpdL = on14L ? (pk14L - low) / math.max(1, bar_index - pk14Lb) : na
+pbSpdS = on14S ? (high - pk14S) / math.max(1, bar_index - pk14Sb) : na
+s14L = on14L and bar_index > b14L and low <= z14tL and close > z14bL and bullC and pbSpdL < imp14L and close > ema200
+s14S = on14S and bar_index > b14S and high >= z14bS and close < z14tS and bearC and pbSpdS < imp14S and close < ema200
+if s14L or (on14L and (close < z14bL or bar_index - b14L > 100))
+    on14L := false
+if s14S or (on14S and (close > z14tS or bar_index - b14S > 100))
+    on14S := false
+if bosUp and fvgUpSincePL and not na(lastPL) and not na(plTop)
+    z14bL  := lastPL
+    z14tL  := math.max(plTop, lastPL + atr * 0.2)
+    imp14L := (close - lastPL) / math.max(1, bar_index - lastPLb)
+    pk14L  := high
+    pk14Lb := bar_index
+    b14L   := bar_index
+    on14L  := z14tL - z14bL <= atr * 1.5
+if bosDn and fvgDnSincePH and not na(lastPH) and not na(phBot)
+    z14tS  := lastPH
+    z14bS  := math.min(phBot, lastPH - atr * 0.2)
+    imp14S := (lastPH - close) / math.max(1, bar_index - lastPHb)
+    pk14S  := low
+    pk14Sb := bar_index
+    b14S   := bar_index
+    on14S  := z14tS - z14bS <= atr * 1.5
+
+// ─── #15 Order Block 50% Mean Threshold  +  #17 Failed OB Flip (Breaker) ───
+// BOS se pehle ki aakhri opposite candle = OB. #15: OB mein aakar 50% (mean) ke upar close.
+// #17: opposite OB ko strong candle se close-through = breaker flip.
+var float obHL = na
+var float obLL = na
+var bool  on15L = false
+var int   b15L  = na
+var float obHS = na
+var float obLS = na
+var bool  on15S = false
+var int   b15S  = na
+var bool  on17L = false   // bear OB fail hone ka intezaar (long breaker)
+var bool  on17S = false
+var int   b17L  = na
+var int   b17S  = na
+var float brkL  = na
+var float brkS  = na
+meanL = (obHL + obLL) / 2
+meanS = (obHS + obLS) / 2
+s15L = on15L and bar_index > b15L and low <= obHL and close > meanL and bullC
+s15S = on15S and bar_index > b15S and high >= obLS and close < meanS and bearC
+if s15L or (on15L and (close < meanL or bar_index - b15L > 100))
+    on15L := false
+if s15S or (on15S and (close > meanS or bar_index - b15S > 100))
+    on15S := false
+s17L = on17L and bar_index > b17L and strongBull and open < brkL and close > brkL
+s17S = on17S and bar_index > b17S and strongBear and open > brkS and close < brkS
+if s17L or (on17L and bar_index - b17L > 100)
+    on17L := false
+if s17S or (on17S and bar_index - b17S > 100)
+    on17S := false
+if bosUp
+    for i = 1 to 10
+        if close[i] < open[i]
+            obHL  := high[i]
+            obLL  := low[i]
+            on15L := true
+            b15L  := bar_index
+            break
+    for i = 1 to 10
+        if close[i] > open[i]
+            brkS  := low[i]      // bull candle jo ab fail hoga -> bearish breaker level
+            on17S := true
+            b17S  := bar_index
+            break
+if bosDn
+    for i = 1 to 10
+        if close[i] > open[i]
+            obHS  := high[i]
+            obLS  := low[i]
+            on15S := true
+            b15S  := bar_index
+            break
+    for i = 1 to 10
+        if close[i] < open[i]
+            brkL  := high[i]
+            on17L := true
+            b17L  := bar_index
+            break
+
+// ─── #16 Mitigation Block (Failure Swing) ───
+// CHoCH aaya par naya lower low nahi bana (failure swing). Tooti hui swing high zone ka retest.
+var float mbTL = na
+var float mbBL = na
+var bool  on16L = false
+var int   b16L  = na
+var float mbTS = na
+var float mbBS = na
+var bool  on16S = false
+var int   b16S  = na
+s16L = on16L and bar_index > b16L and low <= mbTL and close >= mbBL and bullC
+s16S = on16S and bar_index > b16S and high >= mbBS and close <= mbTS and bearC
+if s16L or (on16L and (close < mbBL or bar_index - b16L > lookN * 3))
+    on16L := false
+if s16S or (on16S and (close > mbTS or bar_index - b16S > lookN * 3))
+    on16S := false
+if chochUp and not na(prevPL) and lastPL > prevPL
+    mbTL  := lastPH
+    mbBL  := math.min(phBot, lastPH - atr * 0.2)
+    on16L := true
+    b16L  := bar_index
+if chochDn and not na(prevPH) and lastPH < prevPH
+    mbBS  := lastPL
+    mbTS  := math.max(plTop, lastPL + atr * 0.2)
+    on16S := true
+    b16S  := bar_index
+
+// ─── #18 Asian Range Sweep + London / NY Killzone Reversal ───
+inAs = not na(time(timeframe.period, asSess, "UTC"))
+inKz = not na(time(timeframe.period, kzLon, "UTC")) or not na(time(timeframe.period, kzNy, "UTC"))
+var float asH = na
+var float asL = na
+var bool  dn18L = false
+var bool  dn18S = false
+if inAs and not inAs[1]
+    asH   := high
+    asL   := low
+    dn18L := false
+    dn18S := false
+else if inAs
+    asH := math.max(asH, high)
+    asL := math.min(asL, low)
+s18L = inKz and not inAs and not dn18L and not na(asL) and low < asL and close > asL and bullC
+s18S = inKz and not inAs and not dn18S and not na(asH) and high > asH and close < asH and bearC
+if s18L
+    dn18L := true
+if s18S
+    dn18S := true
+
+// ─── #19 Wyckoff Effort vs Result ───
+// Climax: 2x volume naye low par, par close upar (effort zyada, result kam).
+// Test: 10 bars mein usi low ke paas kam volume par bullish candle.
+clxL = hasVol and volume > volSma * 2 and low <= lo20p and close - low >= rng * 0.4
+clxS = hasVol and volume > volSma * 2 and high >= hi20p and high - close >= rng * 0.4
+var float cxL  = na
+var int   cxLb = na
+var float cxS  = na
+var int   cxSb = na
+s19L = hasVol and f_recent(cxLb, 10) and bar_index > cxLb + 1 and math.abs(low - cxL) <= atr * 0.3 and volume < volSma * 0.8 and bullC
+s19S = hasVol and f_recent(cxSb, 10) and bar_index > cxSb + 1 and math.abs(high - cxS) <= atr * 0.3 and volume < volSma * 0.8 and bearC
+if s19L
+    cxLb := na
+if s19S
+    cxSb := na
+if clxL
+    cxL  := low
+    cxLb := bar_index
+if clxS
+    cxS  := high
+    cxSb := bar_index
+
+// ─── #20 Volume Profile POC Bounce (approx: 100 bars, 20 bins) ───
+float poc = na
+step20 = (pHi - pLo) / 20
+if bar_index > 100 and step20 > 0
+    bins = array.new_float(20, 0.0)
+    for i = 1 to 100
+        idx = math.min(19, math.max(0, int((hlc3[i] - pLo) / step20)))
+        bins.set(idx, bins.get(idx) + (hasVol ? nz(volume[i]) : 1.0))
+    poc := pLo + step20 * (bins.indexof(bins.max()) + 0.5)
+momL = close > high[1] and body >= rng * 0.5
+momS = close < low[1] and body >= rng * 0.5
+s20L = not na(poc) and low <= poc and close > poc and momL and msDir == 1
+s20S = not na(poc) and high >= poc and close < poc and momS and msDir == -1
+
+// ─── #21 Multi-Tested (3+) S/R High-Volume Breakout ───
+var int tchR = 0
+var int tchS = 0
+if not na(ph)
+    tchR := 1
+else if not na(lastPH) and not phUsed and high >= lastPH - atr * 0.25 and close < lastPH and high[1] < lastPH - atr * 0.25
+    tchR += 1
+if not na(pl)
+    tchS := 1
+else if not na(lastPL) and not plUsed and low <= lastPL + atr * 0.25 and close > lastPL and low[1] > lastPL + atr * 0.25
+    tchS += 1
+volBrk = not hasVol or volume > volSma * 1.5
+s21L = bosUp and tchR >= 3 and bullC and body >= rng * 0.6 and volBrk
+s21S = bosDn and tchS >= 3 and bearC and body >= rng * 0.6 and volBrk
+
+// ─── #22 Turtle Soup / Double Sweep of Equal Highs-Lows ───
+eq22L  = not na(prevPL) and math.abs(lastPL - prevPL) <= atr * 0.25
+eq22H  = not na(prevPH) and math.abs(lastPH - prevPH) <= atr * 0.25
+eqLo = math.min(lastPL, prevPL)
+eqHi = math.max(lastPH, prevPH)
+var bool dn22L = false
+var bool dn22S = false
+if not na(pl)
+    dn22L := false
+if not na(ph)
+    dn22S := false
+s22L = eq22L and not dn22L and bar_index > lastPLb + swLen and low < eqLo and close > eqLo and bullC
+s22S = eq22H and not dn22S and bar_index > lastPHb + swLen and high > eqHi and close < eqHi and bearC
+if s22L
+    dn22L := true
+if s22S
+    dn22S := true
+
+// ─── #23 Impulse – Range – Sweep (IRS) ───
+// Tez impulse (3 bars mein 2.5 ATR) -> 4-bar tight range -> range low sweep + reclaim.
+impUp = close - close[3] >= atr * 2.5
+impDn = close[3] - close >= atr * 2.5
+tight = hi4p - lo4p < atr * 1.2
+var int iUpB = na
+var int iDnB = na
+s23L = f_recent(iUpB, 15) and bar_index - iUpB >= 5 and tight and low < lo4p and close > lo4p and bullC
+s23S = f_recent(iDnB, 15) and bar_index - iDnB >= 5 and tight and high > hi4p and close < hi4p and bearC
+if s23L
+    iUpB := na
+if s23S
+    iDnB := na
+if impUp
+    iUpB := bar_index
+if impDn
+    iDnB := bar_index
+
+p2L = f_tag(e13 and s13L, "#13") + f_tag(e14 and s14L, "#14") + f_tag(e15 and s15L, "#15") + f_tag(e16 and s16L, "#16") + f_tag(e17 and s17L, "#17") + f_tag(e18 and s18L, "#18") + f_tag(e19 and s19L, "#19") + f_tag(e20 and s20L, "#20") + f_tag(e21 and s21L, "#21") + f_tag(e22 and s22L, "#22") + f_tag(e23 and s23L, "#23")
+p2S = f_tag(e13 and s13S, "#13") + f_tag(e14 and s14S, "#14") + f_tag(e15 and s15S, "#15") + f_tag(e16 and s16S, "#16") + f_tag(e17 and s17S, "#17") + f_tag(e18 and s18S, "#18") + f_tag(e19 and s19S, "#19") + f_tag(e20 and s20S, "#20") + f_tag(e21 and s21S, "#21") + f_tag(e22 and s22S, "#22") + f_tag(e23 and s23S, "#23")
 
 // ═════════════════════════════════════════════════════════════════════════════
 //                     SIGNAL COMBINER (OR logic) + TRADE ENGINE
 // ═════════════════════════════════════════════════════════════════════════════
-f_tag(bool c, string t) => c ? t + " " : ""
 
 lIds = f_tag(e1 and s1L, "#1") + f_tag(e2 and s2L, "#2") + f_tag(e3 and s3L, "#3") + f_tag(e4 and s4L, "#4") + f_tag(e5 and s5L, "#5") + f_tag(e6 and s6L, "#6") + f_tag(e7 and s7L, "#7") + f_tag(e8 and s8L, "#8") + f_tag(e9 and s9L, "#9") + f_tag(e10 and s10L, "#10") + f_tag(e11 and s11L, "#11") + f_tag(e12 and s12L, "#12") + p2L
 sIds = f_tag(e1 and s1S, "#1") + f_tag(e2 and s2S, "#2") + f_tag(e3 and s3S, "#3") + f_tag(e4 and s4S, "#4") + f_tag(e5 and s5S, "#5") + f_tag(e6 and s6S, "#6") + f_tag(e7 and s7S, "#7") + f_tag(e8 and s8S, "#8") + f_tag(e9 and s9S, "#9") + f_tag(e10 and s10S, "#10") + f_tag(e11 and s11S, "#11") + f_tag(e12 and s12S, "#12") + p2S
@@ -522,12 +841,17 @@ slS = slMode == "ATR" ? close + atr * slAtr : hi10 + atr * 0.1
 slL := math.min(slL, close - atr * 0.5)     // minimum SL distance
 slS := math.max(slS, close + atr * 0.5)
 warmUp   = bar_index > 200 and not na(atr) and atr > 0   // indicators ready hone tak trade nahi
-canTrade = warmUp and strategy.position_size == 0 and tDir == 0 and barstate.isconfirmed
+flat     = strategy.position_size == 0 and tDir == 0
+canLong  = warmUp and barstate.isconfirmed and longSig and (flat or (revOn and tDir == -1))
+canShort = warmUp and barstate.isconfirmed and shortSig and (flat or (revOn and tDir == 1))
 
 f_qty(float riskDist) =>
     riskDist > 0 ? strategy.equity * riskPct / 100 / (riskDist * syminfo.pointvalue) : na
 
-if canTrade and longSig
+if canLong
+    lTxt = (tDir == -1 ? "REV BUY " : "BUY ") + lIds
+    if tDir == -1
+        strategy.cancel("XS")   // purana short exit hatao; entry khud reverse karegi
     tR   := close - slL
     tE   := close
     tSL  := slL
@@ -535,10 +859,13 @@ if canTrade and longSig
     tDir := 1
     t1R  := false
     eBar := bar_index
-    strategy.entry("L", strategy.long, qty = f_qty(tR), comment = "BUY " + lIds)
+    strategy.entry("L", strategy.long, qty = f_qty(tR), comment = lTxt)
     if showLbl
-        label.new(bar_index, low, "BUY " + lIds, yloc = yloc.belowbar, style = label.style_label_up, color = #089981, textcolor = color.white, size = size.small)
-else if canTrade and shortSig
+        label.new(bar_index, low, lTxt, yloc = yloc.belowbar, style = label.style_label_up, color = #089981, textcolor = color.white, size = size.small)
+else if canShort
+    sTxt = (tDir == 1 ? "REV SELL " : "SELL ") + sIds
+    if tDir == 1
+        strategy.cancel("XL")
     tR   := slS - close
     tE   := close
     tSL  := slS
@@ -546,9 +873,9 @@ else if canTrade and shortSig
     tDir := -1
     t1R  := false
     eBar := bar_index
-    strategy.entry("S", strategy.short, qty = f_qty(tR), comment = "SELL " + sIds)
+    strategy.entry("S", strategy.short, qty = f_qty(tR), comment = sTxt)
     if showLbl
-        label.new(bar_index, high, "SELL " + sIds, yloc = yloc.abovebar, style = label.style_label_down, color = #F23645, textcolor = color.white, size = size.small)
+        label.new(bar_index, high, sTxt, yloc = yloc.abovebar, style = label.style_label_down, color = #F23645, textcolor = color.white, size = size.small)
 
 // ── Smart trailing: 1R par Break-Even, phir ATR step-trailing (sirf candle close par) ──
 if tDir == 1 and bar_index > eBar and barstate.isconfirmed
@@ -577,5 +904,5 @@ plot(tDir != 0 ? tE : na, "Entry", color = color.gray, style = plot.style_linebr
 
 // ── Galat timeframe warning (HTF / MTF chart TF se bade hone chahiye) ──
 var table tfWarn = table.new(position.bottom_right, 1, 1)
-if barstate.islast and (timeframe.in_seconds() >= timeframe.in_seconds(htf) or timeframe.in_seconds() > timeframe.in_seconds(mtf))
+if barstate.islastconfirmedhistory and (timeframe.in_seconds() >= timeframe.in_seconds(htf) or timeframe.in_seconds() > timeframe.in_seconds(mtf))
     table.cell(tfWarn, 0, 0, "⚠ HTF / MTF input chart TF se bada rakho (jaise 15m chart: HTF 240, MTF 60)", text_color = color.white, bgcolor = color.orange, text_size = size.small)
