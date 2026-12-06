@@ -1,0 +1,389 @@
+//@version=6
+// 1H Confluence Signals – BUY / SELL (1H candle close par) + Trailing SL + TP alerts
+// Chart par sirf: signal label (Entry / SL / TP / Score), trailing/TP/SL ke chhote labels, aur Bias dashboard.
+//
+// BUY rules (SELL iska ulta):
+//  1. Liquidity Sweep : wick pichhle swing low ke neeche gaya, close wapas upar
+//  2. BOS             : sweep ke baad close pichhle swing high ke upar
+//  3. Entry zone      : price FVG ya Fib Golden Zone (0.618–0.65) tak retrace kare, bullish close
+//                       (0.786 ke neeche close = setup cancel)
+//  4. Trend           : close > EMA 200 aur EMA 50 > EMA 200 (zaroori)
+//  5. Score           : EMA stack 9>21>34>50 · Golden Zone · FVG · HTF level/Pivot paas · RSI · Volume
+//                       · Volatility normal · 4H + D bias same · (MACD optional)
+//  Score >= Min Score -> 1H close par BUY, SL sweep low ke neeche, TP = Risk:Reward
+//
+// Trailing SL (important zones par shift):
+//  • Price 1R chala -> SL Breakeven (entry)
+//  • Naya swing low bana (SL ke upar) -> SL us swing ke neeche
+//  • HTF level / Pivot tootkar close -> SL us level ke neeche
+//  Har shift / TP / SL par chhota label + alert.
+indicator("1H Confluence Signals", "1H Signals", overlay = true, max_labels_count = 500)
+
+// ───────────── Inputs (chhote) ─────────────
+minScore = input.int(4, "Min Score (zyada = kam par strong signals)", minval = 0, maxval = 9)
+swLen    = input.int(5, "Swing Length", minval = 2, maxval = 20)
+rr       = input.float(2.0, "Risk : Reward (TP)", minval = 0.5, step = 0.5)
+trailOn  = input.bool(true, "Trailing SL")
+sessOn   = input.bool(false, "Only London + New York Session (Gold/Forex ke liye ON)")
+useMacd  = input.bool(false, "Use MACD in Score")
+showDash = input.bool(true, "Show Bias Dashboard")
+lblSize  = input.string("Small", "Label Size", options = ["Tiny", "Small", "Normal"])
+
+f_size() => lblSize == "Tiny" ? size.tiny : lblSize == "Normal" ? size.normal : size.small
+f_p(float v) => str.tostring(v, format.mintick)
+
+// ───────────── Core indicators ─────────────
+ema9   = ta.ema(close, 9)
+ema21  = ta.ema(close, 21)
+ema34  = ta.ema(close, 34)
+ema50  = ta.ema(close, 50)
+ema200 = ta.ema(close, 200)
+rsi    = ta.rsi(close, 14)
+[macdL, macdS, macdH] = ta.macd(close, 12, 26, 9)
+atr     = ta.atr(14)
+atrRank = ta.percentrank(atr, 100)
+volSma  = ta.sma(volume, 20)
+hasVol  = ta.cum(nz(volume)) > 0
+inSess  = not na(time(timeframe.period, "0700-2100", "UTC"))
+
+// ───────────── HTF levels (pichhli candle ke O/H/L/C) ─────────────
+f_ohlc(tf) =>
+    request.security(syminfo.tickerid, tf, [open[1], high[1], low[1], close[1]], lookahead = barmerge.lookahead_on)
+
+[oY, hY, lY, cY]     = f_ohlc("12M")
+[o6, h6, l6, c6]     = f_ohlc("6M")
+[o3, h3, l3, c3]     = f_ohlc("3M")
+[oM, hM, lM, cM]     = f_ohlc("1M")
+[oW, hW, lW, cW]     = f_ohlc("1W")
+[o3D, h3D, l3D, c3D] = f_ohlc("3D")
+[oD, hD, lD, cD]     = f_ohlc("D")
+
+// Standard Pivot Points (Daily)
+pp = (hD + lD + cD) / 3
+r1 = 2 * pp - lD
+s1 = 2 * pp - hD
+r2 = pp + (hD - lD)
+s2 = pp - (hD - lD)
+r3 = hD + 2 * (pp - lD)
+s3 = lD - 2 * (hD - pp)
+
+f_levels() =>
+    array.from(oY, hY, lY, cY, o6, h6, l6, c6, o3, h3, l3, c3, oM, hM, lM, cM, oW, hW, lW, cW, o3D, h3D, l3D, c3D, oD, hD, lD, cD, pp, r1, s1, r2, s2, r3, s3)
+
+f_nearLevel(float p) =>
+    bool near = false
+    for v in f_levels()
+        if not na(v) and math.abs(p - v) <= atr * 0.5
+            near := true
+            break
+    near
+
+// Is candle ne upar/neeche koi level toda? (sabse door wala level return)
+f_brokeUp() =>
+    float best = na
+    for v in f_levels()
+        if not na(v) and close > v and close[1] <= v
+            best := na(best) ? v : math.max(best, v)
+    best
+
+f_brokeDn() =>
+    float best = na
+    for v in f_levels()
+        if not na(v) and close < v and close[1] >= v
+            best := na(best) ? v : math.min(best, v)
+    best
+
+// ───────────── Multi-TF Bias ─────────────
+f_bias() =>
+    e21  = ta.ema(close, 21)
+    e50  = ta.ema(close, 50)
+    e200 = ta.ema(close, 200)
+    r    = ta.rsi(close, 14)
+    close > e200 and e21 > e50 and r > 50 ? 1 : close < e200 and e21 < e50 and r < 50 ? -1 : 0
+
+b5  = request.security(syminfo.tickerid, "5", f_bias())
+b15 = request.security(syminfo.tickerid, "15", f_bias())
+b1H = request.security(syminfo.tickerid, "60", f_bias())
+b4H = request.security(syminfo.tickerid, "240", f_bias())
+bD  = request.security(syminfo.tickerid, "D", f_bias())
+
+// ───────────── Swings ─────────────
+ph = ta.pivothigh(high, swLen, swLen)
+pl = ta.pivotlow(low, swLen, swLen)
+var float lastPH = na
+var float lastPL = na
+if not na(ph)
+    lastPH := ph
+if not na(pl)
+    lastPL := pl
+
+// ───────────── Setup state ─────────────
+var int   bState  = 0      // 0 = kuch nahi, 1 = sweep, 2 = BOS (retrace ka wait)
+var float bSwLow  = na
+var int   bSwBar  = na
+var bool  bSwVol  = false
+var float bLegHi  = na
+var int   bArmBar = na
+var float bFvgTop = na
+var float bFvgBot = na
+
+var int   sState  = 0
+var float sSwHigh = na
+var int   sSwBar  = na
+var bool  sSwVol  = false
+var float sLegLo  = na
+var int   sArmBar = na
+var float sFvgTop = na
+var float sFvgBot = na
+
+volSpike  = not hasVol or volume > volSma
+bullSweep = not na(lastPL) and low < lastPL and close > lastPL
+bearSweep = not na(lastPH) and high > lastPH and close < lastPH
+
+if bullSweep and (bState == 0 or (bState == 1 and low < bSwLow))
+    bState  := 1
+    bSwLow  := low
+    bSwBar  := bar_index
+    bSwVol  := volSpike
+    bFvgTop := na
+    bFvgBot := na
+if bearSweep and (sState == 0 or (sState == 1 and high > sSwHigh))
+    sState  := 1
+    sSwHigh := high
+    sSwBar  := bar_index
+    sSwVol  := volSpike
+    sFvgTop := na
+    sFvgBot := na
+
+// FVG (sweep ke baad bana)
+if bState >= 1 and low > high[2]
+    bFvgTop := low
+    bFvgBot := high[2]
+if sState >= 1 and high < low[2]
+    sFvgTop := low[2]
+    sFvgBot := high
+
+// BOS
+if bState == 1
+    if not na(lastPH) and close > lastPH and bar_index - bSwBar <= 30
+        bState  := 2
+        bLegHi  := high
+        bArmBar := bar_index
+    else if bar_index - bSwBar > 30
+        bState := 0
+if sState == 1
+    if not na(lastPL) and close < lastPL and bar_index - sSwBar <= 30
+        sState  := 2
+        sLegLo  := low
+        sArmBar := bar_index
+    else if bar_index - sSwBar > 30
+        sState := 0
+
+// ───────────── Trade state (ek time par ek trade) ─────────────
+var int   tDir   = 0
+var float tEntry = na
+var float tSL    = na
+var float tTP    = na
+var float tRisk  = na
+var bool  tBE    = false
+
+// ───────────── Entry trigger + Score ─────────────
+var int lastSig = na
+cool    = na(lastSig) or bar_index - lastSig >= 5
+sessOk  = not sessOn or inSess
+volatOk = atrRank >= 15 and atrRank <= 90
+
+buySig  = false
+sellSig = false
+bScore  = 0
+sScore  = 0
+float bSL = na
+float bTP = na
+float sSL = na
+float sTP = na
+
+if bState == 2 and bar_index > bArmBar
+    rng   = bLegHi - bSwLow
+    f618  = bLegHi - rng * 0.618
+    f65   = bLegHi - rng * 0.65
+    f786  = bLegHi - rng * 0.786
+    fvgT  = not na(bFvgTop) and low <= bFvgTop and close >= bFvgBot
+    gzT   = low <= f618 and close >= f786
+    trend = close > ema200 and ema50 > ema200
+    trig  = (gzT or fvgT) and close > f786 and close > open and trend
+    if trig
+        bScore += (ema9 > ema21 and ema21 > ema34 and ema34 > ema50) ? 1 : 0
+        bScore += gzT ? 1 : 0
+        bScore += fvgT ? 1 : 0
+        bScore += f_nearLevel(low) ? 1 : 0
+        bScore += (rsi > 40 and rsi < 70 and rsi > rsi[1]) ? 1 : 0
+        bScore += bSwVol ? 1 : 0
+        bScore += volatOk ? 1 : 0
+        bScore += (b4H == 1 and bD == 1) ? 1 : 0
+        bScore += useMacd and macdH > macdH[1] ? 1 : 0
+        if bScore >= minScore and cool and sessOk and tDir == 0 and barstate.isconfirmed
+            buySig := true
+            bSL    := bSwLow - atr * 0.1
+            bTP    := close + (close - bSL) * rr
+            bState := 0
+    if bState == 2
+        if close < bSwLow or bar_index - bArmBar > 40
+            bState := 0
+        else if not trig
+            bLegHi := math.max(bLegHi, high)
+
+if sState == 2 and bar_index > sArmBar
+    rng   = sSwHigh - sLegLo
+    f618  = sLegLo + rng * 0.618
+    f786  = sLegLo + rng * 0.786
+    fvgT  = not na(sFvgTop) and high >= sFvgBot and close <= sFvgTop
+    gzT   = high >= f618 and close <= f786
+    trend = close < ema200 and ema50 < ema200
+    trig  = (gzT or fvgT) and close < f786 and close < open and trend
+    if trig
+        sScore += (ema9 < ema21 and ema21 < ema34 and ema34 < ema50) ? 1 : 0
+        sScore += gzT ? 1 : 0
+        sScore += fvgT ? 1 : 0
+        sScore += f_nearLevel(high) ? 1 : 0
+        sScore += (rsi < 60 and rsi > 30 and rsi < rsi[1]) ? 1 : 0
+        sScore += sSwVol ? 1 : 0
+        sScore += volatOk ? 1 : 0
+        sScore += (b4H == -1 and bD == -1) ? 1 : 0
+        sScore += useMacd and macdH < macdH[1] ? 1 : 0
+        if sScore >= minScore and cool and sessOk and tDir == 0 and barstate.isconfirmed and not buySig
+            sellSig := true
+            sSL     := sSwHigh + atr * 0.1
+            sTP     := close - (sSL - close) * rr
+            sState  := 0
+    if sState == 2
+        if close > sSwHigh or bar_index - sArmBar > 40
+            sState := 0
+        else if not trig
+            sLegLo := math.min(sLegLo, low)
+
+maxScore = useMacd ? 9 : 8
+
+// ───────────── Trade management: TP / SL / Trailing ─────────────
+tpHit   = false
+slHit   = false
+exitType = 0   // 1 = loss, 2 = trail profit, 3 = breakeven
+trailEv = false
+var string lastEvent = ""
+
+if tDir == 1 and bar_index > lastSig
+    if low <= tSL
+        slHit := true
+    else if high >= tTP
+        tpHit := true
+    else if trailOn and barstate.isconfirmed
+        float newSL = tSL
+        string why = ""
+        if not tBE and close >= tEntry + tRisk
+            newSL := math.max(newSL, tEntry)
+            tBE   := true
+            why   := "BE"
+        if not na(pl) and pl > newSL and pl < close
+            cand = pl - atr * 0.1
+            if cand > newSL
+                newSL := cand
+                why   := "Swing"
+        brk = f_brokeUp()
+        if not na(brk) and brk > tEntry
+            cand = brk - atr * 0.2
+            if cand > newSL and cand < close
+                newSL := cand
+                why   := "Level"
+        if newSL > tSL
+            tSL     := newSL
+            trailEv := true
+            lastEvent := why
+else if tDir == -1 and bar_index > lastSig
+    if high >= tSL
+        slHit := true
+    else if low <= tTP
+        tpHit := true
+    else if trailOn and barstate.isconfirmed
+        float newSL = tSL
+        string why = ""
+        if not tBE and close <= tEntry - tRisk
+            newSL := math.min(newSL, tEntry)
+            tBE   := true
+            why   := "BE"
+        if not na(ph) and ph < newSL and ph > close
+            cand = ph + atr * 0.1
+            if cand < newSL
+                newSL := cand
+                why   := "Swing"
+        brk = f_brokeDn()
+        if not na(brk) and brk < tEntry
+            cand = brk + atr * 0.2
+            if cand < newSL and cand > close
+                newSL := cand
+                why   := "Level"
+        if newSL < tSL
+            tSL     := newSL
+            trailEv := true
+            lastEvent := why
+
+if tpHit
+    label.new(bar_index, tTP, "TP ✅ " + f_p(tTP), style = tDir == 1 ? label.style_label_down : label.style_label_up, color = #089981, textcolor = color.white, size = size.tiny)
+    alert("TP HIT ✅ " + syminfo.ticker + " @ " + f_p(tTP), alert.freq_once_per_bar)
+    tDir := 0
+if slHit
+    inProfit = (tDir == 1 and tSL > tEntry) or (tDir == -1 and tSL < tEntry)
+    isBE     = tSL == tEntry
+    exitType := inProfit ? 2 : isBE ? 3 : 1
+    txt = isBE ? "BE exit" : inProfit ? "Trail SL exit (profit) " : "SL ❌ "
+    label.new(bar_index, tSL, txt + f_p(tSL), style = tDir == 1 ? label.style_label_up : label.style_label_down, color = inProfit or isBE ? #2962FF : #F23645, textcolor = color.white, size = size.tiny)
+    alert("SL HIT " + syminfo.ticker + " @ " + f_p(tSL) + (inProfit ? " (profit)" : isBE ? " (breakeven)" : " (loss)"), alert.freq_once_per_bar)
+    tDir := 0
+if trailEv
+    label.new(bar_index, tSL, "SL → " + f_p(tSL) + " (" + lastEvent + ")", style = tDir == 1 ? label.style_label_up : label.style_label_down, color = color.new(#FF9800, 0), textcolor = color.white, size = size.tiny)
+    alert("TRAIL SL " + syminfo.ticker + " → " + f_p(tSL) + " (" + lastEvent + ")", alert.freq_once_per_bar_close)
+
+// ───────────── New signal output ─────────────
+if buySig
+    lastSig := bar_index
+    tDir   := 1
+    tEntry := close
+    tSL    := bSL
+    tTP    := bTP
+    tRisk  := close - bSL
+    tBE    := false
+    txt = "BUY ▲\nEntry " + f_p(close) + "\nSL " + f_p(bSL) + "\nTP " + f_p(bTP) + "\nScore " + str.tostring(bScore) + "/" + str.tostring(maxScore)
+    label.new(bar_index, low, txt, yloc = yloc.belowbar, style = label.style_label_up, color = #089981, textcolor = color.white, size = f_size())
+    alert("BUY " + syminfo.ticker + " @ " + f_p(close) + " | SL " + f_p(bSL) + " | TP " + f_p(bTP) + " | Score " + str.tostring(bScore), alert.freq_once_per_bar_close)
+if sellSig
+    lastSig := bar_index
+    tDir   := -1
+    tEntry := close
+    tSL    := sSL
+    tTP    := sTP
+    tRisk  := sSL - close
+    tBE    := false
+    txt = "SELL ▼\nEntry " + f_p(close) + "\nSL " + f_p(sSL) + "\nTP " + f_p(sTP) + "\nScore " + str.tostring(sScore) + "/" + str.tostring(maxScore)
+    label.new(bar_index, high, txt, yloc = yloc.abovebar, style = label.style_label_down, color = #F23645, textcolor = color.white, size = f_size())
+    alert("SELL " + syminfo.ticker + " @ " + f_p(close) + " | SL " + f_p(sSL) + " | TP " + f_p(sTP) + " | Score " + str.tostring(sScore), alert.freq_once_per_bar_close)
+
+alertcondition(buySig, "BUY Signal", "1H BUY signal")
+alertcondition(sellSig, "SELL Signal", "1H SELL signal")
+alertcondition(tpHit, "TP Hit", "Take Profit hit")
+alertcondition(slHit, "SL Hit", "Stop Loss hit")
+alertcondition(trailEv, "Trailing SL Shift", "Trailing SL shift hua")
+
+// ───────────── Bias Dashboard ─────────────
+var table dash = table.new(position.top_right, 2, 7, border_width = 1)
+f_bTxt(int b) => b == 1 ? "Bullish ▲" : b == -1 ? "Bearish ▼" : "Neutral"
+f_bCol(int b) => b == 1 ? #089981 : b == -1 ? #F23645 : color.gray
+if showDash and barstate.islast
+    hdr = color.new(#131722, 0)
+    table.cell(dash, 0, 0, "TF", text_color = color.white, bgcolor = hdr, text_size = size.small)
+    table.cell(dash, 1, 0, "Bias", text_color = color.white, bgcolor = hdr, text_size = size.small)
+    tfs = array.from("5m", "15m", "1H", "4H", "D")
+    bs  = array.from(b5, b15, b1H, b4H, bD)
+    for i = 0 to 4
+        table.cell(dash, 0, i + 1, tfs.get(i), text_color = #131722, bgcolor = color.white, text_size = size.small)
+        table.cell(dash, 1, i + 1, f_bTxt(bs.get(i)), text_color = color.white, bgcolor = f_bCol(bs.get(i)), text_size = size.small)
+    if timeframe.period != "60"
+        table.cell(dash, 0, 6, "⚠", text_color = color.white, bgcolor = color.orange, text_size = size.small)
+        table.cell(dash, 1, 6, "1H chart par lagao", text_color = color.white, bgcolor = color.orange, text_size = size.small)
