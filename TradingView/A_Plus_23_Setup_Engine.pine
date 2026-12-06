@@ -1,0 +1,576 @@
+//@version=6
+// ═══════════════════════════════════════════════════════════════════════════
+//  A+ 23-SETUP ENGINE  –  sirf EDUCATIONAL BACKTESTING ke liye
+//  PART 1 : Core Engine + Strategies #1 – #12
+//  PART 2 : Strategies #13 – #23 (alag section, neeche "PART 2" marker)
+//
+//  • Har setup apne aap mein independent hai, sab OR logic se jude hain.
+//  • Signal sirf candle CLOSE par (barstate.isconfirmed) -> Market order turant.
+//  • Non-repainting: HTF data sirf band candles ([1] + lookahead_on).
+//  • Risk: RR (default 1:3), ATR / Swing SL, 1R par Break-Even, phir ATR trailing.
+//  • Label par dikhta hai kaunse Strategy # ne trade liya (#3 #7 ...).
+//  NOTE: Ye setups price-action concepts ka simplified, objective (code-able)
+//        version hain. Backtest result past data hai, future ki guarantee nahi.
+// ═══════════════════════════════════════════════════════════════════════════
+strategy("A+ 23-Setup Engine [Educational]", "A+ 23 Engine", overlay = true,
+     process_orders_on_close = true, calc_on_every_tick = false, pyramiding = 0,
+     initial_capital = 10000, commission_type = strategy.commission.percent,
+     commission_value = 0.02, slippage = 2, margin_long = 1, margin_short = 1,
+     max_labels_count = 500, max_bars_back = 500)
+
+// ─────────────────────────────── INPUTS : RISK ───────────────────────────────
+gR       = "Risk Management"
+rr       = input.float(3.0, "Risk : Reward (TP)", minval = 0.5, step = 0.5, group = gR)
+slMode   = input.string("ATR", "Stop-Loss Type", options = ["ATR", "Swing"], group = gR)
+slAtr    = input.float(1.5, "ATR SL Multiplier", minval = 0.2, step = 0.1, group = gR)
+riskPct  = input.float(1.0, "Risk per Trade (% of Equity)", minval = 0.1, step = 0.1, group = gR)
+beOn     = input.bool(true, "Move SL to Break-Even at 1R", group = gR)
+trailOn  = input.bool(true, "Smart Trailing SL after 1R", group = gR)
+trailAtr = input.float(2.0, "Trailing Distance (ATR)", minval = 0.2, step = 0.1, group = gR)
+
+// ─────────────────────────────── INPUTS : ENGINE ─────────────────────────────
+gE       = "Engine"
+swLen    = input.int(5, "Swing Length (Structure)", minval = 2, maxval = 20, group = gE)
+htf      = input.timeframe("240", "HTF (Structure / OB / Engulfing)", group = gE)
+mtf      = input.timeframe("60", "Medium TF (Internal Structure)", group = gE)
+lookN    = input.int(15, "Setup Memory (bars)", minval = 3, maxval = 100, group = gE)
+dirSel   = input.string("Both", "Direction", options = ["Both", "Long Only", "Short Only"], group = gE)
+showLbl  = input.bool(true, "Show Strategy # Labels", group = gE)
+
+// ─────────────────────────────── INPUTS : TOGGLES 1-12 ───────────────────────
+gA  = "SMC Core (#1 - #3)"
+e1  = input.bool(true, "#1  Smart Risk IFVG (HTF Sweep + BOS + IFVG)", group = gA)
+e2  = input.bool(true, "#2  HTF Engulfing OB + BOS/MSS", group = gA)
+e3  = input.bool(true, "#3  Gold SMC Scalping Trio (3A / 3B / 3C)", group = gA)
+gB  = "Price Action (#4 - #9)"
+e4  = input.bool(true, "#4  Prasad Top 5 Triggers (4A-4E)", group = gB)
+e5  = input.bool(true, "#5  HTF Body S/R Flip (D / W / M)", group = gB)
+e6  = input.bool(true, "#6  Fib Golden Zone + Dominance Candle", group = gB)
+e7  = input.bool(true, "#7  Stop-Hunt CHoCH + S/D Flip + Volume", group = gB)
+e8  = input.bool(true, "#8  Candlestick Psychology Sequence", group = gB)
+e9  = input.bool(true, "#9  Candle Range Theory (CRT 3-Candle)", group = gB)
+gC  = "Structure (#10 - #12)"
+e10 = input.bool(true, "#10 External Swing BoS Continuation", group = gC)
+e11 = input.bool(true, "#11 3-Tier Fractal Alignment", group = gC)
+e12 = input.bool(true, "#12 ICT Dealing Range (Discount / Premium)", group = gC)
+
+// ═════════════════════════════════════════════════════════════════════════════
+//                                  CORE ENGINE
+// ═════════════════════════════════════════════════════════════════════════════
+
+// ── Basic series (sab global, taaki koi consistency warning na ho) ──
+atr     = ta.atr(14)
+ema200  = ta.ema(close, 200)
+body    = math.abs(close - open)
+rng     = high - low
+upW     = high - math.max(open, close)
+dnW     = math.min(open, close) - low
+bullC   = close > open
+bearC   = close < open
+hasVol  = ta.cum(nz(volume)) > 0
+volHi3  = ta.highest(volume, 3)[1]
+volSurge = not hasVol or volume > volHi3
+lo5     = ta.lowest(low, 5)
+hi5     = ta.highest(high, 5)
+lo10    = ta.lowest(low, 10)
+hi10    = ta.highest(high, 10)
+
+f_recent(int b, int n) => not na(b) and bar_index - b <= n
+
+// ── Candle patterns ──
+bullEng   = bullC and bearC[1] and close >= open[1] and open <= close[1] and body > body[1]
+bearEng   = bearC and bullC[1] and close <= open[1] and open >= close[1] and body > body[1]
+doji      = rng > 0 and body <= rng * 0.25
+bullPin   = rng > 0 and dnW >= body * 2 and dnW >= rng * 0.55
+bearPin   = rng > 0 and upW >= body * 2 and upW >= rng * 0.55
+bullMaru  = bullC and rng > 0 and body >= rng * 0.7
+bearMaru  = bearC and rng > 0 and body >= rng * 0.7
+strongBull = bullMaru and rng >= atr * 0.8
+strongBear = bearMaru and rng >= atr * 0.8
+
+// ── Market structure (chart TF) ──
+ph = ta.pivothigh(high, swLen, swLen)
+pl = ta.pivotlow(low, swLen, swLen)
+var float lastPH   = na
+var float lastPL   = na
+var int   lastPHb  = na
+var int   lastPLb  = na
+var bool  phUsed   = false
+var bool  plUsed   = false
+var float phBot    = na    // pivot high candle ka body top (supply zone bottom)
+var float plTop    = na    // pivot low candle ka body bottom (demand zone top)
+if not na(ph)
+    lastPH  := ph
+    lastPHb := bar_index - swLen
+    phUsed  := false
+    phBot   := math.max(open[swLen], close[swLen])
+if not na(pl)
+    lastPL  := pl
+    lastPLb := bar_index - swLen
+    plUsed  := false
+    plTop   := math.min(open[swLen], close[swLen])
+
+bosUp   = not na(lastPH) and not phUsed and close > lastPH
+bosDn   = not na(lastPL) and not plUsed and close < lastPL
+var int   msDir     = 0
+var int   upCnt     = 0
+var int   dnCnt     = 0
+var int   bosUpBar  = na
+var int   bosDnBar  = na
+var int   chochUpBar = na
+var int   chochDnBar = na
+var float chochUpLvl = na    // CHoCH mein toota hua level (flip zone)
+var float chochDnLvl = na
+var bool  chochUpFast = false  // stop-hunt BOS ke 10 bars ke andar CHoCH?
+var bool  chochDnFast = false
+chochUp = bosUp and msDir == -1
+chochDn = bosDn and msDir == 1
+if bosUp
+    phUsed := true
+    upCnt  := msDir == 1 ? upCnt + 1 : 1
+    dnCnt  := 0
+    if msDir == -1
+        chochUpBar  := bar_index
+        chochUpLvl  := lastPH
+        chochUpFast := f_recent(bosDnBar, 10)
+    msDir    := 1
+    bosUpBar := bar_index
+if bosDn
+    plUsed := true
+    dnCnt  := msDir == -1 ? dnCnt + 1 : 1
+    upCnt  := 0
+    if msDir == 1
+        chochDnBar  := bar_index
+        chochDnLvl  := lastPL
+        chochDnFast := f_recent(bosUpBar, 10)
+    msDir    := -1
+    bosDnBar := bar_index
+
+// ── Liquidity sweeps (chart swing) ──
+bullSweep = not na(lastPL) and low < lastPL and close > lastPL
+bearSweep = not na(lastPH) and high > lastPH and close < lastPH
+
+// ── FVG / IFVG tracking ──
+var float bFvgTop = na
+var float bFvgBot = na
+var float sFvgTop = na
+var float sFvgBot = na
+if low > high[2]
+    bFvgTop := low
+    bFvgBot := high[2]
+if high < low[2]
+    sFvgTop := low[2]
+    sFvgBot := high
+bullIFVG = not na(sFvgTop) and close > sFvgTop and close[1] <= sFvgTop
+bearIFVG = not na(bFvgBot) and close < bFvgBot and close[1] >= bFvgBot
+inBullFvg = not na(bFvgTop) and low <= bFvgTop and close >= bFvgBot
+inBearFvg = not na(sFvgBot) and high >= sFvgBot and close <= sFvgTop
+if bullIFVG
+    sFvgTop := na
+    sFvgBot := na
+if bearIFVG
+    bFvgTop := na
+    bFvgBot := na
+
+// ── CISD (Change in State of Delivery) ──
+var float bearSeqOpen = na
+var float bullSeqOpen = na
+if bearC and not bearC[1]
+    bearSeqOpen := open
+if bullC and not bullC[1]
+    bullSeqOpen := open
+cisdUp = not na(bearSeqOpen) and close > bearSeqOpen and close[1] <= bearSeqOpen
+cisdDn = not na(bullSeqOpen) and close < bullSeqOpen and close[1] >= bullSeqOpen
+
+// ── HTF / MTF data (sirf 5 request.security calls) ──
+f_ms(int len) =>
+    hp = ta.pivothigh(high, len, len)
+    lp = ta.pivotlow(low, len, len)
+    var float lh = na
+    var float ll = na
+    var int   d  = 0
+    if not na(hp)
+        lh := hp
+    if not na(lp)
+        ll := lp
+    if not na(lh) and close > lh
+        d  := 1
+        lh := na
+    if not na(ll) and close < ll
+        d  := -1
+        ll := na
+    d
+
+f_htf() =>
+    d = f_ms(3)
+    [open[1], high[1], low[1], close[1], open[2], close[2], ta.lowest(low, 10)[1], ta.highest(high, 10)[1], d[1]]
+
+f_mtf() =>
+    d = f_ms(2)
+    d[1]
+
+[hO1, hH1, hL1, hC1, hO2, hC2, hLL, hHH, hDir] = request.security(syminfo.tickerid, htf, f_htf(), lookahead = barmerge.lookahead_on)
+mDir = request.security(syminfo.tickerid, mtf, f_mtf(), lookahead = barmerge.lookahead_on)
+[dO, dC, dH, dL] = request.security(syminfo.tickerid, "D", [open[1], close[1], high[1], low[1]], lookahead = barmerge.lookahead_on)
+[wO, wC] = request.security(syminfo.tickerid, "W", [open[1], close[1]], lookahead = barmerge.lookahead_on)
+[mO, mC] = request.security(syminfo.tickerid, "M", [open[1], close[1]], lookahead = barmerge.lookahead_on)
+
+htfNew   = timeframe.change(htf)
+lastOfHtf = time_close == time_close(htf)
+
+// HTF sweep (pichhli 10 band HTF candles ka low / high)
+htfSweepL = not na(hLL) and low < hLL and close > hLL
+htfSweepS = not na(hHH) and high > hHH and close < hHH
+var int htfSweepLBar = na
+var int htfSweepSBar = na
+if htfSweepL
+    htfSweepLBar := bar_index
+if htfSweepS
+    htfSweepSBar := bar_index
+
+// HTF CHoCH (HTF structure direction flip)
+var int htfChochUpBar = na
+var int htfChochDnBar = na
+if hDir == 1 and nz(hDir[1]) != 1
+    htfChochUpBar := bar_index
+if hDir == -1 and nz(hDir[1]) != -1
+    htfChochDnBar := bar_index
+
+// HTF Engulfing Order Block
+htfBullEng = hC1 > hO1 and hC2 < hO2 and hC1 >= hO2 and hO1 <= hC2
+htfBearEng = hC1 < hO1 and hC2 > hO2 and hC1 <= hO2 and hO1 >= hC2
+var float obTopL = na
+var float obBotL = na
+var float obTopS = na
+var float obBotS = na
+var int   obTapLBar = na
+var int   obTapSBar = na
+if htfNew and htfBullEng
+    obBotL := hL1
+    obTopL := math.max(hO1, hL1 + atr * 0.2)
+if htfNew and htfBearEng
+    obTopS := hH1
+    obBotS := math.min(hO1, hH1 - atr * 0.2)
+if not na(obBotL) and close < obBotL
+    obTopL := na
+    obBotL := na
+if not na(obTopS) and close > obTopS
+    obTopS := na
+    obBotS := na
+obTapL = not na(obTopL) and low <= obTopL and close >= obBotL
+obTapS = not na(obBotS) and high >= obBotS and close <= obTopS
+if obTapL
+    obTapLBar := bar_index
+if obTapS
+    obTapSBar := bar_index
+
+// Key level helpers (swing + HTF + Daily)
+f_nearS(float p) =>
+    bool ok = false
+    for v in array.from(lastPL, hL1, dL)
+        if not na(v) and math.abs(p - v) <= atr * 0.5
+            ok := true
+    ok
+f_nearR(float p) =>
+    bool ok = false
+    for v in array.from(lastPH, hH1, dH)
+        if not na(v) and math.abs(p - v) <= atr * 0.5
+            ok := true
+    ok
+
+// ═════════════════════════════════════════════════════════════════════════════
+//                          STRATEGIES #1 – #12  (PART 1)
+// ═════════════════════════════════════════════════════════════════════════════
+
+// #1 Smart Risk IFVG : HTF sweep -> BOS -> IFVG break
+s1L = f_recent(htfSweepLBar, lookN * 2) and f_recent(bosUpBar, lookN) and bullIFVG
+s1S = f_recent(htfSweepSBar, lookN * 2) and f_recent(bosDnBar, lookN) and bearIFVG
+
+// #2 HTF Engulfing OB tap -> candle-body BOS / MSS
+s2L = bosUp and f_recent(obTapLBar, lookN)
+s2S = bosDn and f_recent(obTapSBar, lookN)
+
+// #3A HTF OB tap + V-shape recovery / IFVG
+s3aL = obTapL and ((low <= lo5 and bullC and close > high[1]) or bullIFVG)
+s3aS = obTapS and ((high >= hi5 and bearC and close < low[1]) or bearIFVG)
+// #3B 2 consecutive BOS -> demand/supply zone retest + breaker expansion
+var float dzTop = na
+var float dzBot = na
+var float szTop = na
+var float szBot = na
+if bosUp and upCnt >= 2
+    dzBot := lastPL
+    dzTop := math.max(plTop, lastPL + atr * 0.2)
+if bosDn and dnCnt >= 2
+    szTop := lastPH
+    szBot := math.min(phBot, lastPH - atr * 0.2)
+if not na(dzBot) and close < dzBot
+    dzTop := na
+    dzBot := na
+if not na(szTop) and close > szTop
+    szTop := na
+    szBot := na
+s3bL = not na(dzTop) and low <= dzTop and close > dzTop and bullC and close > high[1] and body >= rng * 0.5
+s3bS = not na(szBot) and high >= szBot and close < szBot and bearC and close < low[1] and body >= rng * 0.5
+if s3bL
+    dzTop := na
+    dzBot := na
+if s3bS
+    szTop := na
+    szBot := na
+// #3C 3 consecutive BOS + HTF CHoCH + FVG + CISD
+s3cL = upCnt >= 3 and f_recent(htfChochUpBar, lookN * 6) and inBullFvg and cisdUp
+s3cS = dnCnt >= 3 and f_recent(htfChochDnBar, lookN * 6) and inBearFvg and cisdDn
+s3L = s3aL or s3bL or s3cL
+s3S = s3aS or s3bS or s3cS
+
+// #4 Prasad Top 5 Price Action Triggers
+s4aL = not na(lastPL) and close[1] < lastPL and close > lastPL and bullC                   // Fakeout & Reclaim
+s4aS = not na(lastPH) and close[1] > lastPH and close < lastPH and bearC
+s4bL = bullEng and f_nearS(low)                                                              // Engulfing at S/R
+s4bS = bearEng and f_nearR(high)
+s4cL = bullPin and body <= rng * 0.3 and f_nearS(low)                                        // Weak candle rejection
+s4cS = bearPin and body <= rng * 0.3 and f_nearR(high)
+s4dL = strongBull and close > high[1] and (f_nearS(low) or f_nearS(low[1]))                  // SP momentum candle
+s4dS = strongBear and close < low[1] and (f_nearR(high) or f_nearR(high[1]))
+s4eL = lastOfHtf and not na(hH1) and close > hH1 and bullC and body >= rng * 0.5             // Session momentum candle
+s4eS = lastOfHtf and not na(hL1) and close < hL1 and bearC and body >= rng * 0.5
+s4L = s4aL or s4bL or s4cL or s4dL or s4eL
+s4S = s4aS or s4bS or s4cS or s4dS or s4eS
+
+// #5 HTF Body S/R Flip (D / W / M previous candle Open & Close)
+f_flipL() =>
+    bool ok = false
+    for v in array.from(dO, dC, wO, wC, mO, mC)
+        if not na(v)
+            brk = open < v and close > v and body >= rng * 0.6
+            rtst = open > v and low <= v and close > v and bullC
+            if brk or rtst
+                ok := true
+    ok
+f_flipS() =>
+    bool ok = false
+    for v in array.from(dO, dC, wO, wC, mO, mC)
+        if not na(v)
+            brk = open > v and close < v and body >= rng * 0.6
+            rtst = open < v and high >= v and close < v and bearC
+            if brk or rtst
+                ok := true
+    ok
+s5L = f_flipL()
+s5S = f_flipS()
+
+// #6 Fib 0.5–0.618 Golden Zone + Dominance (Marubozu) candle + follow-through
+var float legLoL = na
+var float legHiL = na
+var bool  legOnL = false
+var int   domBarL = na
+var float domHiL  = na
+var float legLoS = na
+var float legHiS = na
+var bool  legOnS = false
+var int   domBarS = na
+var float domLoS  = na
+if not na(ph) and not na(lastPL) and lastPLb < bar_index - swLen
+    legLoL := lastPL
+    legHiL := ph
+    legOnL := ph - lastPL >= atr * 3
+if not na(pl) and not na(lastPH) and lastPHb < bar_index - swLen
+    legHiS := lastPH
+    legLoS := pl
+    legOnS := lastPH - pl >= atr * 3
+f50L  = legHiL - (legHiL - legLoL) * 0.5
+f786L = legHiL - (legHiL - legLoL) * 0.786
+f50S  = legLoS + (legHiS - legLoS) * 0.5
+f786S = legLoS + (legHiS - legLoS) * 0.786
+if legOnL and close < f786L
+    legOnL := false
+if legOnS and close > f786S
+    legOnS := false
+domL = legOnL and bullMaru and low <= f50L and low >= f786L
+domS = legOnS and bearMaru and high >= f50S and high <= f786S
+s6L = not na(domBarL) and bar_index == domBarL + 1 and close > domHiL
+s6S = not na(domBarS) and bar_index == domBarS + 1 and close < domLoS
+if domL
+    domBarL := bar_index
+    domHiL  := high
+if domS
+    domBarS := bar_index
+    domLoS  := low
+
+// #7 Stop-hunt BOS -> fast opposing CHoCH -> flipped zone retest + volume surge
+s7L = msDir == 1 and chochUpFast and f_recent(chochUpBar, lookN * 2) and bar_index > chochUpBar and low <= chochUpLvl + atr * 0.2 and close > chochUpLvl and bullC and volSurge
+s7S = msDir == -1 and chochDnFast and f_recent(chochDnBar, lookN * 2) and bar_index > chochDnBar and high >= chochDnLvl - atr * 0.2 and close < chochDnLvl and bearC and volSurge
+
+// #8 Candlestick psychology: Doji (slowing) -> Pin bar (control shift) -> Strength candle
+s8L = doji[2] and bullPin[1] and (bullEng or (strongBull and close > high[1])) and (f_nearS(low[1]) or f_nearS(low[2]))
+s8S = doji[2] and bearPin[1] and (bearEng or (strongBear and close < low[1])) and (f_nearR(high[1]) or f_nearR(high[2]))
+
+// #9 Candle Range Theory: C1 range -> C2 sweeps & closes inside -> C3 breaks reversal side
+s9L = low[1] < low[2] and close[1] > low[2] and close[1] < high[2] and close > high[1] and bullC
+s9S = high[1] > high[2] and close[1] < high[2] and close[1] > low[2] and close < low[1] and bearC
+
+// #10 External swing full-body BoS (continuation)
+extLen = swLen * 3
+ePH = ta.pivothigh(high, extLen, extLen)
+ePL = ta.pivotlow(low, extLen, extLen)
+var float eLastPH = na
+var float eLastPL = na
+var bool  eUsedH  = false
+var bool  eUsedL  = false
+var int   eDir    = 0
+if not na(ePH)
+    eLastPH := ePH
+    eUsedH  := false
+if not na(ePL)
+    eLastPL := ePL
+    eUsedL  := false
+eBosUp = not na(eLastPH) and not eUsedH and close > eLastPH and close[1] <= eLastPH and body >= rng * 0.5
+eBosDn = not na(eLastPL) and not eUsedL and close < eLastPL and close[1] >= eLastPL and body >= rng * 0.5
+s10L = eBosUp and eDir == 1 and close > ema200
+s10S = eBosDn and eDir == -1 and close < ema200
+if eBosUp
+    eUsedH := true
+    eDir   := 1
+if eBosDn
+    eUsedL := true
+    eDir   := -1
+
+// #11 3-Tier fractal: HTF structure + MTF internal structure + LTF BOS trigger
+s11L = hDir == 1 and mDir == 1 and bosUp
+s11S = hDir == -1 and mDir == -1 and bosDn
+
+// #12 ICT Dealing Range: sweep origin -> structural extreme, Long in Discount (25%), Short in Premium (75%)
+var float drLoL = na
+var float drHiL = na
+var bool  drArmL = false
+var bool  drOnL  = false
+var float drLoS = na
+var float drHiS = na
+var bool  drArmS = false
+var bool  drOnS  = false
+if bullSweep
+    drLoL  := low
+    drHiL  := high
+    drArmL := true
+    drOnL  := false
+if bearSweep
+    drHiS  := high
+    drLoS  := low
+    drArmS := true
+    drOnS  := false
+if drArmL or drOnL
+    drHiL := math.max(drHiL, high)
+if drArmS or drOnS
+    drLoS := math.min(drLoS, low)
+if drArmL and bosUp
+    drArmL := false
+    drOnL  := true
+if drArmS and bosDn
+    drArmS := false
+    drOnS  := true
+if drOnL and close < drLoL
+    drOnL := false
+if drOnS and close > drHiS
+    drOnS := false
+eqL  = (drLoL + drHiL) / 2
+q25L = drLoL + (drHiL - drLoL) * 0.25
+eqS  = (drLoS + drHiS) / 2
+q75S = drLoS + (drHiS - drLoS) * 0.75
+s12L = drOnL and low <= q25L and close > q25L and close < eqL and bullC
+s12S = drOnS and high >= q75S and close < q75S and close > eqS and bearC
+if s12L
+    drOnL := false
+if s12S
+    drOnS := false
+
+// ═════════════════════════════════════════════════════════════════════════════
+//                          PART 2 : STRATEGIES #13 – #23
+//            (agle message mein yahan add honge, abhi sirf placeholder)
+// ═════════════════════════════════════════════════════════════════════════════
+p2L = ""
+p2S = ""
+
+// ═════════════════════════════════════════════════════════════════════════════
+//                     SIGNAL COMBINER (OR logic) + TRADE ENGINE
+// ═════════════════════════════════════════════════════════════════════════════
+f_tag(bool c, string t) => c ? t + " " : ""
+
+lIds = f_tag(e1 and s1L, "#1") + f_tag(e2 and s2L, "#2") + f_tag(e3 and s3L, "#3") + f_tag(e4 and s4L, "#4") + f_tag(e5 and s5L, "#5") + f_tag(e6 and s6L, "#6") + f_tag(e7 and s7L, "#7") + f_tag(e8 and s8L, "#8") + f_tag(e9 and s9L, "#9") + f_tag(e10 and s10L, "#10") + f_tag(e11 and s11L, "#11") + f_tag(e12 and s12L, "#12") + p2L
+sIds = f_tag(e1 and s1S, "#1") + f_tag(e2 and s2S, "#2") + f_tag(e3 and s3S, "#3") + f_tag(e4 and s4S, "#4") + f_tag(e5 and s5S, "#5") + f_tag(e6 and s6S, "#6") + f_tag(e7 and s7S, "#7") + f_tag(e8 and s8S, "#8") + f_tag(e9 and s9S, "#9") + f_tag(e10 and s10S, "#10") + f_tag(e11 and s11S, "#11") + f_tag(e12 and s12S, "#12") + p2S
+
+rawLong  = str.length(lIds) > 0 and dirSel != "Short Only"
+rawShort = str.length(sIds) > 0 and dirSel != "Long Only"
+longSig  = rawLong and not rawShort      // dono ek saath = conflict, skip
+shortSig = rawShort and not rawLong
+
+// ── Trade state ──
+var int   tDir  = 0
+var float tE    = na
+var float tSL   = na
+var float tTP   = na
+var float tR    = na
+var bool  t1R   = false
+var int   eBar  = na
+
+// Position band ho gayi (SL / TP hit) -> state reset
+if tDir != 0 and strategy.position_size == 0 and bar_index > eBar
+    tDir := 0
+
+slL = slMode == "ATR" ? close - atr * slAtr : lo10 - atr * 0.1
+slS = slMode == "ATR" ? close + atr * slAtr : hi10 + atr * 0.1
+slL := math.min(slL, close - atr * 0.5)     // minimum SL distance
+slS := math.max(slS, close + atr * 0.5)
+warmUp   = bar_index > 200 and not na(atr) and atr > 0   // indicators ready hone tak trade nahi
+canTrade = warmUp and strategy.position_size == 0 and tDir == 0 and barstate.isconfirmed
+
+f_qty(float riskDist) =>
+    riskDist > 0 ? strategy.equity * riskPct / 100 / (riskDist * syminfo.pointvalue) : na
+
+if canTrade and longSig
+    tR   := close - slL
+    tE   := close
+    tSL  := slL
+    tTP  := close + tR * rr
+    tDir := 1
+    t1R  := false
+    eBar := bar_index
+    strategy.entry("L", strategy.long, qty = f_qty(tR), comment = "BUY " + lIds)
+    if showLbl
+        label.new(bar_index, low, "BUY " + lIds, yloc = yloc.belowbar, style = label.style_label_up, color = #089981, textcolor = color.white, size = size.small)
+else if canTrade and shortSig
+    tR   := slS - close
+    tE   := close
+    tSL  := slS
+    tTP  := close - tR * rr
+    tDir := -1
+    t1R  := false
+    eBar := bar_index
+    strategy.entry("S", strategy.short, qty = f_qty(tR), comment = "SELL " + sIds)
+    if showLbl
+        label.new(bar_index, high, "SELL " + sIds, yloc = yloc.abovebar, style = label.style_label_down, color = #F23645, textcolor = color.white, size = size.small)
+
+// ── Smart trailing: 1R par Break-Even, phir ATR step-trailing (sirf candle close par) ──
+if tDir == 1 and bar_index > eBar and barstate.isconfirmed
+    if not t1R and high >= tE + tR
+        t1R := true
+        if beOn
+            tSL := math.max(tSL, tE)
+    if t1R and trailOn
+        tSL := math.max(tSL, close - atr * trailAtr)
+if tDir == -1 and bar_index > eBar and barstate.isconfirmed
+    if not t1R and low <= tE - tR
+        t1R := true
+        if beOn
+            tSL := math.min(tSL, tE)
+    if t1R and trailOn
+        tSL := math.min(tSL, close + atr * trailAtr)
+
+if tDir == 1
+    strategy.exit("XL", "L", stop = tSL, limit = tTP, comment_loss = "SL", comment_profit = "TP")
+if tDir == -1
+    strategy.exit("XS", "S", stop = tSL, limit = tTP, comment_loss = "SL", comment_profit = "TP")
+
+plot(tDir != 0 ? tSL : na, "Stop-Loss (Trailing)", color = #F23645, style = plot.style_linebr, linewidth = 2)
+plot(tDir != 0 ? tTP : na, "Take-Profit", color = #089981, style = plot.style_linebr, linewidth = 2)
+plot(tDir != 0 ? tE : na, "Entry", color = color.gray, style = plot.style_linebr)
