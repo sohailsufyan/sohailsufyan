@@ -1,0 +1,1244 @@
+//+------------------------------------------------------------------+
+//|                                             M1PureScalperEA.mq5  |
+//|        1-Minute Pure Scalping EA - 4 A+ M1 triggers (OR logic)   |
+//|                                                                  |
+//|  EDUCATIONAL USE ONLY - for Strategy Tester learning and         |
+//|  backtesting. Not financial advice. No profitability implied.    |
+//+------------------------------------------------------------------+
+//|  Triggers (any enabled one fires = Setup1 || Setup2 || ...):     |
+//|   #1 HTF POI tap (M15/M5 OB or FVG) + M1 Inverse FVG flip        |
+//|   #2 M1 liquidity sweep (15-bar swing / EQH-EQL) + CISD          |
+//|   #3 M1 Impulse -> tight Range -> Sweep -> Expansion (IRS)       |
+//|   #4 M1 tick-volume surge + Engulfing/Marubozu at S/R/VWAP/EMA   |
+//|  Risk engine: spread + slippage guard, FOK/IOC auto filling,     |
+//|  structural micro SL, 0.8R break-even + commission buffer,       |
+//|  tick-by-tick M1 candle / 0.5x ATR micro trail, 1:2-1:3 TP,      |
+//|  killzone sessions, cooldown, 1 trade at a time, daily cap.      |
+//|  Signals are evaluated on M1 data whatever the chart timeframe;  |
+//|  attach to an M1 chart for best visuals.                         |
+//+------------------------------------------------------------------+
+#property copyright   "M1 Pure Scalper - Educational"
+#property version     "1.00"
+#property description "M1 pure scalping EA with 4 OR-combined A+ triggers and micro risk engine."
+#property description "Educational / Strategy Tester use only. Not financial advice."
+
+#include <Trade\Trade.mqh>
+
+#define PFX "M1PS_"
+
+//+------------------------------------------------------------------+
+//| Enumerations                                                     |
+//+------------------------------------------------------------------+
+enum ENUM_LOT_MODE
+  {
+   LOT_FIXED        = 0, // Fixed lot
+   LOT_RISK_PERCENT = 1  // Risk % of balance (from SL distance)
+  };
+
+enum ENUM_MICRO_TRAIL
+  {
+   MTRAIL_CANDLE = 0, // Behind last closed M1 candle low/high
+   MTRAIL_ATR    = 1, // ATR(14) multiple
+   MTRAIL_HYBRID = 2  // Tighter of candle / ATR
+  };
+
+//+------------------------------------------------------------------+
+//| Inputs                                                           |
+//+------------------------------------------------------------------+
+input group "=== M1 Scalping Risk ==="
+input ulong            InpMagic              = 1010001;          // Magic number
+input ENUM_LOT_MODE    InpLotMode            = LOT_RISK_PERCENT; // Lot sizing mode
+input double           InpFixedLot           = 0.01;             // Fixed lot
+input double           InpRiskPercent        = 0.5;              // Risk % per trade
+input double           InpTargetRR           = 2.0;              // Take-profit RR (1:2 - 1:3)
+input int              InpATRPeriod          = 14;               // ATR period (M1)
+input double           InpSLBufferATR        = 0.10;             // SL buffer beyond wick (x ATR)
+input int              InpSLBufferPoints     = 5;                // SL buffer beyond wick (points)
+input int              InpMinSLPoints        = 30;               // Minimum SL distance (points)
+input int              InpMaxSLPoints        = 400;              // Maximum SL distance (points) - skip if wider
+input double           InpBE_R               = 0.8;              // Break-even trigger (R multiple, 0.8-1.0)
+input int              InpBECommissionPoints = 10;               // BE + commission buffer (points)
+input bool             InpUseMicroTrail      = true;             // Micro trail after break-even
+input ENUM_MICRO_TRAIL InpTrailMode          = MTRAIL_HYBRID;    // Micro trail method
+input double           InpTrailATRMult       = 0.5;              // Trail distance (x ATR)
+input int              InpTrailCandleBuffer  = 5;                // Buffer beyond M1 candle (points)
+input int              InpTrailStepPoints    = 3;                // Min SL improvement per modify (points)
+input int              InpMaxHoldMinutes     = 0;                // Close if not at BE after N min (0 = off)
+input string           InpComment            = "M1_Pure_Scalper";// Order comment
+
+input group "=== Spread & Session ==="
+input int              InpMaxSpreadPoints    = 25;    // Max spread (points) - Gold 15-25, FX ~10
+input int              InpMaxSlippagePoints  = 10;    // Max slippage (points)
+input bool             InpCloseOnExcessSlip  = false; // Close immediately if fill slipped > max
+input bool             InpUseSessionFilter   = true;  // Trade only in killzones
+input int              InpLondonStartHour    = 9;     // London killzone start (server hour)
+input int              InpLondonEndHour      = 12;    // London killzone end (server hour)
+input int              InpNYStartHour        = 15;    // New York killzone start (server hour)
+input int              InpNYEndHour          = 18;    // New York killzone end (server hour)
+input bool             InpOneTradeAtATime    = true;  // One open trade at a time
+input int              InpMaxPositions       = 2;     // Max positions if not one-at-a-time
+input int              InpCooldownMinutes    = 3;     // Cooldown after entry / exit (minutes)
+input int              InpMaxTradesPerDay    = 10;    // Max trades per day (0 = unlimited)
+
+input group "=== Setup Toggles ==="
+input bool             InpUseSetup1          = true;  // #1 HTF POI tap + M1 IFVG flip
+input bool             InpUseSetup2          = true;  // #2 M1 sweep + CISD / micro-MSS
+input bool             InpUseSetup3          = true;  // #3 M1 Impulse-Range-Sweep breakout
+input bool             InpUseSetup4          = true;  // #4 Volume surge + engulf at S/R
+input bool             InpAllowBuys          = true;  // Allow buys
+input bool             InpAllowSells         = true;  // Allow sells
+
+input group "=== Setup #1: HTF POI + IFVG ==="
+input ENUM_TIMEFRAMES  InpPOITF              = PERIOD_M15; // POI timeframe (M15 or M5)
+input int              InpPOILookback        = 60;         // POI bars scanned
+input int              InpPOITapValidMins    = 90;         // Minutes a tapped POI stays active
+input int              InpIFVGLookback       = 10;         // M1 bars searched for opposing FVG
+
+input group "=== Setup #2: Sweep + CISD ==="
+input int              InpSweepLookback      = 15;    // Swing high/low lookback (M1 bars)
+input int              InpEQLookback         = 30;    // Equal highs/lows lookback (M1 bars)
+input int              InpEQTolerancePoints  = 15;    // Equal highs/lows tolerance (points)
+input double           InpCISDMinBodyRatio   = 0.55;  // CISD candle min body/range ratio
+
+input group "=== Setup #3: Impulse-Range-Sweep ==="
+input double           InpImpulseATR         = 1.5;   // Min impulse size (x ATR) over 2-3 candles
+input double           InpRangeMaxATR        = 1.0;   // Max consolidation height (x ATR)
+input int              InpRangeMinBars       = 3;     // Min range candles
+input int              InpRangeMaxBars       = 6;     // Max range candles
+
+input group "=== Setup #4: Volume Surge at S/R ==="
+input double           InpVolMult            = 1.5;   // Tick volume > X * average
+input int              InpVolAvgBars         = 10;    // Tick volume average bars
+input bool             InpUseEMALevel        = true;  // Use EMA as dynamic level
+input int              InpEMAPeriod          = 20;    // EMA period (M1)
+input bool             InpUseVWAPLevel       = true;  // Use daily VWAP as dynamic level
+input bool             InpUseHTFSRLevels     = true;  // Use HTF swing S/R levels
+input ENUM_TIMEFRAMES  InpSRTF               = PERIOD_M15; // S/R timeframe (M5 or M15)
+input int              InpSRLookback         = 60;    // S/R bars scanned
+input double           InpLevelTolATR        = 0.3;   // Level touch tolerance (x ATR)
+input double           InpMarubozuBodyRatio  = 0.8;   // Marubozu min body/range ratio
+
+input group "=== HUD ==="
+input bool             InpShowHUD            = true;  // Show Comment() HUD
+input bool             InpDrawPOI            = true;  // Draw HTF POI rectangles
+input color            InpDemandColor        = C'25,60,110';  // Demand POI colour
+input color            InpSupplyColor        = C'110,30,35';  // Supply POI colour
+
+//+------------------------------------------------------------------+
+//| Structures & globals                                             |
+//+------------------------------------------------------------------+
+struct SPOI
+  {
+   bool              valid;
+   double            top;
+   double            bottom;
+   datetime          time;
+   bool              isFVG;
+   bool              tapped;
+   datetime          tapTime;
+  };
+
+CTrade    trade;
+int       g_hATR = INVALID_HANDLE;
+int       g_hEMA = INVALID_HANDLE;
+double    g_atr  = 0.0;
+double    g_ema  = 0.0;
+double    g_vwap = 0.0;
+
+MqlRates  g_r[];             // M1 rates, series (index 1 = last closed bar)
+double    g_srLevels[];
+SPOI      g_poiBuy;
+SPOI      g_poiSell;
+datetime  g_usedPOIBuy  = 0;
+datetime  g_usedPOISell = 0;
+
+datetime  g_lastM1   = 0;
+datetime  g_lastPOI  = 0;
+datetime  g_lastSR   = 0;
+datetime  g_lastEntry = 0;
+datetime  g_lastExit  = 0;
+int       g_prevCount = 0;
+int       g_tradesToday = 0;
+int       g_dayOfYear = -1;
+string    g_lastSignal = "none yet";
+string    g_gate       = "-";
+ENUM_ORDER_TYPE_FILLING g_filling = ORDER_FILLING_FOK;
+
+//+------------------------------------------------------------------+
+//| Init / Deinit                                                    |
+//+------------------------------------------------------------------+
+int OnInit()
+  {
+   if(InpTargetRR <= 0.0 || InpRiskPercent <= 0.0 || InpFixedLot <= 0.0 ||
+      InpRangeMinBars < 2 || InpRangeMaxBars < InpRangeMinBars || InpVolAvgBars < 2)
+     {
+      Print("M1PS: invalid input values.");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+   if(PeriodSeconds(InpPOITF) <= PeriodSeconds(PERIOD_M1) || PeriodSeconds(InpSRTF) <= PeriodSeconds(PERIOD_M1))
+     {
+      Print("M1PS: POI and S/R timeframes must be higher than M1.");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+   if(_Period != PERIOD_M1)
+      Print("M1PS: note - signals use M1 data; attach to an M1 chart for matching visuals.");
+
+   g_hATR = iATR(_Symbol, PERIOD_M1, InpATRPeriod);
+   g_hEMA = iMA(_Symbol, PERIOD_M1, InpEMAPeriod, 0, MODE_EMA, PRICE_CLOSE);
+   if(g_hATR == INVALID_HANDLE || g_hEMA == INVALID_HANDLE)
+     {
+      Print("M1PS: failed to create indicator handles, error ", GetLastError());
+      return(INIT_FAILED);
+     }
+
+   g_filling = DetectFilling();
+   trade.SetExpertMagicNumber(InpMagic);
+   trade.SetDeviationInPoints((ulong)MathMax(0, InpMaxSlippagePoints));
+   trade.SetTypeFilling(g_filling);
+   trade.SetMarginMode();
+
+   ArraySetAsSeries(g_r, true);
+   ZeroMemory(g_poiBuy);
+   ZeroMemory(g_poiSell);
+   g_prevCount = CountPositions();
+   PrintFormat("M1PS: initialised | filling %s", EnumToString(g_filling));
+   return(INIT_SUCCEEDED);
+  }
+
+void OnDeinit(const int reason)
+  {
+   if(g_hATR != INVALID_HANDLE)
+      IndicatorRelease(g_hATR);
+   if(g_hEMA != INVALID_HANDLE)
+      IndicatorRelease(g_hEMA);
+   g_hATR = INVALID_HANDLE;
+   g_hEMA = INVALID_HANDLE;
+   ObjectsDeleteAll(0, PFX);
+   Comment("");
+   ChartRedraw(0);
+  }
+
+//+------------------------------------------------------------------+
+//| Main tick                                                        |
+//+------------------------------------------------------------------+
+void OnTick()
+  {
+   MqlTick tk;
+   if(!SymbolInfoTick(_Symbol, tk))
+      return;
+
+   DailyReset(tk.time);
+   TrackExits();
+
+//--- 1) tick-by-tick micro risk management
+   ManagePositions(tk);
+
+//--- 2) HTF context refresh (once per HTF bar)
+   if(InpUseSetup1 && IsNewBar(InpPOITF, g_lastPOI))
+     {
+      if(!ScanPOI(true, g_poiBuy) || !ScanPOI(false, g_poiSell))
+         g_lastPOI = 0;
+     }
+   if(InpUseSetup4 && InpUseHTFSRLevels && IsNewBar(InpSRTF, g_lastSR))
+      if(!ScanSR())
+         g_lastSR = 0;
+
+//--- 3) tick-level POI taps
+   if(InpUseSetup1)
+     {
+      UpdatePOITap(g_poiBuy, true, tk);
+      UpdatePOITap(g_poiSell, false, tk);
+     }
+
+//--- 4) confirmed M1 close -> evaluate triggers on the first tick of the new bar
+   if(IsNewBar(PERIOD_M1, g_lastM1))
+     {
+      if(LoadM1())
+         EvaluateTriggers(tk);
+      else
+         g_lastM1 = 0;
+     }
+
+//--- 5) HUD
+   if(IsVisualContext())
+     {
+      if(InpDrawPOI)
+         DrawPOIs(tk.time);
+      if(InpShowHUD)
+         HUD(tk);
+     }
+  }
+
+//+------------------------------------------------------------------+
+//| Generic helpers                                                  |
+//+------------------------------------------------------------------+
+bool IsVisualContext()
+  {
+   if(MQLInfoInteger(MQL_TESTER) != 0 && MQLInfoInteger(MQL_VISUAL_MODE) == 0)
+      return(false);
+   return(true);
+  }
+
+bool IsNewBar(const ENUM_TIMEFRAMES tf, datetime &last)
+  {
+   datetime t = iTime(_Symbol, tf, 0);
+   if(t == 0)
+      return(false);
+   if(t != last)
+     {
+      last = t;
+      return(true);
+     }
+   return(false);
+  }
+
+void PushDouble(double &arr[], const double v)
+  {
+   int sz = ArraySize(arr);
+   ArrayResize(arr, sz + 1);
+   arr[sz] = v;
+  }
+
+double NormPrice(const double p)
+  {
+   double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(ts <= 0.0)
+      return(NormalizeDouble(p, _Digits));
+   return(NormalizeDouble(MathRound(p / ts) * ts, _Digits));
+  }
+
+ENUM_ORDER_TYPE_FILLING DetectFilling()
+  {
+   long fm = SymbolInfoInteger(_Symbol, SYMBOL_FILLING_MODE);
+   if((fm & SYMBOL_FILLING_FOK) == SYMBOL_FILLING_FOK)
+      return(ORDER_FILLING_FOK);
+   if((fm & SYMBOL_FILLING_IOC) == SYMBOL_FILLING_IOC)
+      return(ORDER_FILLING_IOC);
+   return(ORDER_FILLING_RETURN);
+  }
+
+double SpreadPoints(const MqlTick &tk) { return((tk.ask - tk.bid) / _Point); }
+
+bool IsSwingHigh(const MqlRates &r[], const int i, const int k, const int n)
+  {
+   if(i - k < 0 || i + k >= n)
+      return(false);
+   for(int j = 1; j <= k; j++)
+     {
+      if(r[i - j].high >= r[i].high)
+         return(false);
+      if(r[i + j].high > r[i].high)
+         return(false);
+     }
+   return(true);
+  }
+
+bool IsSwingLow(const MqlRates &r[], const int i, const int k, const int n)
+  {
+   if(i - k < 0 || i + k >= n)
+      return(false);
+   for(int j = 1; j <= k; j++)
+     {
+      if(r[i - j].low <= r[i].low)
+         return(false);
+      if(r[i + j].low < r[i].low)
+         return(false);
+     }
+   return(true);
+  }
+
+int CountPositions()
+  {
+   int cnt = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0)
+         continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol)
+         continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic)
+         continue;
+      cnt++;
+     }
+   return(cnt);
+  }
+
+void TrackExits()
+  {
+   int c = CountPositions();
+   if(c < g_prevCount)
+      g_lastExit = TimeCurrent();
+   g_prevCount = c;
+  }
+
+void DailyReset(const datetime now)
+  {
+   MqlDateTime dt;
+   TimeToStruct(now, dt);
+   if(dt.day_of_year != g_dayOfYear)
+     {
+      g_dayOfYear   = dt.day_of_year;
+      g_tradesToday = 0;
+     }
+  }
+
+//+------------------------------------------------------------------+
+//| Session / gate                                                   |
+//+------------------------------------------------------------------+
+bool InHourWindow(const int h, const int s, const int e)
+  {
+   if(s == e)
+      return(false);
+   if(s < e)
+      return(h >= s && h < e);
+   return(h >= s || h < e);
+  }
+
+string SessionName(const datetime now)
+  {
+   MqlDateTime dt;
+   TimeToStruct(now, dt);
+   bool lon = InHourWindow(dt.hour, InpLondonStartHour, InpLondonEndHour);
+   bool ny  = InHourWindow(dt.hour, InpNYStartHour, InpNYEndHour);
+   if(lon && ny)
+      return("LONDON+NY");
+   if(lon)
+      return("LONDON");
+   if(ny)
+      return("NEW YORK");
+   return("");
+  }
+
+bool CanOpen(const MqlTick &tk, string &why)
+  {
+   if(InpMaxSpreadPoints > 0 && SpreadPoints(tk) > InpMaxSpreadPoints)
+     {
+      why = StringFormat("spread %.0f > %d", SpreadPoints(tk), InpMaxSpreadPoints);
+      return(false);
+     }
+   if(InpUseSessionFilter && SessionName(tk.time) == "")
+     {
+      why = "outside killzone";
+      return(false);
+     }
+   int maxPos = InpOneTradeAtATime ? 1 : MathMax(1, InpMaxPositions);
+   if(CountPositions() >= maxPos)
+     {
+      why = "position limit";
+      return(false);
+     }
+   datetime lastAct = (g_lastEntry > g_lastExit) ? g_lastEntry : g_lastExit;
+   if(InpCooldownMinutes > 0 && lastAct > 0 && (long)(TimeCurrent() - lastAct) < (long)InpCooldownMinutes * 60)
+     {
+      why = "cooldown";
+      return(false);
+     }
+   if(InpMaxTradesPerDay > 0 && g_tradesToday >= InpMaxTradesPerDay)
+     {
+      why = "daily trade cap";
+      return(false);
+     }
+   why = "ready";
+   return(true);
+  }
+
+//+------------------------------------------------------------------+
+//| Data loading                                                     |
+//+------------------------------------------------------------------+
+bool LoadM1()
+  {
+   int need = MathMax(120, InpEQLookback + InpSweepLookback + 20);
+   int n = CopyRates(_Symbol, PERIOD_M1, 0, need, g_r);
+   if(n < 60)
+      return(false);
+   ArraySetAsSeries(g_r, true);
+
+   double buf[];
+   ArraySetAsSeries(buf, true);
+   if(CopyBuffer(g_hATR, 0, 1, 1, buf) != 1)
+      return(false);
+   g_atr = buf[0];
+   if(CopyBuffer(g_hEMA, 0, 1, 1, buf) != 1)
+      return(false);
+   g_ema = buf[0];
+   ComputeVWAP();
+   return(g_atr > 0.0);
+  }
+
+void ComputeVWAP()
+  {
+   g_vwap = 0.0;
+   datetime dayStart = iTime(_Symbol, PERIOD_D1, 0);
+   if(dayStart == 0)
+      return;
+   int k = iBarShift(_Symbol, PERIOD_M1, dayStart, false);
+   if(k < 1)
+      return;
+   MqlRates d[];
+   int got = CopyRates(_Symbol, PERIOD_M1, 1, MathMin(k, 1440), d);
+   if(got <= 0)
+      return;
+   double pv = 0.0, vol = 0.0;
+   for(int i = 0; i < got; i++)
+     {
+      double v = (double)d[i].tick_volume;
+      pv  += (d[i].high + d[i].low + d[i].close) / 3.0 * v;
+      vol += v;
+     }
+   if(vol > 0.0)
+      g_vwap = pv / vol;
+  }
+
+bool ScanSR()
+  {
+   MqlRates s[];
+   ArraySetAsSeries(s, true);
+   int n = CopyRates(_Symbol, InpSRTF, 1, InpSRLookback, s);
+   if(n < 10)
+      return(false);
+   ArrayResize(g_srLevels, 0);
+   int k = 2;
+   for(int i = k; i < n - k; i++)
+     {
+      if(IsSwingHigh(s, i, k, n))
+         PushDouble(g_srLevels, s[i].high);
+      if(IsSwingLow(s, i, k, n))
+         PushDouble(g_srLevels, s[i].low);
+     }
+   return(true);
+  }
+
+//+------------------------------------------------------------------+
+//| Setup #1 support: HTF POI (fresh OB or FVG)                      |
+//+------------------------------------------------------------------+
+bool ScanPOI(const bool bull, SPOI &z)
+  {
+   if(z.valid && z.tapped)
+      return(true); // keep the active tapped POI
+   MqlRates p[];
+   ArraySetAsSeries(p, true);
+   int n = CopyRates(_Symbol, InpPOITF, 0, InpPOILookback + 5, p);
+   if(n < 10)
+      return(false);
+
+   datetime used = bull ? g_usedPOIBuy : g_usedPOISell;
+   int maxI = MathMin(InpPOILookback, n - 2);
+   for(int i = 2; i <= maxI; i++)
+     {
+      for(int kind = 0; kind < 2; kind++)
+        {
+         bool   ok = false;
+         double top = 0.0, bot = 0.0;
+         if(kind == 0) // order block: last opposite candle before displacement
+           {
+            if(bull && p[i].close < p[i].open && p[i - 1].close > p[i].high)
+              {
+               ok  = true;
+               top = p[i].high;
+               bot = MathMin(p[i].low, p[i - 1].low);
+              }
+            if(!bull && p[i].close > p[i].open && p[i - 1].close < p[i].low)
+              {
+               ok  = true;
+               bot = p[i].low;
+               top = MathMax(p[i].high, p[i - 1].high);
+              }
+           }
+         else          // FVG: candles i+1, i, i-1
+           {
+            if(bull && p[i + 1].high < p[i - 1].low)
+              {
+               ok  = true;
+               bot = p[i + 1].high;
+               top = p[i - 1].low;
+              }
+            if(!bull && p[i + 1].low > p[i - 1].high)
+              {
+               ok  = true;
+               top = p[i + 1].low;
+               bot = p[i - 1].high;
+              }
+           }
+         if(!ok || p[i].time == used)
+            continue;
+         //--- fresh: no closed POI-TF bar has returned into it
+         bool fresh = true;
+         for(int j = i - 2; j >= 1; j--)
+           {
+            if(bull ? (p[j].low <= top) : (p[j].high >= bot))
+              {
+               fresh = false;
+               break;
+              }
+           }
+         if(!fresh)
+            continue;
+         z.valid   = true;
+         z.top     = top;
+         z.bottom  = bot;
+         z.time    = p[i].time;
+         z.isFVG   = (kind == 1);
+         z.tapped  = false;
+         z.tapTime = 0;
+         return(true);
+        }
+     }
+   ZeroMemory(z);
+   return(true);
+  }
+
+void UpdatePOITap(SPOI &z, const bool bull, const MqlTick &tk)
+  {
+   if(!z.valid)
+      return;
+   if(!z.tapped && (bull ? tk.bid <= z.top : tk.bid >= z.bottom))
+     {
+      z.tapped  = true;
+      z.tapTime = tk.time;
+     }
+   if(z.tapped && (long)(tk.time - z.tapTime) > (long)InpPOITapValidMins * 60)
+      ZeroMemory(z);
+  }
+
+//+------------------------------------------------------------------+
+//| Trigger #1: HTF POI tap + M1 Inverse FVG                         |
+//+------------------------------------------------------------------+
+bool Setup1(SPOI &z, const bool bull, double &sl)
+  {
+   if(!z.valid || !z.tapped)
+      return(false);
+   int n = ArraySize(g_r);
+   datetime earliest = z.tapTime - PeriodSeconds(InpPOITF);
+   for(int f = 2; f <= InpIFVGLookback && f + 2 < n; f++)
+     {
+      bool   gap  = false;
+      double gTop = 0.0, gBot = 0.0;
+      if(bull) // opposing = bearish FVG
+        {
+         gap  = (g_r[f + 2].low > g_r[f].high);
+         gTop = g_r[f + 2].low;
+         gBot = g_r[f].high;
+        }
+      else     // opposing = bullish FVG
+        {
+         gap  = (g_r[f + 2].high < g_r[f].low);
+         gBot = g_r[f + 2].high;
+         gTop = g_r[f].low;
+        }
+      if(!gap || g_r[f + 2].time < earliest)
+         continue;
+      //--- inversion: bar 1 is the FIRST body close through the whole gap
+      if(bull ? (g_r[1].close <= gTop) : (g_r[1].close >= gBot))
+         continue;
+      bool earlier = false;
+      for(int j = 2; j < f; j++)
+         if(bull ? (g_r[j].close > gTop) : (g_r[j].close < gBot))
+           {
+            earlier = true;
+            break;
+           }
+      if(earlier)
+         continue;
+      //--- sharp rejection candle in trade direction
+      if(bull ? (g_r[1].close <= g_r[1].open) : (g_r[1].close >= g_r[1].open))
+         continue;
+      double ext = bull ? g_r[1].low : g_r[1].high;
+      for(int j = 2; j <= f + 2; j++)
+         ext = bull ? MathMin(ext, g_r[j].low) : MathMax(ext, g_r[j].high);
+      sl = bull ? ext - SLBuffer() : ext + SLBuffer();
+      return(true);
+     }
+   return(false);
+  }
+
+//+------------------------------------------------------------------+
+//| Trigger #2: M1 liquidity sweep + CISD / micro-MSS                |
+//+------------------------------------------------------------------+
+bool Setup2(const bool bull, double &sl)
+  {
+   int n = ArraySize(g_r);
+   double tol = InpEQTolerancePoints * _Point;
+   for(int s = 2; s <= 3; s++)
+     {
+      if(s + InpEQLookback + 2 >= n || s + InpSweepLookback + 1 >= n)
+         return(false);
+      //--- recent swing level
+      double lvl = bull ? g_r[s + 1].low : g_r[s + 1].high;
+      for(int j = s + 2; j <= s + InpSweepLookback; j++)
+         lvl = bull ? MathMin(lvl, g_r[j].low) : MathMax(lvl, g_r[j].high);
+      bool swept = bull ? (g_r[s].low < lvl) : (g_r[s].high > lvl);
+
+      //--- equal highs / lows pool
+      if(!swept)
+        {
+         for(int a = s + 2; a <= s + InpEQLookback && !swept; a++)
+           {
+            bool aPivot = bull ? (g_r[a].low <= g_r[a - 1].low && g_r[a].low <= g_r[a + 1].low)
+                               : (g_r[a].high >= g_r[a - 1].high && g_r[a].high >= g_r[a + 1].high);
+            if(!aPivot)
+               continue;
+            for(int b = a + 2; b <= s + InpEQLookback; b++)
+              {
+               bool bPivot = bull ? (g_r[b].low <= g_r[b - 1].low && g_r[b].low <= g_r[b + 1].low)
+                                  : (g_r[b].high >= g_r[b - 1].high && g_r[b].high >= g_r[b + 1].high);
+               if(!bPivot)
+                  continue;
+               double pa = bull ? g_r[a].low : g_r[a].high;
+               double pb = bull ? g_r[b].low : g_r[b].high;
+               if(MathAbs(pa - pb) > tol)
+                  continue;
+               double eq = bull ? MathMin(pa, pb) : MathMax(pa, pb);
+               if(bull ? (g_r[s].low < eq) : (g_r[s].high > eq))
+                 {
+                  swept = true;
+                  break;
+                 }
+              }
+           }
+        }
+      if(!swept)
+         continue;
+
+      //--- sweep candle must remain the extreme
+      bool newerExtreme = false;
+      for(int j = 1; j < s; j++)
+         if(bull ? (g_r[j].low < g_r[s].low) : (g_r[j].high > g_r[s].high))
+           {
+            newerExtreme = true;
+            break;
+           }
+      if(newerExtreme)
+         continue;
+
+      //--- CISD: bar 1 closes forcefully back across the sweep candle's body
+      double bodyEdge = bull ? MathMax(g_r[s].open, g_r[s].close) : MathMin(g_r[s].open, g_r[s].close);
+      double rng1  = g_r[1].high - g_r[1].low;
+      double body1 = MathAbs(g_r[1].close - g_r[1].open);
+      if(rng1 <= 0.0 || body1 / rng1 < InpCISDMinBodyRatio)
+         continue;
+      bool cisd = bull ? (g_r[1].close > bodyEdge && g_r[1].close > g_r[1].open)
+                       : (g_r[1].close < bodyEdge && g_r[1].close < g_r[1].open);
+      if(!cisd)
+         continue;
+      if(s == 3 && (bull ? (g_r[2].close > bodyEdge) : (g_r[2].close < bodyEdge)))
+         continue; // already confirmed on the previous bar
+      sl = bull ? g_r[s].low - SLBuffer() : g_r[s].high + SLBuffer();
+      return(true);
+     }
+   return(false);
+  }
+
+//+------------------------------------------------------------------+
+//| Trigger #3: Impulse -> Range -> Sweep -> Expansion (IRS)         |
+//+------------------------------------------------------------------+
+bool Setup3(const bool bull, double &sl)
+  {
+   int n = ArraySize(g_r);
+   for(int sw = 1; sw <= 2; sw++)
+     {
+      for(int len = InpRangeMinBars; len <= InpRangeMaxBars; len++)
+        {
+         int rs = sw + 1;
+         int re = sw + len;
+         int is = re + 1;
+         if(is + 3 >= n)
+            break;
+         double rHi = g_r[rs].high, rLo = g_r[rs].low;
+         for(int j = rs + 1; j <= re; j++)
+           {
+            rHi = MathMax(rHi, g_r[j].high);
+            rLo = MathMin(rLo, g_r[j].low);
+           }
+         if(rHi - rLo > InpRangeMaxATR * g_atr)
+            continue;
+
+         //--- impulse: 2-3 same-direction candles totalling >= X ATR
+         bool   imp = false;
+         double impStart = 0.0;
+         for(int il = 2; il <= 3 && !imp; il++)
+           {
+            bool allDir = true;
+            for(int q = is; q < is + il; q++)
+               if(bull ? (g_r[q].close <= g_r[q].open) : (g_r[q].close >= g_r[q].open))
+                 {
+                  allDir = false;
+                  break;
+                 }
+            if(!allDir)
+               continue;
+            double move = bull ? g_r[is].close - g_r[is + il - 1].open
+                               : g_r[is + il - 1].open - g_r[is].close;
+            if(move >= InpImpulseATR * g_atr)
+              {
+               imp      = true;
+               impStart = g_r[is + il - 1].open;
+              }
+           }
+         if(!imp)
+            continue;
+         //--- range must hold above (below) the impulse origin
+         if(bull ? (rLo <= impStart) : (rHi >= impStart))
+            continue;
+
+         //--- quick wick sweep against the impulse
+         if(bull ? (g_r[sw].low >= rLo) : (g_r[sw].high <= rHi))
+            continue;
+         if(sw == 2 && (bull ? (g_r[2].close > rHi) : (g_r[2].close < rLo)))
+            continue;
+
+         //--- expansion candle closes out of the range
+         bool expansion = bull ? (g_r[1].close > rHi && g_r[1].close > g_r[1].open)
+                               : (g_r[1].close < rLo && g_r[1].close < g_r[1].open);
+         if(!expansion)
+            continue;
+         double ext = bull ? MathMin(g_r[sw].low, g_r[1].low) : MathMax(g_r[sw].high, g_r[1].high);
+         sl = bull ? ext - SLBuffer() : ext + SLBuffer();
+         return(true);
+        }
+     }
+   return(false);
+  }
+
+//+------------------------------------------------------------------+
+//| Trigger #4: tick-volume surge + engulfing / marubozu at a level  |
+//+------------------------------------------------------------------+
+bool LevelTouched(const bool bull, const double lvl, const double tol)
+  {
+   if(lvl <= 0.0)
+      return(false);
+   double lo = MathMin(g_r[1].low, g_r[2].low);
+   double hi = MathMax(g_r[1].high, g_r[2].high);
+   if(bull)
+      return(lo <= lvl + tol && g_r[1].close > lvl);
+   return(hi >= lvl - tol && g_r[1].close < lvl);
+  }
+
+bool Setup4(const bool bull, double &sl, string &lvlName)
+  {
+   int n = ArraySize(g_r);
+   if(n < InpVolAvgBars + 3)
+      return(false);
+
+//--- tick volume surge
+   double sum = 0.0;
+   for(int j = 2; j < 2 + InpVolAvgBars; j++)
+      sum += (double)g_r[j].tick_volume;
+   double avg = sum / InpVolAvgBars;
+   if(avg <= 0.0 || (double)g_r[1].tick_volume <= InpVolMult * avg)
+      return(false);
+
+//--- dominance candle
+   double rng  = g_r[1].high - g_r[1].low;
+   double body = MathAbs(g_r[1].close - g_r[1].open);
+   bool dirOk  = bull ? (g_r[1].close > g_r[1].open) : (g_r[1].close < g_r[1].open);
+   bool maru   = (rng > 0.0 && body / rng >= InpMarubozuBodyRatio && rng >= 0.5 * g_atr);
+   bool engulf = bull ? (g_r[2].close < g_r[2].open && g_r[1].close >= g_r[2].open && g_r[1].open <= g_r[2].close)
+                      : (g_r[2].close > g_r[2].open && g_r[1].close <= g_r[2].open && g_r[1].open >= g_r[2].close);
+   if(!dirOk || !(maru || engulf))
+      return(false);
+
+//--- key level
+   double tol = InpLevelTolATR * g_atr;
+   bool at = false;
+   if(InpUseEMALevel && LevelTouched(bull, g_ema, tol))
+     {
+      at = true;
+      lvlName = "EMA" + IntegerToString(InpEMAPeriod);
+     }
+   if(!at && InpUseVWAPLevel && LevelTouched(bull, g_vwap, tol))
+     {
+      at = true;
+      lvlName = "VWAP";
+     }
+   if(!at && InpUseHTFSRLevels)
+     {
+      for(int i = 0; i < ArraySize(g_srLevels); i++)
+         if(LevelTouched(bull, g_srLevels[i], tol))
+           {
+            at = true;
+            lvlName = EnumToString(InpSRTF) + " S/R";
+            break;
+           }
+     }
+   if(!at)
+      return(false);
+
+   double ext = bull ? MathMin(g_r[1].low, g_r[2].low) : MathMax(g_r[1].high, g_r[2].high);
+   sl = bull ? ext - SLBuffer() : ext + SLBuffer();
+   return(true);
+  }
+
+double SLBuffer() { return(InpSLBufferPoints * _Point + InpSLBufferATR * g_atr); }
+
+//+------------------------------------------------------------------+
+//| OR-logic trigger evaluation                                      |
+//+------------------------------------------------------------------+
+void EvaluateTriggers(const MqlTick &tk)
+  {
+//--- invalidate POIs closed through on M1
+   if(g_poiBuy.valid && g_r[1].close < g_poiBuy.bottom)
+      ZeroMemory(g_poiBuy);
+   if(g_poiSell.valid && g_r[1].close > g_poiSell.top)
+      ZeroMemory(g_poiSell);
+
+   for(int d = 0; d < 2; d++)
+     {
+      bool bull = (d == 0);
+      if(bull && !InpAllowBuys)
+         continue;
+      if(!bull && !InpAllowSells)
+         continue;
+
+      double sl = 0.0;
+      string name = "", lvl = "";
+      bool s1 = false;
+      if(InpUseSetup1)
+         s1 = bull ? Setup1(g_poiBuy, true, sl) : Setup1(g_poiSell, false, sl);
+      if(s1)
+         name = "#1 POI+IFVG";
+      else
+         if(InpUseSetup2 && Setup2(bull, sl))
+            name = "#2 Sweep+CISD";
+         else
+            if(InpUseSetup3 && Setup3(bull, sl))
+               name = "#3 IRS";
+            else
+               if(InpUseSetup4 && Setup4(bull, sl, lvl))
+                  name = "#4 Vol+Engulf @" + lvl;
+      if(name == "")
+         continue;
+
+      string why = "";
+      if(!CanOpen(tk, why))
+        {
+         g_lastSignal = StringFormat("%s %s BLOCKED (%s) %s", bull ? "BUY" : "SELL", name, why,
+                                     TimeToString(tk.time, TIME_MINUTES));
+         continue;
+        }
+      if(Execute(bull, sl, name, tk))
+        {
+         if(name == "#1 POI+IFVG")
+           {
+            if(bull)
+              {
+               g_usedPOIBuy = g_poiBuy.time;
+               ZeroMemory(g_poiBuy);
+              }
+            else
+              {
+               g_usedPOISell = g_poiSell.time;
+               ZeroMemory(g_poiSell);
+              }
+           }
+         return; // one entry per bar
+        }
+     }
+  }
+
+//+------------------------------------------------------------------+
+//| Execution with spread / slippage guard                           |
+//+------------------------------------------------------------------+
+bool Execute(const bool bull, double sl, const string name, const MqlTick &sig)
+  {
+   MqlTick now;
+   if(!SymbolInfoTick(_Symbol, now))
+      return(false);
+   if(InpMaxSpreadPoints > 0 && SpreadPoints(now) > InpMaxSpreadPoints)
+      return(false);
+
+   double entry   = bull ? now.ask : now.bid;
+   double sigPx   = bull ? sig.ask : sig.bid;
+   double adverse = bull ? (entry - sigPx) : (sigPx - entry);
+   if(adverse / _Point > InpMaxSlippagePoints)
+     {
+      g_lastSignal = name + " skipped: price ran beyond slippage limit";
+      return(false);
+     }
+
+   double risk = bull ? entry - sl : sl - entry;
+   if(risk <= 0.0)
+      return(false);
+   if(risk < InpMinSLPoints * _Point)
+     {
+      risk = InpMinSLPoints * _Point;
+      sl   = bull ? entry - risk : entry + risk;
+     }
+   if(InpMaxSLPoints > 0 && risk > InpMaxSLPoints * _Point)
+     {
+      g_lastSignal = StringFormat("%s skipped: SL %.0f pts > max", name, risk / _Point);
+      return(false);
+     }
+   int    stopsLvl = (int)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
+   double minDist  = (stopsLvl + 1) * _Point;
+   if(risk < minDist)
+     {
+      risk = minDist;
+      sl   = bull ? entry - risk : entry + risk;
+     }
+   double tp = bull ? entry + InpTargetRR * risk : entry - InpTargetRR * risk;
+   sl = NormPrice(sl);
+   tp = NormPrice(tp);
+
+   double lots = CalcLots(bull, entry, risk);
+   if(lots <= 0.0)
+      return(false);
+
+   bool ok = bull ? trade.Buy(lots, _Symbol, entry, sl, tp, InpComment)
+                  : trade.Sell(lots, _Symbol, entry, sl, tp, InpComment);
+   uint rc = trade.ResultRetcode();
+   if(!ok || (rc != TRADE_RETCODE_DONE && rc != TRADE_RETCODE_PLACED))
+     {
+      g_lastSignal = StringFormat("%s %s send failed: %u %s", bull ? "BUY" : "SELL", name, rc,
+                                  trade.ResultRetcodeDescription());
+      Print("M1PS: ", g_lastSignal);
+      return(false);
+     }
+
+   g_lastEntry = TimeCurrent();
+   g_tradesToday++;
+   double fill = trade.ResultPrice();
+   double slip = (fill > 0.0) ? MathAbs(fill - entry) / _Point : 0.0;
+   g_lastSignal = StringFormat("%s %s @ %s (%.2f lots, SL %.0f pts, slip %.0f) %s",
+                               bull ? "BUY" : "SELL", name, DoubleToString(fill > 0.0 ? fill : entry, _Digits),
+                               lots, risk / _Point, slip, TimeToString(now.time, TIME_MINUTES));
+   Print("M1PS: ", g_lastSignal);
+
+   if(slip > InpMaxSlippagePoints)
+     {
+      Print("M1PS: fill slippage exceeded limit.");
+      if(InpCloseOnExcessSlip)
+         ClosePositionById(trade.ResultOrder());
+     }
+   return(true);
+  }
+
+void ClosePositionById(const ulong orderTicket)
+  {
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0)
+         continue;
+      if((ulong)PositionGetInteger(POSITION_IDENTIFIER) == orderTicket ||
+         ticket == orderTicket)
+        {
+         if(!trade.PositionClose(ticket))
+            Print("M1PS: close after slippage failed ", trade.ResultRetcode());
+         return;
+        }
+     }
+  }
+
+double CalcLots(const bool bull, const double entry, const double slDist)
+  {
+   double vMin  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double vMax  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   double vStep = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(vStep <= 0.0)
+      vStep = 0.01;
+
+   double lots = InpFixedLot;
+   if(InpLotMode == LOT_RISK_PERCENT)
+     {
+      double tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
+      if(tv <= 0.0)
+         tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+      double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+      if(tv <= 0.0 || ts <= 0.0 || slDist <= 0.0)
+         return(0.0);
+      double riskMoney  = AccountInfoDouble(ACCOUNT_BALANCE) * InpRiskPercent / 100.0;
+      double lossPerLot = slDist / ts * tv;
+      if(lossPerLot <= 0.0)
+         return(0.0);
+      lots = riskMoney / lossPerLot;
+     }
+
+   lots = MathFloor(lots / vStep) * vStep;
+   if(lots < vMin)
+     {
+      if(InpLotMode == LOT_RISK_PERCENT)
+        {
+         g_lastSignal = "skipped: risk lot below broker minimum";
+         return(0.0);
+        }
+      lots = vMin;
+     }
+   if(lots > vMax)
+      lots = vMax;
+
+   int    vd = 0;
+   double s  = vStep;
+   while(vd < 8 && MathAbs(s - MathRound(s)) > 1e-9)
+     {
+      s *= 10.0;
+      vd++;
+     }
+   lots = NormalizeDouble(lots, vd);
+
+   double margin = 0.0;
+   ENUM_ORDER_TYPE ot = bull ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   if(OrderCalcMargin(ot, _Symbol, lots, entry, margin) &&
+      margin > AccountInfoDouble(ACCOUNT_MARGIN_FREE))
+     {
+      g_lastSignal = "skipped: not enough free margin";
+      return(0.0);
+     }
+   return(lots);
+  }
+
+//+------------------------------------------------------------------+
+//| Micro risk engine: fast BE + tick-by-tick micro trail            |
+//+------------------------------------------------------------------+
+double MicroTrail(const bool isBuy, const double px)
+  {
+   double candle = 0.0, atrC = 0.0;
+   if(ArraySize(g_r) > 1)
+     {
+      double cb = InpTrailCandleBuffer * _Point;
+      if(isBuy && g_r[1].low < px)
+         candle = g_r[1].low - cb;
+      if(!isBuy && g_r[1].high > px)
+         candle = g_r[1].high + cb;
+     }
+   if(g_atr > 0.0)
+      atrC = isBuy ? px - InpTrailATRMult * g_atr : px + InpTrailATRMult * g_atr;
+
+   if(InpTrailMode == MTRAIL_CANDLE)
+      return(candle);
+   if(InpTrailMode == MTRAIL_ATR)
+      return(atrC);
+   if(candle == 0.0)
+      return(atrC);
+   if(atrC == 0.0)
+      return(candle);
+   return(isBuy ? MathMax(candle, atrC) : MathMin(candle, atrC));
+  }
+
+void ManagePositions(const MqlTick &tk)
+  {
+   int    stopsLvl = (int)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
+   double minDist  = (stopsLvl + 1) * _Point;
+   double step     = InpTrailStepPoints * _Point;
+
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0)
+         continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol)
+         continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic)
+         continue;
+
+      bool     isBuy  = ((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      double   open   = PositionGetDouble(POSITION_PRICE_OPEN);
+      double   sl     = PositionGetDouble(POSITION_SL);
+      double   tp     = PositionGetDouble(POSITION_TP);
+      datetime opened = (datetime)PositionGetInteger(POSITION_TIME);
+      if(sl <= 0.0)
+         continue;
+
+      double px     = isBuy ? tk.bid : tk.ask;
+      bool   preBE  = isBuy ? (sl < open) : (sl > open);
+      double newSL  = sl;
+
+      if(preBE)
+        {
+         double risk   = isBuy ? open - sl : sl - open;
+         double profit = isBuy ? px - open : open - px;
+         if(profit >= InpBE_R * risk)
+            newSL = isBuy ? open + InpBECommissionPoints * _Point : open - InpBECommissionPoints * _Point;
+         else
+            if(InpMaxHoldMinutes > 0 && (long)(tk.time - opened) >= (long)InpMaxHoldMinutes * 60)
+              {
+               if(trade.PositionClose(ticket))
+                  g_lastSignal = "time-stop exit (stale scalp)";
+               continue;
+              }
+        }
+      else
+         if(InpUseMicroTrail)
+           {
+            double cand = MicroTrail(isBuy, px);
+            if(cand > 0.0 && (isBuy ? (cand > sl + step) : (cand < sl - step)))
+               newSL = cand;
+           }
+
+      newSL = NormPrice(newSL);
+      bool improve = isBuy ? (newSL > sl + _Point * 0.5) : (newSL < sl - _Point * 0.5);
+      bool legal   = isBuy ? (px - newSL >= minDist) : (newSL - px >= minDist);
+      if(improve && legal)
+        {
+         if(!trade.PositionModify(ticket, newSL, tp))
+            PrintFormat("M1PS: modify #%I64u failed %u", ticket, trade.ResultRetcode());
+        }
+     }
+  }
+
+//+------------------------------------------------------------------+
+//| HUD & drawing                                                    |
+//+------------------------------------------------------------------+
+string OnOff(const bool b) { return(b ? "ON" : "off"); }
+
+string POIText(const SPOI &z)
+  {
+   if(!z.valid)
+      return("none");
+   return(StringFormat("%s %s-%s %s", z.isFVG ? "FVG" : "OB", DoubleToString(z.bottom, _Digits),
+                       DoubleToString(z.top, _Digits), z.tapped ? "[TAPPED]" : "[waiting]"));
+  }
+
+void HUD(const MqlTick &tk)
+  {
+   string why = "";
+   bool   ready = CanOpen(tk, why);
+   string sess  = SessionName(tk.time);
+   string s = "=== M1 PURE SCALPER (EDUCATIONAL) ===\n";
+   s += StringFormat("Spread: %.0f / %d pts [%s]   Filling: %s\n", SpreadPoints(tk), InpMaxSpreadPoints,
+                     (InpMaxSpreadPoints <= 0 || SpreadPoints(tk) <= InpMaxSpreadPoints) ? "OK" : "WIDE",
+                     EnumToString(g_filling));
+   s += StringFormat("Session: %s\n", !InpUseSessionFilter ? "filter OFF" :
+                     (sess == "" ? "CLOSED (no killzone)" : sess + " [ACTIVE]"));
+   s += StringFormat("Setups: #1 POI+IFVG %s | #2 Sweep+CISD %s | #3 IRS %s | #4 Vol+Engulf %s\n",
+                     OnOff(InpUseSetup1), OnOff(InpUseSetup2), OnOff(InpUseSetup3), OnOff(InpUseSetup4));
+   if(InpUseSetup1)
+      s += StringFormat("%s POI  Buy: %s | Sell: %s\n", EnumToString(InpPOITF), POIText(g_poiBuy), POIText(g_poiSell));
+   s += StringFormat("ATR %s | EMA%d %s | VWAP %s\n", DoubleToString(g_atr, _Digits), InpEMAPeriod,
+                     DoubleToString(g_ema, _Digits), DoubleToString(g_vwap, _Digits));
+   s += StringFormat("Positions: %d | Trades today: %d/%d | Gate: %s\n", CountPositions(), g_tradesToday,
+                     InpMaxTradesPerDay, ready ? "READY" : why);
+   s += "Last signal: " + g_lastSignal;
+   Comment(s);
+  }
+
+void DrawRect(const string name, const datetime t1, const double p1,
+              const datetime t2, const double p2, const color c)
+  {
+   if(ObjectFind(0, name) < 0)
+     {
+      if(!ObjectCreate(0, name, OBJ_RECTANGLE, 0, t1, p1, t2, p2))
+         return;
+      ObjectSetInteger(0, name, OBJPROP_FILL, true);
+      ObjectSetInteger(0, name, OBJPROP_BACK, true);
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+     }
+   ObjectSetInteger(0, name, OBJPROP_COLOR, c);
+   ObjectMove(0, name, 0, t1, p1);
+   ObjectMove(0, name, 1, t2, p2);
+  }
+
+void DrawPOIs(const datetime now)
+  {
+   datetime tEnd = now + PeriodSeconds(InpPOITF) * 2;
+   if(g_poiBuy.valid)
+      DrawRect(PFX + "POI_BUY", g_poiBuy.time, g_poiBuy.top, tEnd, g_poiBuy.bottom, InpDemandColor);
+   else
+      ObjectDelete(0, PFX + "POI_BUY");
+   if(g_poiSell.valid)
+      DrawRect(PFX + "POI_SELL", g_poiSell.time, g_poiSell.top, tEnd, g_poiSell.bottom, InpSupplyColor);
+   else
+      ObjectDelete(0, PFX + "POI_SELL");
+  }
+//+------------------------------------------------------------------+
