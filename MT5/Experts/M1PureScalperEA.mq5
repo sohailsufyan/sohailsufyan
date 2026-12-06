@@ -1582,6 +1582,7 @@ bool ExecuteHedgeEntry(const bool bull, const double risk, const string name, co
    double width = InpHedgeStepATR * g_atr;
    if(InpStepFromSignal)
       width = MathMax(width, risk);
+   width = MathMax(width, 3.0 * (now.ask - now.bid)); // zone must be well wider than the spread
    if(width <= 0.0)
       return(false);
    double lots = NormLot(InpBaseLot, false);
