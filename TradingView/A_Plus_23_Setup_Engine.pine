@@ -574,3 +574,8 @@ if tDir == -1
 plot(tDir != 0 ? tSL : na, "Stop-Loss (Trailing)", color = #F23645, style = plot.style_linebr, linewidth = 2)
 plot(tDir != 0 ? tTP : na, "Take-Profit", color = #089981, style = plot.style_linebr, linewidth = 2)
 plot(tDir != 0 ? tE : na, "Entry", color = color.gray, style = plot.style_linebr)
+
+// ── Galat timeframe warning (HTF / MTF chart TF se bade hone chahiye) ──
+var table tfWarn = table.new(position.bottom_right, 1, 1)
+if barstate.islast and (timeframe.in_seconds() >= timeframe.in_seconds(htf) or timeframe.in_seconds() > timeframe.in_seconds(mtf))
+    table.cell(tfWarn, 0, 0, "⚠ HTF / MTF input chart TF se bada rakho (jaise 15m chart: HTF 240, MTF 60)", text_color = color.white, bgcolor = color.orange, text_size = size.small)
