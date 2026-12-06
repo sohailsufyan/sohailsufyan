@@ -1,0 +1,182 @@
+//@version=6
+indicator("Smart Risk: 1H FVG + Sweep + 5M IFVG Pro", overlay=true, max_boxes_count=500, max_lines_count=500, max_labels_count=500)
+// 5M chart par lagao. 1H ki band (closed) candles se FVG / Sweep, 5M par IFVG = A+ signal.
+
+// --- Inputs ---
+htf         = input.timeframe("60", "Higher Timeframe (Default 1H)")
+swingLen    = input.int(10, "1H Swing High/Low Lookback (for Liquidity Sweep)")
+showHTFFVG  = input.bool(true, "Show 1H Fair Value Gaps & 50% Line")
+showSweeps  = input.bool(true, "Show 1H Liquidity Sweeps")
+showLTFIFVG = input.bool(true, "Show 5M Inversion FVGs (IFVG)")
+
+// Ek HTF candle mein kitni chart candles (5M + 1H = 12)
+barsPerHTF = math.max(1, int(timeframe.in_seconds(htf) / timeframe.in_seconds()))
+
+// --- 1. HIGHER TIMEFRAME (1H) DATA & FVG ---
+// FIX: sirf BAND ho chuki 1H candles ([1],[2],[3]) + lookahead_on = no repaint, sahi FVG
+[h1, l1, h2, l2, c2, o2, h3, l3] = request.security(syminfo.tickerid, htf,
+     [high[1], low[1], high[2], low[2], close[2], open[2], high[3], low[3]],
+     lookahead=barmerge.lookahead_on)
+
+isNewHTF = timeframe.change(htf)
+
+// 1H FVG: candle 1 aur candle 3 ke beech gap, beech wali candle us direction mein
+htfBullFVG = isNewHTF and l1 > h3 and c2 > o2
+htfBearFVG = isNewHTF and h1 < l3 and c2 < o2
+
+var box[]  htfBullBoxes = array.new_box()
+var line[] htfBullMids  = array.new_line()
+var box[]  htfBearBoxes = array.new_box()
+var line[] htfBearMids  = array.new_line()
+
+if htfBullFVG
+    b = box.new(bar_index, l1, bar_index + 20, h3, border_color=color.new(color.blue, 30), bgcolor=color.new(color.blue, 85), text="1H Bull FVG", text_color=color.blue, text_size=size.tiny)
+    mid = (l1 + h3) / 2
+    l = line.new(bar_index, mid, bar_index + 20, mid, color=color.blue, style=line.style_dashed)
+    if not showHTFFVG
+        b.set_bgcolor(color(na))
+        b.set_border_color(color(na))
+        b.set_text("")
+        l.set_color(color(na))
+    array.push(htfBullBoxes, b)
+    array.push(htfBullMids, l)
+    // FIX: limit, warna array badhta rehta hai aur script slow / error
+    if array.size(htfBullBoxes) > 10
+        array.shift(htfBullBoxes)
+        array.shift(htfBullMids)
+
+if htfBearFVG
+    b = box.new(bar_index, l3, bar_index + 20, h1, border_color=color.new(color.purple, 30), bgcolor=color.new(color.purple, 85), text="1H Bear FVG", text_color=color.purple, text_size=size.tiny)
+    mid = (l3 + h1) / 2
+    l = line.new(bar_index, mid, bar_index + 20, mid, color=color.purple, style=line.style_dashed)
+    if not showHTFFVG
+        b.set_bgcolor(color(na))
+        b.set_border_color(color(na))
+        b.set_text("")
+        l.set_color(color(na))
+    array.push(htfBearBoxes, b)
+    array.push(htfBearMids, l)
+    if array.size(htfBearBoxes) > 10
+        array.shift(htfBearBoxes)
+        array.shift(htfBearMids)
+
+// Active 1H FVG boxes aage badhao, 50% mitigation check, poora tootne par hatao
+bool inside1HBullZone = false
+if array.size(htfBullBoxes) > 0
+    for i = array.size(htfBullBoxes) - 1 to 0
+        b = array.get(htfBullBoxes, i)
+        top = box.get_top(b)
+        bot = box.get_bottom(b)
+        mid = (top + bot) / 2
+        box.set_right(b, bar_index + 5)
+        line.set_x2(array.get(htfBullMids, i), bar_index + 5)
+        if low <= mid and close >= bot
+            inside1HBullZone := true
+        if close < bot
+            array.remove(htfBullBoxes, i)
+            array.remove(htfBullMids, i)
+
+bool inside1HBearZone = false
+if array.size(htfBearBoxes) > 0
+    for i = array.size(htfBearBoxes) - 1 to 0
+        b = array.get(htfBearBoxes, i)
+        top = box.get_top(b)
+        bot = box.get_bottom(b)
+        mid = (top + bot) / 2
+        box.set_right(b, bar_index + 5)
+        line.set_x2(array.get(htfBearMids, i), bar_index + 5)
+        if high >= mid and close <= top
+            inside1HBearZone := true
+        if close > top
+            array.remove(htfBearBoxes, i)
+            array.remove(htfBearMids, i)
+
+// --- 2. 1H LIQUIDITY SWEEP DETECTION ---
+// Pichhli swingLen band 1H candles ka High / Low
+[htfSwingHigh, htfSwingLow] = request.security(syminfo.tickerid, htf,
+     [ta.highest(high, swingLen)[1], ta.lowest(low, swingLen)[1]],
+     lookahead=barmerge.lookahead_on)
+
+buysideSweep  = high > htfSwingHigh and close < htfSwingHigh
+sellsideSweep = low < htfSwingLow and close > htfSwingLow
+
+// FIX: har 5M candle par label nahi, ek HTF candle mein sirf pehla sweep
+bslAgo = ta.barssince(buysideSweep)
+sslAgo = ta.barssince(sellsideSweep)
+newBSL = buysideSweep and nz(bslAgo[1], 9999) > barsPerHTF
+newSSL = sellsideSweep and nz(sslAgo[1], 9999) > barsPerHTF
+
+if newBSL and showSweeps
+    label.new(bar_index, high, "1H BSL Sweep ⚡", style=label.style_label_down, color=color.new(color.red, 20), textcolor=color.white, size=size.tiny)
+if newSSL and showSweeps
+    label.new(bar_index, low, "1H SSL Sweep ⚡", style=label.style_label_up, color=color.new(color.green, 20), textcolor=color.white, size=size.tiny)
+
+// Sweep ek HTF candle tak valid (5M par 12 candles)
+recentBSLSweep = bslAgo <= barsPerHTF
+recentSSLSweep = sslAgo <= barsPerHTF
+
+// --- 3. LOWER TIMEFRAME (5M) FVG & INVERSION (IFVG) ---
+ltfBullFVG = low > high[2] and close[1] > open[1]
+ltfBearFVG = high < low[2] and close[1] < open[1]
+
+var box[] ltfBullBoxes = array.new_box()
+var box[] ltfBearBoxes = array.new_box()
+
+if ltfBullFVG
+    b = box.new(bar_index[2], low, bar_index + 2, high[2], border_color=color.new(color.teal, 60), bgcolor=color.new(color.teal, 90))
+    array.push(ltfBullBoxes, b)
+    // FIX: sirf aakhri 30 FVG track, purane delete
+    if array.size(ltfBullBoxes) > 30
+        box.delete(array.shift(ltfBullBoxes))
+
+if ltfBearFVG
+    b = box.new(bar_index[2], low[2], bar_index + 2, high, border_color=color.new(color.maroon, 60), bgcolor=color.new(color.maroon, 90))
+    array.push(ltfBearBoxes, b)
+    if array.size(ltfBearBoxes) > 30
+        box.delete(array.shift(ltfBearBoxes))
+
+// 5M Inversion FVG (IFVG): close FVG ke poore paar
+bool aPlusSell = false
+if array.size(ltfBullBoxes) > 0
+    for i = array.size(ltfBullBoxes) - 1 to 0
+        b = array.get(ltfBullBoxes, i)
+        top = box.get_top(b)
+        bot = box.get_bottom(b)
+        box.set_right(b, bar_index + 1)
+        if close < bot
+            if showLTFIFVG
+                box.new(bar_index, top, bar_index + 12, bot, border_color=color.orange, bgcolor=color.new(color.orange, 75), text="5M Bear IFVG", text_color=#131722, text_size=size.tiny)
+            if recentBSLSweep or inside1HBearZone
+                aPlusSell := true
+            array.remove(ltfBullBoxes, i)
+
+bool aPlusBuy = false
+if array.size(ltfBearBoxes) > 0
+    for i = array.size(ltfBearBoxes) - 1 to 0
+        b = array.get(ltfBearBoxes, i)
+        top = box.get_top(b)
+        bot = box.get_bottom(b)
+        box.set_right(b, bar_index + 1)
+        if close > top
+            if showLTFIFVG
+                box.new(bar_index, top, bar_index + 12, bot, border_color=color.orange, bgcolor=color.new(color.orange, 75), text="5M Bull IFVG", text_color=#131722, text_size=size.tiny)
+            if recentSSLSweep or inside1HBullZone
+                aPlusBuy := true
+            array.remove(ltfBearBoxes, i)
+
+// FIX: signal sirf candle close par (live candle mein aakar gayab na ho)
+aPlusBuy  := aPlusBuy and barstate.isconfirmed
+aPlusSell := aPlusSell and barstate.isconfirmed
+
+// --- 4. A+ SIGNALS & ALERTS ---
+// FIX: plotshape mein shape.labelup / shape.labeldown
+plotshape(aPlusBuy, title="A+ Buy Signal", text="A+ BUY\n(1H+5M)", style=shape.labelup, location=location.belowbar, color=color.green, textcolor=color.white, size=size.small)
+plotshape(aPlusSell, title="A+ Sell Signal", text="A+ SELL\n(1H+5M)", style=shape.labeldown, location=location.abovebar, color=color.red, textcolor=color.white, size=size.small)
+
+alertcondition(aPlusBuy, title="A+ Buy Setup Alert", message="A+ BUY Setup (1H Sweep/FVG + 5M IFVG) on {{ticker}}")
+alertcondition(aPlusSell, title="A+ Sell Setup Alert", message="A+ SELL Setup (1H Sweep/FVG + 5M IFVG) on {{ticker}}")
+
+// Galat timeframe warning
+var table warn = table.new(position.bottom_right, 1, 1)
+if barstate.islast and timeframe.in_seconds() >= timeframe.in_seconds(htf)
+    table.cell(warn, 0, 0, "⚠ Chart TF, HTF (" + htf + ") se chhota rakho – 5M best", text_color=color.white, bgcolor=color.orange, text_size=size.small)
