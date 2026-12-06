@@ -66,6 +66,20 @@ input int              InpTrailStepPoints    = 3;                // Min SL impro
 input int              InpMaxHoldMinutes     = 0;                // Close if not at BE after N min (0 = off)
 input string           InpComment            = "M1_Pure_Scalper";// Order comment
 
+input group "=== No-SL Smart Trail + Recovery Hedge ==="
+input bool             InpHedgeMode          = true;  // ON: no SL/TP, smart trailing + recovery hedge basket
+input double           InpBaseLot            = 0.01;  // Lot size of the first (signal) trade
+input double           InpHedgeLotMultiplier = 1.5;   // Hedge lot = previous lot x this
+input double           InpHedgeFixedLot      = 0.0;   // >0 = every hedge uses this fixed lot instead
+input bool             InpStepFromSignal     = true;  // Hedge zone width = signal's structural SL distance
+input double           InpHedgeStepATR       = 1.0;   // Minimum hedge zone width (x M1 ATR)
+input double           InpBasketTargetMoney  = 0.0;   // Basket profit target in money (0 = auto)
+input double           InpBasketTargetR      = 1.0;   // Auto target = base lot profit over N zone widths
+input double           InpBasketGivebackPct  = 30.0;  // Smart basket trail: close after giving back X% of peak (0 = close at target)
+input int              InpMaxHedgeLevels     = 8;     // Max hedge orders per basket (0 = unlimited)
+input double           InpMaxTotalLots       = 0.0;   // Max total basket lots (0 = no cap)
+input double           InpBasketMaxLossPct   = 0.0;   // Emergency: close basket at X% equity loss (0 = off)
+
 input group "=== Any-Symbol Auto Scaling ==="
 input bool             InpAutoScale          = true;  // Scale all point inputs by M1 ATR (works on any symbol/digits)
 input double           InpAutoMinSL_ATR      = 0.5;   // Auto: min SL (x ATR)
@@ -92,8 +106,8 @@ input double           InpCryptoSpreadATR    = 0.35;  // Crypto auto max spread 
 input double           InpOtherSpreadATR     = 0.20;  // Indices/others auto max spread (x M1 ATR)
 input bool             InpOneTradeAtATime    = true;  // One open trade at a time
 input int              InpMaxPositions       = 2;     // Max positions if not one-at-a-time
-input int              InpCooldownMinutes    = 3;     // Cooldown after entry / exit (minutes)
-input int              InpMaxTradesPerDay    = 10;    // Max trades per day (0 = unlimited)
+input int              InpCooldownMinutes    = 1;     // Cooldown after entry / exit (minutes)
+input int              InpMaxTradesPerDay    = 0;     // Max trades per day (0 = unlimited)
 
 input group "=== Setup Toggles ==="
 input bool             InpUseSetup1          = true;  // #1 HTF POI tap + M1 IFVG flip
@@ -179,6 +193,22 @@ string    g_lastSignal = "none yet";
 string    g_gate       = "-";
 ENUM_ORDER_TYPE_FILLING g_filling = ORDER_FILLING_FOK;
 
+//--- recovery hedge basket state
+struct SBasket
+  {
+   bool              active;
+   bool              firstBuy;
+   double            zoneHi;
+   double            zoneLo;
+   double            width;
+   double            target;
+   double            peak;
+   int               level;      // number of hedge orders added
+   bool              lastBuy;
+   double            lastLot;
+  };
+SBasket g_bk;
+
 //+------------------------------------------------------------------+
 //| Init / Deinit                                                    |
 //+------------------------------------------------------------------+
@@ -220,6 +250,20 @@ int OnInit()
    trade.SetTypeFilling(g_filling);
    trade.SetMarginMode();
 
+   if(InpHedgeMode && (ENUM_ACCOUNT_MARGIN_MODE)AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
+     {
+      Print("M1PS: Hedge mode needs a HEDGING account. Use a hedging account or set InpHedgeMode=false.");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+   if(InpHedgeMode && (InpBaseLot <= 0.0 || InpHedgeLotMultiplier < 1.0))
+     {
+      Print("M1PS: invalid base lot / hedge multiplier.");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+   ZeroMemory(g_bk);
+   if(InpHedgeMode)
+      RebuildBasket();
+
    ArraySetAsSeries(g_r, true);
    ZeroMemory(g_poiBuy);
    ZeroMemory(g_poiSell);
@@ -253,7 +297,9 @@ void OnTick()
    DailyReset(tk.time);
    TrackExits();
 
-//--- 1) tick-by-tick micro risk management
+//--- 1) tick-by-tick risk management (recovery basket + smart trailing)
+   if(InpHedgeMode)
+      ManageBasket(tk);
    ManagePositions(tk);
 
 //--- 2) HTF context refresh (once per HTF bar)
@@ -499,7 +545,7 @@ bool CanOpen(const MqlTick &tk, string &why)
       why = "outside killzone";
       return(false);
      }
-   int maxPos = InpOneTradeAtATime ? 1 : MathMax(1, InpMaxPositions);
+   int maxPos = (InpOneTradeAtATime || InpHedgeMode) ? 1 : MathMax(1, InpMaxPositions);
    if(CountPositions() >= maxPos)
      {
       why = "position limit";
@@ -1052,6 +1098,8 @@ bool Execute(const bool bull, double sl, const string name, const MqlTick &sig)
       risk = MinSLDist();
       sl   = bull ? entry - risk : entry + risk;
      }
+   if(InpHedgeMode)
+      return(ExecuteHedgeEntry(bull, risk, name, now));
    if(MaxSLDist() > 0.0 && risk > MaxSLDist())
      {
       g_lastSignal = StringFormat("%s skipped: SL %.0f pts > max", name, risk / _Point);
@@ -1225,10 +1273,18 @@ void ManagePositions(const MqlTick &tk)
       double   sl     = PositionGetDouble(POSITION_SL);
       double   tp     = PositionGetDouble(POSITION_TP);
       datetime opened = (datetime)PositionGetInteger(POSITION_TIME);
+      double   px     = isBuy ? tk.bid : tk.ask;
       if(sl <= 0.0)
-         continue;
+        {
+         //--- hedge mode: no broker SL until the single trade reaches BE trigger
+         if(!InpHedgeMode || g_bk.level > 0 || g_bk.width <= 0.0)
+            continue;
+         double profit0 = isBuy ? px - open : open - px;
+         if(profit0 < InpBE_R * g_bk.width)
+            continue;
+         sl = isBuy ? open - g_bk.width : open + g_bk.width; // virtual SL -> BE logic below
+        }
 
-      double px     = isBuy ? tk.bid : tk.ask;
       bool   preBE  = isBuy ? (sl < open) : (sl > open);
       double newSL  = sl;
 
@@ -1296,6 +1352,8 @@ void HUD(const MqlTick &tk)
       s += StringFormat("%s POI  Buy: %s | Sell: %s\n", EnumToString(InpPOITF), POIText(g_poiBuy), POIText(g_poiSell));
    s += StringFormat("ATR %s (auto-scale %s) | EMA%d %s | VWAP %s\n", DoubleToString(g_atr, _Digits), OnOff(InpAutoScale), InpEMAPeriod,
                      DoubleToString(g_ema, _Digits), DoubleToString(g_vwap, _Digits));
+   if(InpHedgeMode)
+      s += BasketText();
    s += StringFormat("Positions: %d | Trades today: %d/%d | Gate: %s\n", CountPositions(), g_tradesToday,
                      InpMaxTradesPerDay, ready ? "READY" : why);
    s += "Last signal: " + g_lastSignal;
@@ -1321,6 +1379,16 @@ void DrawRect(const string name, const datetime t1, const double p1,
 
 void DrawPOIs(const datetime now)
   {
+   if(InpHedgeMode && g_bk.active && g_bk.width > 0.0)
+     {
+      DrawHLine(PFX + "ZONE_HI", g_bk.zoneHi, clrDodgerBlue);
+      DrawHLine(PFX + "ZONE_LO", g_bk.zoneLo, clrOrangeRed);
+     }
+   else
+     {
+      ObjectDelete(0, PFX + "ZONE_HI");
+      ObjectDelete(0, PFX + "ZONE_LO");
+     }
    datetime tEnd = now + PeriodSeconds(InpPOITF) * 2;
    if(g_poiBuy.valid)
       DrawRect(PFX + "POI_BUY", g_poiBuy.time, g_poiBuy.top, tEnd, g_poiBuy.bottom, InpDemandColor);
@@ -1330,5 +1398,341 @@ void DrawPOIs(const datetime now)
       DrawRect(PFX + "POI_SELL", g_poiSell.time, g_poiSell.top, tEnd, g_poiSell.bottom, InpSupplyColor);
    else
       ObjectDelete(0, PFX + "POI_SELL");
+  }
+//+------------------------------------------------------------------+
+
+void DrawHLine(const string name, const double price, const color c)
+  {
+   if(ObjectFind(0, name) < 0)
+     {
+      if(!ObjectCreate(0, name, OBJ_HLINE, 0, 0, price))
+         return;
+      ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_DOT);
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+     }
+   ObjectSetInteger(0, name, OBJPROP_COLOR, c);
+   ObjectMove(0, name, 0, 0, price);
+  }
+
+//+------------------------------------------------------------------+
+//| No-SL smart trailing + recovery hedge (zone recovery basket)     |
+//|  Signal trade opens with NO SL/TP. If it reaches InpBE_R x zone  |
+//|  width in profit -> BE + smart micro trail (no hedge needed).    |
+//|  If price goes against it by one zone width -> opposite hedge    |
+//|  with bigger lot; price back to entry -> same-side order, etc.   |
+//|  Whole basket closes at net profit target (with smart giveback   |
+//|  trailing) or at the optional emergency equity loss.             |
+//+------------------------------------------------------------------+
+string GVKey(const string k) { return(StringFormat("M1PS_%s_%I64u_%s", _Symbol, InpMagic, k)); }
+
+double LotStep()
+  {
+   double st = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   return(st > 0.0 ? st : 0.01);
+  }
+
+double NormLot(const double lots, const bool roundUp)
+  {
+   double st   = LotStep();
+   double vMin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double vMax = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   double l    = roundUp ? MathCeil(lots / st - 1e-9) * st : MathFloor(lots / st + 1e-9) * st;
+   if(l < vMin)
+      l = vMin;
+   if(vMax > 0.0 && l > vMax)
+      l = vMax;
+   int    vd = 0;
+   double x  = st;
+   while(vd < 8 && MathAbs(x - MathRound(x)) > 1e-9)
+     {
+      x *= 10.0;
+      vd++;
+     }
+   return(NormalizeDouble(l, vd));
+  }
+
+//--- money value of a price move for a given lot
+double MoneyForMove(const double lots, const double dist)
+  {
+   double tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_PROFIT);
+   if(tv <= 0.0)
+      tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tv <= 0.0 || ts <= 0.0)
+      return(0.0);
+   return(dist / ts * tv * lots);
+  }
+
+void SetBasketGeometry(const double openPrice)
+  {
+   if(g_bk.firstBuy)
+     {
+      g_bk.zoneHi = openPrice;
+      g_bk.zoneLo = openPrice - g_bk.width;
+     }
+   else
+     {
+      g_bk.zoneLo = openPrice;
+      g_bk.zoneHi = openPrice + g_bk.width;
+     }
+   if(InpBasketTargetMoney > 0.0)
+      g_bk.target = InpBasketTargetMoney;
+   else
+      g_bk.target = MoneyForMove(InpBaseLot, g_bk.width * InpBasketTargetR);
+   GlobalVariableSet(GVKey("W"), g_bk.width);
+   GlobalVariableSet(GVKey("P"), openPrice);
+  }
+
+//--- rebuild basket from open positions (EA restart)
+void RebuildBasket()
+  {
+   ZeroMemory(g_bk);
+   datetime tFirst = 0, tLast = 0;
+   double   firstPx = 0.0;
+   int      cnt = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol ||
+         (ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic)
+         continue;
+      datetime t   = (datetime)PositionGetInteger(POSITION_TIME);
+      bool     buy = ((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      if(cnt == 0 || t < tFirst)
+        {
+         tFirst        = t;
+         firstPx       = PositionGetDouble(POSITION_PRICE_OPEN);
+         g_bk.firstBuy = buy;
+        }
+      if(cnt == 0 || t >= tLast)
+        {
+         tLast        = t;
+         g_bk.lastBuy = buy;
+         g_bk.lastLot = PositionGetDouble(POSITION_VOLUME);
+        }
+      cnt++;
+     }
+   if(cnt == 0)
+      return;
+   g_bk.active = true;
+   g_bk.level  = cnt - 1;
+   if(GlobalVariableCheck(GVKey("W")))
+     {
+      g_bk.width = GlobalVariableGet(GVKey("W"));
+      if(GlobalVariableCheck(GVKey("P")))
+         firstPx = GlobalVariableGet(GVKey("P"));
+      SetBasketGeometry(firstPx);
+     }
+   else
+      GlobalVariableSet(GVKey("P"), firstPx); // width computed once ATR is ready
+   PrintFormat("M1PS: basket restored | %d positions | hedge level %d", cnt, g_bk.level);
+  }
+
+void ResetBasket()
+  {
+   ZeroMemory(g_bk);
+   GlobalVariableDel(GVKey("W"));
+   GlobalVariableDel(GVKey("P"));
+  }
+
+void BasketStats(int &cnt, double &profit, double &lots, bool &anySL)
+  {
+   cnt = 0;
+   profit = 0.0;
+   lots = 0.0;
+   anySL = false;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol ||
+         (ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic)
+         continue;
+      cnt++;
+      profit += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+      lots   += PositionGetDouble(POSITION_VOLUME);
+      if(PositionGetDouble(POSITION_SL) > 0.0)
+         anySL = true;
+     }
+  }
+
+void CloseBasket(const string reason)
+  {
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol ||
+         (ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic)
+         continue;
+      if(!trade.PositionClose(ticket))
+         PrintFormat("M1PS: basket close #%I64u failed %u", ticket, trade.ResultRetcode());
+     }
+   g_lastSignal = "Basket closed: " + reason;
+   Print("M1PS: ", g_lastSignal);
+   if(CountPositions() == 0)
+      ResetBasket();
+  }
+
+bool ExecuteHedgeEntry(const bool bull, const double risk, const string name, const MqlTick &now)
+  {
+   double width = InpHedgeStepATR * g_atr;
+   if(InpStepFromSignal)
+      width = MathMax(width, risk);
+   if(width <= 0.0)
+      return(false);
+   double lots = NormLot(InpBaseLot, false);
+   double margin = 0.0;
+   if(OrderCalcMargin(bull ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, _Symbol, lots, bull ? now.ask : now.bid, margin) &&
+      margin > AccountInfoDouble(ACCOUNT_MARGIN_FREE))
+     {
+      g_lastSignal = "skipped: not enough free margin";
+      return(false);
+     }
+   trade.SetDeviationInPoints((ulong)MathMax(1.0, MathRound(SlipDist() / _Point)));
+   bool ok = bull ? trade.Buy(lots, _Symbol, 0.0, 0.0, 0.0, InpComment)
+                  : trade.Sell(lots, _Symbol, 0.0, 0.0, 0.0, InpComment);
+   uint rc = trade.ResultRetcode();
+   if(!ok || (rc != TRADE_RETCODE_DONE && rc != TRADE_RETCODE_PLACED))
+     {
+      g_lastSignal = StringFormat("%s %s send failed: %u %s", bull ? "BUY" : "SELL", name, rc,
+                                  trade.ResultRetcodeDescription());
+      Print("M1PS: ", g_lastSignal);
+      return(false);
+     }
+   double fill = trade.ResultPrice();
+   if(fill <= 0.0)
+      fill = bull ? now.ask : now.bid;
+
+   ZeroMemory(g_bk);
+   g_bk.active   = true;
+   g_bk.firstBuy = bull;
+   g_bk.lastBuy  = bull;
+   g_bk.lastLot  = lots;
+   g_bk.width    = width;
+   SetBasketGeometry(fill);
+
+   g_lastEntry = TimeCurrent();
+   g_tradesToday++;
+   g_lastSignal = StringFormat("%s %s @ %s (%.2f lots, NO SL/TP, zone %.0f pts, target %.2f) %s",
+                               bull ? "BUY" : "SELL", name, DoubleToString(fill, _Digits), lots,
+                               width / _Point, g_bk.target, TimeToString(now.time, TIME_MINUTES));
+   Print("M1PS: ", g_lastSignal);
+   return(true);
+  }
+
+void ManageBasket(const MqlTick &tk)
+  {
+   int    cnt = 0;
+   double profit = 0.0, lots = 0.0;
+   bool   anySL = false;
+   BasketStats(cnt, profit, lots, anySL);
+
+   if(cnt == 0)
+     {
+      if(g_bk.active)
+         ResetBasket();
+      return;
+     }
+   if(!g_bk.active)
+      RebuildBasket();
+//--- width not yet known after a restart -> derive once ATR is ready
+   if(g_bk.width <= 0.0)
+     {
+      if(g_atr <= 0.0)
+         return;
+      g_bk.width = InpHedgeStepATR * g_atr;
+      SetBasketGeometry(GlobalVariableCheck(GVKey("P")) ? GlobalVariableGet(GVKey("P"))
+                                                        : (g_bk.firstBuy ? tk.ask : tk.bid));
+     }
+
+//--- emergency equity stop (optional)
+   if(InpBasketMaxLossPct > 0.0 && profit < 0.0 &&
+      -profit >= AccountInfoDouble(ACCOUNT_BALANCE) * InpBasketMaxLossPct / 100.0)
+     {
+      CloseBasket(StringFormat("emergency loss %.2f", profit));
+      return;
+     }
+
+//--- hedged basket: close at net profit target with smart giveback trailing
+   if(g_bk.level > 0 && g_bk.target > 0.0)
+     {
+      if(profit >= g_bk.target)
+        {
+         if(profit > g_bk.peak)
+            g_bk.peak = profit;
+         if(InpBasketGivebackPct <= 0.0)
+           {
+            CloseBasket(StringFormat("target hit %.2f", profit));
+            return;
+           }
+        }
+      if(g_bk.peak >= g_bk.target && profit <= g_bk.peak * (1.0 - InpBasketGivebackPct / 100.0))
+        {
+         CloseBasket(StringFormat("profit locked %.2f (peak %.2f)", profit, g_bk.peak));
+         return;
+        }
+     }
+
+//--- single trade already trailing in profit -> no hedging needed
+   if(g_bk.level == 0 && anySL)
+      return;
+
+//--- next recovery order: alternate sides at the zone edges
+   bool   nextBuy = !g_bk.lastBuy;
+   bool   hit     = nextBuy ? (tk.ask >= g_bk.zoneHi) : (tk.bid <= g_bk.zoneLo);
+   if(!hit)
+      return;
+   if(InpMaxHedgeLevels > 0 && g_bk.level >= InpMaxHedgeLevels)
+      return;
+   double lim = MaxSpreadLimit();
+   if(lim > 0.0 && SpreadPoints(tk) > 2.0 * lim)
+      return; // wait for a sane spread before hedging
+
+   double nextLot = (InpHedgeFixedLot > 0.0) ? NormLot(InpHedgeFixedLot, false)
+                                             : NormLot(g_bk.lastLot * InpHedgeLotMultiplier, true);
+   if(InpMaxTotalLots > 0.0 && lots + nextLot > InpMaxTotalLots + 1e-9)
+      return;
+   double margin = 0.0;
+   if(OrderCalcMargin(nextBuy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, _Symbol, nextLot,
+                      nextBuy ? tk.ask : tk.bid, margin) && margin > AccountInfoDouble(ACCOUNT_MARGIN_FREE))
+     {
+      g_lastSignal = "hedge skipped: not enough free margin";
+      return;
+     }
+
+   string cmt = StringFormat("%s_H%d", InpComment, g_bk.level + 1);
+   bool ok = nextBuy ? trade.Buy(nextLot, _Symbol, 0.0, 0.0, 0.0, cmt)
+                     : trade.Sell(nextLot, _Symbol, 0.0, 0.0, 0.0, cmt);
+   uint rc = trade.ResultRetcode();
+   if(!ok || (rc != TRADE_RETCODE_DONE && rc != TRADE_RETCODE_PLACED))
+     {
+      PrintFormat("M1PS: hedge send failed %u %s", rc, trade.ResultRetcodeDescription());
+      return;
+     }
+   g_bk.level++;
+   g_bk.lastBuy = nextBuy;
+   g_bk.lastLot = nextLot;
+   g_bk.peak    = 0.0;
+   g_lastSignal = StringFormat("RECOVERY HEDGE %d: %s %.2f lots @ %s", g_bk.level, nextBuy ? "BUY" : "SELL",
+                               nextLot, DoubleToString(nextBuy ? tk.ask : tk.bid, _Digits));
+   Print("M1PS: ", g_lastSignal);
+  }
+
+string BasketText()
+  {
+   if(!g_bk.active)
+      return("Mode: NO SL/TP + smart trail + recovery hedge | Basket: none\n");
+   int    cnt = 0;
+   double profit = 0.0, lots = 0.0;
+   bool   anySL = false;
+   BasketStats(cnt, profit, lots, anySL);
+   string maxLv = (InpMaxHedgeLevels > 0) ? IntegerToString(InpMaxHedgeLevels) : "unlimited";
+   string peakTxt = (g_bk.peak > 0.0) ? StringFormat(" (peak %.2f)", g_bk.peak) : "";
+   string state   = (g_bk.level == 0 && anySL) ? "TRAILING in profit" : (g_bk.level == 0 ? "watching" : "RECOVERY");
+   string line1 = StringFormat("Basket: %s first | hedges %d/%s | lots %.2f | P/L %.2f | target %.2f%s\n",
+                               g_bk.firstBuy ? "BUY" : "SELL", g_bk.level, maxLv, lots, profit, g_bk.target, peakTxt);
+   string line2 = StringFormat("Zone: %s - %s | %s\n", DoubleToString(g_bk.zoneLo, _Digits),
+                               DoubleToString(g_bk.zoneHi, _Digits), state);
+   return(line1 + line2);
   }
 //+------------------------------------------------------------------+
