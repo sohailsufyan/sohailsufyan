@@ -42,6 +42,7 @@ Set `InpAutoSpread=false` to use the manual `InpMaxSpreadPoints`.
 Needs a **hedging** account.
 - The signal trade opens with **no SL and no TP**, at `InpBaseLot`.
 - If it moves `InpBE_R` x zone width into profit, SL goes to break-even and the micro trail takes over. No hedge is needed.
+- Hedge lot size: with `InpSmartHedgeLot=true` (default), each hedge is sized so the whole basket reaches its target `InpRecoveryExitWidth` zone widths beyond the zone edge. Lots grow about 1.7x per level with the default 2.0.
 - If price goes against it by one zone width (the signal's structural SL distance, at least `InpHedgeStepATR` x ATR), an opposite hedge opens with lot = previous x `InpHedgeLotMultiplier` (or `InpHedgeFixedLot`). If price comes back to the entry, a same-side order opens, and so on (zone recovery).
 - The whole basket closes once net profit reaches the target (`InpBasketTargetMoney`, or auto = base lot over `InpBasketTargetR` zone widths). It keeps riding until `InpBasketGivebackPct` of the peak profit is given back.
 - Caps: `InpMaxHedgeLevels` (0 = unlimited), `InpMaxTotalLots`, and `InpBasketMaxLossPct` as an emergency equity stop (0 = off).

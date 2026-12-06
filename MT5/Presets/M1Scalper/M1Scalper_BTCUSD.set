@@ -54,3 +54,5 @@ InpBasketGivebackPct=30.0
 InpMaxHedgeLevels=8
 InpMaxTotalLots=0.0
 InpBasketMaxLossPct=0.0
+InpSmartHedgeLot=true
+InpRecoveryExitWidth=2.0

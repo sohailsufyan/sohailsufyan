@@ -69,7 +69,9 @@ input string           InpComment            = "M1_Pure_Scalper";// Order commen
 input group "=== No-SL Smart Trail + Recovery Hedge ==="
 input bool             InpHedgeMode          = true;  // ON: no SL/TP, smart trailing + recovery hedge basket
 input double           InpBaseLot            = 0.01;  // Lot size of the first (signal) trade
-input double           InpHedgeLotMultiplier = 1.5;   // Hedge lot = previous lot x this
+input bool             InpSmartHedgeLot      = true;  // Smart lot: size each hedge so the basket hits target at the exit
+input double           InpRecoveryExitWidth  = 2.0;   // Smart lot: exit distance beyond zone edge (x zone width)
+input double           InpHedgeLotMultiplier = 1.5;   // Hedge lot = previous lot x this (if smart lot OFF)
 input double           InpHedgeFixedLot      = 0.0;   // >0 = every hedge uses this fixed lot instead
 input bool             InpStepFromSignal     = true;  // Hedge zone width = signal's structural SL distance
 input double           InpHedgeStepATR       = 1.0;   // Minimum hedge zone width (x M1 ATR)
@@ -204,6 +206,7 @@ struct SBasket
    double            target;
    double            peak;
    int               level;      // number of hedge orders added
+   bool              closing;    // basket close in progress (retry until flat)
    bool              lastBuy;
    double            lastLot;
   };
@@ -1567,6 +1570,7 @@ void CloseBasket(const string reason)
       if(!trade.PositionClose(ticket))
          PrintFormat("M1PS: basket close #%I64u failed %u", ticket, trade.ResultRetcode());
      }
+   g_bk.closing = true;
    g_lastSignal = "Basket closed: " + reason;
    Print("M1PS: ", g_lastSignal);
    if(CountPositions() == 0)
@@ -1633,8 +1637,13 @@ void ManageBasket(const MqlTick &tk)
          ResetBasket();
       return;
      }
-   if(!g_bk.active)
-      RebuildBasket();
+   if(g_bk.closing)
+     {
+      CloseBasket("retry close");
+      return;
+     }
+   if(!g_bk.active || cnt != g_bk.level + 1)
+      RebuildBasket(); // first run, or a position was closed manually -> resync
 //--- width not yet known after a restart -> derive once ATR is ready
    if(g_bk.width <= 0.0)
      {
@@ -1688,8 +1697,16 @@ void ManageBasket(const MqlTick &tk)
    if(lim > 0.0 && SpreadPoints(tk) > 2.0 * lim)
       return; // wait for a sane spread before hedging
 
-   double nextLot = (InpHedgeFixedLot > 0.0) ? NormLot(InpHedgeFixedLot, false)
-                                             : NormLot(g_bk.lastLot * InpHedgeLotMultiplier, true);
+   double nextLot = 0.0;
+   if(InpHedgeFixedLot > 0.0)
+      nextLot = NormLot(InpHedgeFixedLot, false);
+   else
+      if(InpSmartHedgeLot)
+         nextLot = SmartHedgeLot(nextBuy, nextBuy ? tk.ask : tk.bid);
+      else
+         nextLot = NormLot(g_bk.lastLot * InpHedgeLotMultiplier, true);
+   if(nextLot <= 0.0)
+      return;
    if(InpMaxTotalLots > 0.0 && lots + nextLot > InpMaxTotalLots + 1e-9)
       return;
    double margin = 0.0;
@@ -1716,6 +1733,41 @@ void ManageBasket(const MqlTick &tk)
    g_lastSignal = StringFormat("RECOVERY HEDGE %d: %s %.2f lots @ %s", g_bk.level, nextBuy ? "BUY" : "SELL",
                                nextLot, DoubleToString(nextBuy ? tk.ask : tk.bid, _Digits));
    Print("M1PS: ", g_lastSignal);
+  }
+
+//--- net basket P/L (money) if price were at x
+double NetAtPrice(const double x)
+  {
+   double priceLots = 0.0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol ||
+         (ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic)
+         continue;
+      double op  = PositionGetDouble(POSITION_PRICE_OPEN);
+      double vol = PositionGetDouble(POSITION_VOLUME);
+      bool   buy = ((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      priceLots += buy ? (x - op) * vol : (op - x) * vol;
+     }
+   return(MoneyForMove(1.0, priceLots));
+  }
+
+//--- zone-recovery lot: new order + basket = target (+10% cushion) at the exit price
+double SmartHedgeLot(const bool buy, const double entry)
+  {
+   double T = InpRecoveryExitWidth * g_bk.width;
+   if(T <= 0.0)
+      return(0.0);
+   double exitPx   = buy ? entry + T : entry - T;
+   double need     = g_bk.target * 1.10 - NetAtPrice(exitPx);
+   double perLot   = MoneyForMove(1.0, T);
+   if(perLot <= 0.0)
+      return(0.0);
+   double lots = need / perLot;
+   if(lots < g_bk.lastLot)
+      lots = g_bk.lastLot; // never shrink the recovery size
+   return(NormLot(lots, true));
   }
 
 string BasketText()
