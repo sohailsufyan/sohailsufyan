@@ -1,0 +1,14 @@
+; M1PureScalperEA - sirf Trigger #2 Sweep + CISD
+InpUseSetup1=false
+InpUseSetup2=true
+InpUseSetup3=false
+InpUseSetup4=false
+InpAutoSpread=true
+InpCloseOnExcessSlip=true
+InpTrailATRMult=0.8
+InpUseSessionFilter=true
+InpLondonStartGMT=7
+InpLondonEndGMT=10
+InpNYStartGMT=12
+InpNYEndGMT=15
+InpServerGMTOffset=2

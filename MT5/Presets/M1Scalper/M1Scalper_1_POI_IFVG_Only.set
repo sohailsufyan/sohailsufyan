@@ -1,0 +1,14 @@
+; M1PureScalperEA - sirf Trigger #1 HTF POI + IFVG
+InpUseSetup1=true
+InpUseSetup2=false
+InpUseSetup3=false
+InpUseSetup4=false
+InpAutoSpread=true
+InpCloseOnExcessSlip=true
+InpTrailATRMult=0.8
+InpUseSessionFilter=true
+InpLondonStartGMT=7
+InpLondonEndGMT=10
+InpNYStartGMT=12
+InpNYEndGMT=15
+InpServerGMTOffset=2

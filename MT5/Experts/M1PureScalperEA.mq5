@@ -60,21 +60,25 @@ input double           InpBE_R               = 0.8;              // Break-even t
 input int              InpBECommissionPoints = 10;               // BE + commission buffer (points)
 input bool             InpUseMicroTrail      = true;             // Micro trail after break-even
 input ENUM_MICRO_TRAIL InpTrailMode          = MTRAIL_HYBRID;    // Micro trail method
-input double           InpTrailATRMult       = 0.5;              // Trail distance (x ATR)
+input double           InpTrailATRMult       = 0.8;              // Trail distance (x ATR) - 0.5 = very tight
 input int              InpTrailCandleBuffer  = 5;                // Buffer beyond M1 candle (points)
 input int              InpTrailStepPoints    = 3;                // Min SL improvement per modify (points)
 input int              InpMaxHoldMinutes     = 0;                // Close if not at BE after N min (0 = off)
 input string           InpComment            = "M1_Pure_Scalper";// Order comment
 
 input group "=== Spread & Session ==="
-input int              InpMaxSpreadPoints    = 25;    // Max spread (points) - Gold 15-25, FX ~10
+input bool             InpAutoSpread         = true;  // Auto max spread by symbol class (Gold/Silver/FX/Index)
+input int              InpMaxSpreadPoints    = 25;    // Manual max spread (points) if auto OFF (0 = no limit)
 input int              InpMaxSlippagePoints  = 10;    // Max slippage (points)
-input bool             InpCloseOnExcessSlip  = false; // Close immediately if fill slipped > max
+input bool             InpCloseOnExcessSlip  = true;  // Close immediately if fill slipped > max
 input bool             InpUseSessionFilter   = true;  // Trade only in killzones
-input int              InpLondonStartHour    = 9;     // London killzone start (server hour)
-input int              InpLondonEndHour      = 12;    // London killzone end (server hour)
-input int              InpNYStartHour        = 15;    // New York killzone start (server hour)
-input int              InpNYEndHour          = 18;    // New York killzone end (server hour)
+input int              InpLondonStartGMT     = 7;     // London killzone start (GMT hour)
+input int              InpLondonEndGMT       = 10;    // London killzone end (GMT hour)
+input int              InpNYStartGMT         = 12;    // New York killzone start (GMT hour)
+input int              InpNYEndGMT           = 15;    // New York killzone end (GMT hour)
+input bool             InpAutoGMTOffset      = true;  // Auto-detect broker GMT offset (live/demo only)
+input int              InpServerGMTOffset    = 2;     // Broker server GMT offset (used in Tester / if auto OFF)
+input bool             InpAutoSwitchToM1     = true;  // Switch chart to M1 automatically (not in Tester)
 input bool             InpOneTradeAtATime    = true;  // One open trade at a time
 input int              InpMaxPositions       = 2;     // Max positions if not one-at-a-time
 input int              InpCooldownMinutes    = 3;     // Cooldown after entry / exit (minutes)
@@ -181,7 +185,15 @@ int OnInit()
       return(INIT_PARAMETERS_INCORRECT);
      }
    if(_Period != PERIOD_M1)
-      Print("M1PS: note - signals use M1 data; attach to an M1 chart for matching visuals.");
+     {
+      if(InpAutoSwitchToM1 && MQLInfoInteger(MQL_TESTER) == 0)
+        {
+         Print("M1PS: switching chart to M1 (EA will re-initialise).");
+         ChartSetSymbolPeriod(0, _Symbol, PERIOD_M1);
+        }
+      else
+         Print("M1PS: note - signals use M1 data; run on M1 for matching visuals.");
+     }
 
    g_hATR = iATR(_Symbol, PERIOD_M1, InpATRPeriod);
    g_hEMA = iMA(_Symbol, PERIOD_M1, InpEMAPeriod, 0, MODE_EMA, PRICE_CLOSE);
@@ -395,12 +407,23 @@ bool InHourWindow(const int h, const int s, const int e)
    return(h >= s || h < e);
   }
 
+//--- broker GMT offset in hours: auto in live/demo, manual input in Tester
+int GMTOffsetHours()
+  {
+   if(InpAutoGMTOffset && MQLInfoInteger(MQL_TESTER) == 0)
+     {
+      long diff = (long)(TimeTradeServer() - TimeGMT());
+      return((int)MathRound((double)diff / 3600.0));
+     }
+   return(InpServerGMTOffset);
+  }
+
 string SessionName(const datetime now)
   {
    MqlDateTime dt;
-   TimeToStruct(now, dt);
-   bool lon = InHourWindow(dt.hour, InpLondonStartHour, InpLondonEndHour);
-   bool ny  = InHourWindow(dt.hour, InpNYStartHour, InpNYEndHour);
+   TimeToStruct(now - GMTOffsetHours() * 3600, dt);
+   bool lon = InHourWindow(dt.hour, InpLondonStartGMT, InpLondonEndGMT);
+   bool ny  = InHourWindow(dt.hour, InpNYStartGMT, InpNYEndGMT);
    if(lon && ny)
       return("LONDON+NY");
    if(lon)
@@ -410,11 +433,38 @@ string SessionName(const datetime now)
    return("");
   }
 
+//--- max allowed spread in points (0 = no limit)
+double MaxSpreadLimit()
+  {
+   if(!InpAutoSpread)
+      return((double)MathMax(0, InpMaxSpreadPoints));
+   string sym = _Symbol;
+   StringToUpper(sym);
+   if(StringFind(sym, "XAU") >= 0 || StringFind(sym, "GOLD") >= 0)
+      return(0.35 / _Point);                      // Gold: ~35 cents
+   if(StringFind(sym, "XAG") >= 0 || StringFind(sym, "SILVER") >= 0)
+      return(0.035 / _Point);                     // Silver: ~3.5 cents
+   if((ENUM_SYMBOL_CALC_MODE)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_CALC_MODE) == SYMBOL_CALC_MODE_FOREX)
+     {
+      double pip = (_Digits == 3 || _Digits == 5) ? 10.0 * _Point : _Point;
+      return(1.5 * pip / _Point);                 // FX majors: 1.5 pips
+     }
+   if(g_atr > 0.0)
+      return(0.20 * g_atr / _Point);              // Indices / others: 20% of M1 ATR
+   return(0.0);
+  }
+
+bool SpreadOK(const MqlTick &tk)
+  {
+   double lim = MaxSpreadLimit();
+   return(lim <= 0.0 || SpreadPoints(tk) <= lim);
+  }
+
 bool CanOpen(const MqlTick &tk, string &why)
   {
-   if(InpMaxSpreadPoints > 0 && SpreadPoints(tk) > InpMaxSpreadPoints)
+   if(!SpreadOK(tk))
      {
-      why = StringFormat("spread %.0f > %d", SpreadPoints(tk), InpMaxSpreadPoints);
+      why = StringFormat("spread %.0f > %.0f", SpreadPoints(tk), MaxSpreadLimit());
       return(false);
      }
    if(InpUseSessionFilter && SessionName(tk.time) == "")
@@ -944,7 +994,7 @@ bool Execute(const bool bull, double sl, const string name, const MqlTick &sig)
    MqlTick now;
    if(!SymbolInfoTick(_Symbol, now))
       return(false);
-   if(InpMaxSpreadPoints > 0 && SpreadPoints(now) > InpMaxSpreadPoints)
+   if(!SpreadOK(now))
       return(false);
 
    double entry   = bull ? now.ask : now.bid;
@@ -1195,11 +1245,11 @@ void HUD(const MqlTick &tk)
    bool   ready = CanOpen(tk, why);
    string sess  = SessionName(tk.time);
    string s = "=== M1 PURE SCALPER (EDUCATIONAL) ===\n";
-   s += StringFormat("Spread: %.0f / %d pts [%s]   Filling: %s\n", SpreadPoints(tk), InpMaxSpreadPoints,
-                     (InpMaxSpreadPoints <= 0 || SpreadPoints(tk) <= InpMaxSpreadPoints) ? "OK" : "WIDE",
-                     EnumToString(g_filling));
-   s += StringFormat("Session: %s\n", !InpUseSessionFilter ? "filter OFF" :
-                     (sess == "" ? "CLOSED (no killzone)" : sess + " [ACTIVE]"));
+   s += StringFormat("Spread: %.0f / %.0f pts%s [%s]   Filling: %s\n", SpreadPoints(tk), MaxSpreadLimit(),
+                     InpAutoSpread ? " (auto)" : "", SpreadOK(tk) ? "OK" : "WIDE", EnumToString(g_filling));
+   s += StringFormat("Session: %s   (server GMT%+d%s)\n", !InpUseSessionFilter ? "filter OFF" :
+                     (sess == "" ? "CLOSED (no killzone)" : sess + " [ACTIVE]"), GMTOffsetHours(),
+                     (InpAutoGMTOffset && MQLInfoInteger(MQL_TESTER) == 0) ? " auto" : " manual");
    s += StringFormat("Setups: #1 POI+IFVG %s | #2 Sweep+CISD %s | #3 IRS %s | #4 Vol+Engulf %s\n",
                      OnOff(InpUseSetup1), OnOff(InpUseSetup2), OnOff(InpUseSetup3), OnOff(InpUseSetup4));
    if(InpUseSetup1)

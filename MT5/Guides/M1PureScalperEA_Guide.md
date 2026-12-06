@@ -5,7 +5,18 @@
 ## Install
 1. Copy `Experts/M1PureScalperEA.mq5` to `MQL5/Experts/`, open it in MetaEditor, press **F7**.
 2. Attach to an **M1** chart (signals always use M1 data). Tester: *Every tick based on real ticks*.
-3. Set `InpLondon*/InpNY*` hours in your broker's **server time**.
+3. On a live/demo chart the EA switches the chart to **M1** by itself (`InpAutoSwitchToM1`).
+4. Killzones are in **GMT** (London 07-10, NY 12-15). Live/demo detects the broker GMT offset automatically. In the **Strategy Tester** set `InpServerGMTOffset` yourself (most brokers: 2 in winter, 3 in summer).
+5. Presets in `Presets/M1Scalper/`: `0_All_Setups` plus one file per trigger (`1_..4_..Only`) for testing each setup separately (Tester -> Inputs -> Load).
+
+## Auto spread limit (`InpAutoSpread=true`)
+| Symbol | Max spread |
+|---|---|
+| Gold (XAU/GOLD) | 0.35 price units |
+| Silver (XAG) | 0.035 |
+| Forex | 1.5 pips |
+| Indices / others | 20% of M1 ATR |
+Set `InpAutoSpread=false` to use the manual `InpMaxSpreadPoints`.
 
 ## Triggers (`#1 || #2 || #3 || #4`, each can be switched on/off)
 | # | Setup | Fires when (on M1 bar close) |
@@ -18,5 +29,5 @@
 ## Risk engine
 - Spread guard and slippage guard before every order; FOK → IOC → RETURN filling auto-detected.
 - SL beyond the sweep wick / micro swing + buffer, clamped to `InpMinSLPoints` and `InpMaxSLPoints` (wider = skip).
-- At `InpBE_R` (0.8R) SL moves to entry + `InpBECommissionPoints`. After that it trails every tick behind the last M1 candle low/high, 0.5x ATR, or the tighter of the two.
+- At `InpBE_R` (0.8R) SL moves to entry + `InpBECommissionPoints`. After that it trails every tick behind the last M1 candle low/high, 0.8x ATR (default; 0.5 = very tight), or the tighter of the two. If a fill slips more than `InpMaxSlippagePoints`, the trade is closed immediately (`InpCloseOnExcessSlip=true`).
 - TP = `InpTargetRR` (default 1:2). Killzone filter, cooldown, one trade at a time, daily trade cap, optional time-stop.

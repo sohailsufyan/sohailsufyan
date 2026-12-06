@@ -1,0 +1,14 @@
+; M1PureScalperEA - sabhi 4 triggers ON (OR logic)
+InpUseSetup1=true
+InpUseSetup2=true
+InpUseSetup3=true
+InpUseSetup4=true
+InpAutoSpread=true
+InpCloseOnExcessSlip=true
+InpTrailATRMult=0.8
+InpUseSessionFilter=true
+InpLondonStartGMT=7
+InpLondonEndGMT=10
+InpNYStartGMT=12
+InpNYEndGMT=15
+InpServerGMTOffset=2
