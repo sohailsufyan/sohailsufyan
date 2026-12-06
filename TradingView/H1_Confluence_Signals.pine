@@ -1,6 +1,6 @@
 //@version=6
 // 1H Confluence Signals – BUY / SELL (1H candle close par) + Trailing SL + TP alerts
-// Chart par sirf: signal label (Entry / SL / TP / Score), trailing/TP/SL ke chhote labels, aur Bias dashboard.
+// Chart par sirf: signal label (Zone / Entry / SL / TP / Score), trailing/TP/SL ke chhote labels, aur Bias dashboard.
 //
 // BUY rules (SELL iska ulta):
 //  1. Liquidity Sweep : wick pichhle swing low ke neeche gaya, close wapas upar
@@ -201,6 +201,12 @@ float bSL = na
 float bTP = na
 float sSL = na
 float sTP = na
+float bZt = na
+float bZb = na
+string bZn = ""
+float sZt = na
+float sZb = na
+string sZn = ""
 
 if bState == 2 and bar_index > bArmBar
     rng   = bLegHi - bSwLow
@@ -225,6 +231,9 @@ if bState == 2 and bar_index > bArmBar
             buySig := true
             bSL    := bSwLow - atr * 0.1
             bTP    := close + (close - bSL) * rr
+            bZt    := fvgT ? bFvgTop : f618
+            bZb    := fvgT ? bFvgBot : f786
+            bZn    := fvgT and gzT ? "FVG+GZ" : fvgT ? "FVG" : "GZ"
             bState := 0
     if bState == 2
         if close < bSwLow or bar_index - bArmBar > 40
@@ -254,6 +263,9 @@ if sState == 2 and bar_index > sArmBar
             sellSig := true
             sSL     := sSwHigh + atr * 0.1
             sTP     := close - (sSL - close) * rr
+            sZt     := fvgT ? sFvgTop : f786
+            sZb     := fvgT ? sFvgBot : f618
+            sZn     := fvgT and gzT ? "FVG+GZ" : fvgT ? "FVG" : "GZ"
             sState  := 0
     if sState == 2
         if close > sSwHigh or bar_index - sArmBar > 40
@@ -350,9 +362,9 @@ if buySig
     tTP    := bTP
     tRisk  := close - bSL
     tBE    := false
-    txt = "BUY ▲\nEntry " + f_p(close) + "\nSL " + f_p(bSL) + "\nTP " + f_p(bTP) + "\nScore " + str.tostring(bScore) + "/" + str.tostring(maxScore)
+    txt = "BUY ▲\nZone " + f_p(bZt) + " – " + f_p(bZb) + " (" + bZn + ")\nEntry " + f_p(close) + "\nSL " + f_p(bSL) + "\nTP " + f_p(bTP) + "\nScore " + str.tostring(bScore) + "/" + str.tostring(maxScore)
     label.new(bar_index, low, txt, yloc = yloc.belowbar, style = label.style_label_up, color = #089981, textcolor = color.white, size = f_size())
-    alert("BUY " + syminfo.ticker + " @ " + f_p(close) + " | SL " + f_p(bSL) + " | TP " + f_p(bTP) + " | Score " + str.tostring(bScore), alert.freq_once_per_bar_close)
+    alert("BUY " + syminfo.ticker + " @ " + f_p(close) + " | Zone " + f_p(bZt) + "–" + f_p(bZb) + " (" + bZn + ") | SL " + f_p(bSL) + " | TP " + f_p(bTP) + " | Score " + str.tostring(bScore), alert.freq_once_per_bar_close)
 if sellSig
     lastSig := bar_index
     tDir   := -1
@@ -361,9 +373,9 @@ if sellSig
     tTP    := sTP
     tRisk  := sSL - close
     tBE    := false
-    txt = "SELL ▼\nEntry " + f_p(close) + "\nSL " + f_p(sSL) + "\nTP " + f_p(sTP) + "\nScore " + str.tostring(sScore) + "/" + str.tostring(maxScore)
+    txt = "SELL ▼\nZone " + f_p(sZt) + " – " + f_p(sZb) + " (" + sZn + ")\nEntry " + f_p(close) + "\nSL " + f_p(sSL) + "\nTP " + f_p(sTP) + "\nScore " + str.tostring(sScore) + "/" + str.tostring(maxScore)
     label.new(bar_index, high, txt, yloc = yloc.abovebar, style = label.style_label_down, color = #F23645, textcolor = color.white, size = f_size())
-    alert("SELL " + syminfo.ticker + " @ " + f_p(close) + " | SL " + f_p(sSL) + " | TP " + f_p(sTP) + " | Score " + str.tostring(sScore), alert.freq_once_per_bar_close)
+    alert("SELL " + syminfo.ticker + " @ " + f_p(close) + " | Zone " + f_p(sZt) + "–" + f_p(sZb) + " (" + sZn + ") | SL " + f_p(sSL) + " | TP " + f_p(sTP) + " | Score " + str.tostring(sScore), alert.freq_once_per_bar_close)
 
 alertcondition(buySig, "BUY Signal", "1H BUY signal")
 alertcondition(sellSig, "SELL Signal", "1H SELL signal")
