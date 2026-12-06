@@ -1,6 +1,13 @@
 //@version=6
-// 1H Confluence Signals – BUY / SELL (1H candle close par) + Trailing SL + TP alerts
-// Chart par sirf: signal label (Zone / Entry / SL / TP / Score), trailing/TP/SL ke chhote labels, aur Bias dashboard.
+// Confluence Signals – BUY / SELL (chart TF ki candle close par) + Trailing SL + TP alerts
+// Har timeframe par chalta hai. Style: Scalping (5m/15m, chhote swings) ya Swing (1H/4H/D, bade swings).
+// Chart par: signal label (Zone / Entry / SL / TP / Score), swing zones (box), trailing/TP/SL ke chhote labels, aur Bias dashboard.
+//
+// ZONE REACTION (Entry Type = Zone Reaction / Both):
+//  Swing low = hara Demand box, swing high = laal Supply box (wick area). Close paar = zone toota.
+//  BUY: wick Demand zone mein aaye, candle bullish aur close zone ke upar (rejection). SL zone ke neeche.
+//  Score: Trend · EMA stack · zone ke neeche sweep · HTF level · RSI · Volume · Volatility · 4H+D bias · (MACD)
+//  Har zone se sirf ek signal.
 //
 // BUY rules (SELL iska ulta):
 //  1. Liquidity Sweep : wick pichhle swing low ke neeche gaya, close wapas upar
@@ -10,24 +17,27 @@
 //  4. Trend           : close > EMA 200 aur EMA 50 > EMA 200 (zaroori)
 //  5. Score           : EMA stack 9>21>34>50 · Golden Zone · FVG · HTF level/Pivot paas · RSI · Volume
 //                       · Volatility normal · 4H + D bias same · (MACD optional)
-//  Score >= Min Score -> 1H close par BUY, SL sweep low ke neeche, TP = Risk:Reward
+//  Score >= Min Score -> candle close par BUY, SL sweep low ke neeche, TP = Risk:Reward
 //
 // Trailing SL (important zones par shift):
 //  • Price 1R chala -> SL Breakeven (entry)
 //  • Naya swing low bana (SL ke upar) -> SL us swing ke neeche
 //  • HTF level / Pivot tootkar close -> SL us level ke neeche
 //  Har shift / TP / SL par chhota label + alert.
-indicator("1H Confluence Signals", "1H Signals", overlay = true, max_labels_count = 500)
+indicator("Confluence Signals", "Conf Signals", overlay = true, max_labels_count = 500, max_boxes_count = 500, behind_chart = false)
 
 // ───────────── Inputs (chhote) ─────────────
 minScore = input.int(4, "Min Score (zyada = kam par strong signals)", minval = 0, maxval = 9)
-swLen    = input.int(5, "Swing Length", minval = 2, maxval = 20)
+style    = input.string("Swing", "Style", options = ["Scalping", "Swing"], tooltip = "Scalping = 3 candle swings (5m/15m). Swing = 7 candle swings (1H/4H/D).")
+swLen    = style == "Scalping" ? 3 : 7
 rr       = input.float(2.0, "Risk : Reward (TP)", minval = 0.5, step = 0.5)
 trailOn  = input.bool(true, "Trailing SL")
 sessOn   = input.bool(false, "Only London + New York Session (Gold/Forex ke liye ON)")
 useMacd  = input.bool(false, "Use MACD in Score")
 showDash = input.bool(true, "Show Bias Dashboard")
-lblSize  = input.string("Small", "Label Size", options = ["Tiny", "Small", "Normal"])
+lblSize  = input.string("Normal", "Label Size", options = ["Tiny", "Small", "Normal"])
+mode     = input.string("Both", "Entry Type", options = ["Zone Reaction", "Sweep + BOS", "Both"])
+showZn   = input.bool(true, "Show Swing Zones")
 
 f_size() => lblSize == "Tiny" ? size.tiny : lblSize == "Normal" ? size.normal : size.small
 f_p(float v) => str.tostring(v, format.mintick)
@@ -116,6 +126,101 @@ if not na(ph)
     lastPH := ph
 if not na(pl)
     lastPL := pl
+
+// ───────────── Swing Zones (swing high = Supply, swing low = Demand) ─────────────
+// Zone = swing candle ka wick area (body se wick tak). Close zone ke paar = zone toot gaya.
+var float[] dTop = array.new<float>()
+var float[] dBot = array.new<float>()
+var int[]   dBar = array.new<int>()
+var bool[]  dUse = array.new<bool>()
+var box[]   dBox = array.new<box>()
+var float[] uTop = array.new<float>()
+var float[] uBot = array.new<float>()
+var int[]   uBar = array.new<int>()
+var bool[]  uUse = array.new<bool>()
+var box[]   uBox = array.new<box>()
+cDem = #089981
+cSup = #F23645
+
+f_endBox(box b) =>
+    if not na(b)
+        b.set_right(bar_index)
+        b.set_extend(extend.none)
+
+if not na(pl)
+    zb = low[swLen]
+    zt = math.min(math.max(math.min(open[swLen], close[swLen]), zb + atr * 0.15), zb + atr)
+    dTop.push(zt)
+    dBot.push(zb)
+    dBar.push(bar_index)
+    dUse.push(false)
+    dBox.push(showZn ? box.new(bar_index - swLen, zt, bar_index, zb, cDem, 1, extend = extend.right, bgcolor = color.new(cDem, 85)) : na)
+    if dTop.size() > 5
+        f_endBox(dBox.shift())
+        dTop.shift()
+        dBot.shift()
+        dBar.shift()
+        dUse.shift()
+if not na(ph)
+    zt = high[swLen]
+    zb = math.max(math.min(math.max(open[swLen], close[swLen]), zt - atr * 0.15), zt - atr)
+    uTop.push(zt)
+    uBot.push(zb)
+    uBar.push(bar_index)
+    uUse.push(false)
+    uBox.push(showZn ? box.new(bar_index - swLen, zt, bar_index, zb, cSup, 1, extend = extend.right, bgcolor = color.new(cSup, 85)) : na)
+    if uTop.size() > 5
+        f_endBox(uBox.shift())
+        uTop.shift()
+        uBot.shift()
+        uBar.shift()
+        uUse.shift()
+
+// toote hue zones hatao (box wahin ruk jaata hai)
+if dTop.size() > 0
+    for i = dTop.size() - 1 to 0
+        if close < dBot.get(i)
+            f_endBox(dBox.remove(i))
+            dTop.remove(i)
+            dBot.remove(i)
+            dBar.remove(i)
+            dUse.remove(i)
+if uTop.size() > 0
+    for i = uTop.size() - 1 to 0
+        if close > uTop.get(i)
+            f_endBox(uBox.remove(i))
+            uTop.remove(i)
+            uBot.remove(i)
+            uBar.remove(i)
+            uUse.remove(i)
+
+// Reaction: wick zone mein, close wapas zone ke bahar (rejection candle)
+int   zbI = -1
+float zbT = na
+float zbB = na
+bool  zbSw = false
+if dTop.size() > 0
+    for i = dTop.size() - 1 to 0
+        t = dTop.get(i)
+        if bar_index > dBar.get(i) and not dUse.get(i) and low <= t and close > t and close > open
+            zbI  := i
+            zbT  := t
+            zbB  := dBot.get(i)
+            zbSw := low < zbB
+            break
+int   zsI = -1
+float zsT = na
+float zsB = na
+bool  zsSw = false
+if uTop.size() > 0
+    for i = uTop.size() - 1 to 0
+        b = uBot.get(i)
+        if bar_index > uBar.get(i) and not uUse.get(i) and high >= b and close < b and close < open
+            zsI  := i
+            zsT  := uTop.get(i)
+            zsB  := b
+            zsSw := high > zsT
+            break
 
 // ───────────── Setup state ─────────────
 var int   bState  = 0      // 0 = kuch nahi, 1 = sweep, 2 = BOS (retrace ka wait)
@@ -208,7 +313,10 @@ float sZt = na
 float sZb = na
 string sZn = ""
 
-if bState == 2 and bar_index > bArmBar
+useSB = mode != "Zone Reaction"
+useZn = mode != "Sweep + BOS"
+
+if useSB and bState == 2 and bar_index > bArmBar
     rng   = bLegHi - bSwLow
     f618  = bLegHi - rng * 0.618
     f65   = bLegHi - rng * 0.65
@@ -241,7 +349,7 @@ if bState == 2 and bar_index > bArmBar
         else if not trig
             bLegHi := math.max(bLegHi, high)
 
-if sState == 2 and bar_index > sArmBar
+if useSB and sState == 2 and bar_index > sArmBar
     rng   = sSwHigh - sLegLo
     f618  = sLegLo + rng * 0.618
     f786  = sLegLo + rng * 0.786
@@ -272,6 +380,48 @@ if sState == 2 and bar_index > sArmBar
             sState := 0
         else if not trig
             sLegLo := math.min(sLegLo, low)
+
+// Zone reaction signals (score: trend · EMA stack · zone sweep · HTF level · RSI · volume · volatility · 4H+D bias · MACD)
+if useZn and zbI >= 0 and not buySig
+    sc = 0
+    sc += (close > ema200 and ema50 > ema200) ? 1 : 0
+    sc += (ema9 > ema21 and ema21 > ema34 and ema34 > ema50) ? 1 : 0
+    sc += zbSw ? 1 : 0
+    sc += f_nearLevel(low) ? 1 : 0
+    sc += (rsi > 40 and rsi < 70 and rsi > rsi[1]) ? 1 : 0
+    sc += volSpike ? 1 : 0
+    sc += volatOk ? 1 : 0
+    sc += (b4H == 1 and bD == 1) ? 1 : 0
+    sc += useMacd and macdH > macdH[1] ? 1 : 0
+    if sc >= minScore and cool and sessOk and tDir == 0 and barstate.isconfirmed
+        buySig := true
+        bScore := sc
+        bSL    := math.min(zbB, low) - atr * 0.1
+        bTP    := close + (close - bSL) * rr
+        bZt    := zbT
+        bZb    := zbB
+        bZn    := "Demand"
+        dUse.set(zbI, true)
+if useZn and zsI >= 0 and not sellSig and not buySig
+    sc = 0
+    sc += (close < ema200 and ema50 < ema200) ? 1 : 0
+    sc += (ema9 < ema21 and ema21 < ema34 and ema34 < ema50) ? 1 : 0
+    sc += zsSw ? 1 : 0
+    sc += f_nearLevel(high) ? 1 : 0
+    sc += (rsi < 60 and rsi > 30 and rsi < rsi[1]) ? 1 : 0
+    sc += volSpike ? 1 : 0
+    sc += volatOk ? 1 : 0
+    sc += (b4H == -1 and bD == -1) ? 1 : 0
+    sc += useMacd and macdH < macdH[1] ? 1 : 0
+    if sc >= minScore and cool and sessOk and tDir == 0 and barstate.isconfirmed
+        sellSig := true
+        sScore  := sc
+        sSL     := math.max(zsT, high) + atr * 0.1
+        sTP     := close - (sSL - close) * rr
+        sZt     := zsT
+        sZb     := zsB
+        sZn     := "Supply"
+        uUse.set(zsI, true)
 
 maxScore = useMacd ? 9 : 8
 
@@ -338,7 +488,7 @@ else if tDir == -1 and bar_index > lastSig
             lastEvent := why
 
 if tpHit
-    label.new(bar_index, tTP, "TP ✅ " + f_p(tTP), style = tDir == 1 ? label.style_label_down : label.style_label_up, color = #089981, textcolor = color.white, size = size.tiny)
+    label.new(bar_index, tTP, "TP ✅ " + f_p(tTP), style = tDir == 1 ? label.style_label_down : label.style_label_up, color = #089981, textcolor = color.white, size = size.small)
     alert("TP HIT ✅ " + syminfo.ticker + " @ " + f_p(tTP), alert.freq_once_per_bar)
     tDir := 0
 if slHit
@@ -346,11 +496,11 @@ if slHit
     isBE     = tSL == tEntry
     exitType := inProfit ? 2 : isBE ? 3 : 1
     txt = isBE ? "BE exit" : inProfit ? "Trail SL exit (profit) " : "SL ❌ "
-    label.new(bar_index, tSL, txt + f_p(tSL), style = tDir == 1 ? label.style_label_up : label.style_label_down, color = inProfit or isBE ? #2962FF : #F23645, textcolor = color.white, size = size.tiny)
+    label.new(bar_index, tSL, txt + f_p(tSL), style = tDir == 1 ? label.style_label_up : label.style_label_down, color = inProfit or isBE ? #2962FF : #F23645, textcolor = color.white, size = size.small)
     alert("SL HIT " + syminfo.ticker + " @ " + f_p(tSL) + (inProfit ? " (profit)" : isBE ? " (breakeven)" : " (loss)"), alert.freq_once_per_bar)
     tDir := 0
 if trailEv
-    label.new(bar_index, tSL, "SL → " + f_p(tSL) + " (" + lastEvent + ")", style = tDir == 1 ? label.style_label_up : label.style_label_down, color = color.new(#FF9800, 0), textcolor = color.white, size = size.tiny)
+    label.new(bar_index, tSL, "SL → " + f_p(tSL) + " (" + lastEvent + ")", style = tDir == 1 ? label.style_label_up : label.style_label_down, color = color.new(#FF9800, 0), textcolor = color.white, size = size.small)
     alert("TRAIL SL " + syminfo.ticker + " → " + f_p(tSL) + " (" + lastEvent + ")", alert.freq_once_per_bar_close)
 
 // ───────────── New signal output ─────────────
@@ -363,7 +513,7 @@ if buySig
     tRisk  := close - bSL
     tBE    := false
     txt = "BUY ▲\nZone " + f_p(bZt) + " – " + f_p(bZb) + " (" + bZn + ")\nEntry " + f_p(close) + "\nSL " + f_p(bSL) + "\nTP " + f_p(bTP) + "\nScore " + str.tostring(bScore) + "/" + str.tostring(maxScore)
-    label.new(bar_index, low, txt, yloc = yloc.belowbar, style = label.style_label_up, color = #089981, textcolor = color.white, size = f_size())
+    label.new(bar_index, low, txt, yloc = yloc.belowbar, style = label.style_label_up, color = #089981, textcolor = color.white, size = f_size(), textalign = text.align_left)
     alert("BUY " + syminfo.ticker + " @ " + f_p(close) + " | Zone " + f_p(bZt) + "–" + f_p(bZb) + " (" + bZn + ") | SL " + f_p(bSL) + " | TP " + f_p(bTP) + " | Score " + str.tostring(bScore), alert.freq_once_per_bar_close)
 if sellSig
     lastSig := bar_index
@@ -374,17 +524,17 @@ if sellSig
     tRisk  := sSL - close
     tBE    := false
     txt = "SELL ▼\nZone " + f_p(sZt) + " – " + f_p(sZb) + " (" + sZn + ")\nEntry " + f_p(close) + "\nSL " + f_p(sSL) + "\nTP " + f_p(sTP) + "\nScore " + str.tostring(sScore) + "/" + str.tostring(maxScore)
-    label.new(bar_index, high, txt, yloc = yloc.abovebar, style = label.style_label_down, color = #F23645, textcolor = color.white, size = f_size())
+    label.new(bar_index, high, txt, yloc = yloc.abovebar, style = label.style_label_down, color = #F23645, textcolor = color.white, size = f_size(), textalign = text.align_left)
     alert("SELL " + syminfo.ticker + " @ " + f_p(close) + " | Zone " + f_p(sZt) + "–" + f_p(sZb) + " (" + sZn + ") | SL " + f_p(sSL) + " | TP " + f_p(sTP) + " | Score " + str.tostring(sScore), alert.freq_once_per_bar_close)
 
-alertcondition(buySig, "BUY Signal", "1H BUY signal")
-alertcondition(sellSig, "SELL Signal", "1H SELL signal")
+alertcondition(buySig, "BUY Signal", "BUY signal")
+alertcondition(sellSig, "SELL Signal", "SELL signal")
 alertcondition(tpHit, "TP Hit", "Take Profit hit")
 alertcondition(slHit, "SL Hit", "Stop Loss hit")
 alertcondition(trailEv, "Trailing SL Shift", "Trailing SL shift hua")
 
 // ───────────── Bias Dashboard ─────────────
-var table dash = table.new(position.top_right, 2, 7, border_width = 1)
+var table dash = table.new(position.top_right, 2, 6, border_width = 1)
 f_bTxt(int b) => b == 1 ? "Bullish ▲" : b == -1 ? "Bearish ▼" : "Neutral"
 f_bCol(int b) => b == 1 ? #089981 : b == -1 ? #F23645 : color.gray
 if showDash and barstate.islast
@@ -396,6 +546,3 @@ if showDash and barstate.islast
     for i = 0 to 4
         table.cell(dash, 0, i + 1, tfs.get(i), text_color = #131722, bgcolor = color.white, text_size = size.small)
         table.cell(dash, 1, i + 1, f_bTxt(bs.get(i)), text_color = color.white, bgcolor = f_bCol(bs.get(i)), text_size = size.small)
-    if timeframe.period != "60"
-        table.cell(dash, 0, 6, "⚠", text_color = color.white, bgcolor = color.orange, text_size = size.small)
-        table.cell(dash, 1, 6, "1H chart par lagao", text_color = color.white, bgcolor = color.orange, text_size = size.small)
