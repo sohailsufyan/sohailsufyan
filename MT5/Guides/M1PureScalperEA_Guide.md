@@ -55,3 +55,32 @@ Needs a **hedging** account.
 - **Partial pair** (`InpUsePartialPair`): if the winner can't cover the whole loser, the winner closes and pays for only a PART of the loser's lot. The loss is cut step by step.
 - **Group exit**: the whole basket still closes at the net target with the giveback trail, or at the emergency `InpBasketMaxLossPct`.
 - `InpPairMinWinnerMult` (2x) stops the EA from pairing tiny profits on every tick.
+
+---
+
+## Setup #5 — Strategy #25 "Mulham 1-Candle" (Fresh BOS + Engulfed Candle)
+
+| Step | Logic in EA |
+|---|---|
+| 1. Fresh BOS (HTF, default M15) | HTF candle **body closes** through the latest swing high/low; 1–3 clean closes beyond it; price has never closed back through the level. |
+| 2. Engulfed candle POI | Inside the impulse leg, a strong pro-trend candle (body ≥ 0.6× HTF ATR) engulfs 1–3 small opposite candles. Their High/Low = the zone (drawn as a rectangle). |
+| 3. First tap only | Zone must be untouched since it formed. First tap marks it **TAPPED**; valid for `InpS5TapValidMins`. Used once, then deleted. An M1 close through the far side kills the zone. |
+| 4. LTF trigger (M1) | **MSS**: first M1 body close through the latest counter swing, **or** **engulfing** M1 candle rejecting the zone. |
+| Risk | SL beyond zone extreme + buffer; TP = `InpS5TargetRR` (3.0) in SL/TP mode; BE + trail handled by the normal smart management. Comment `Strat_25_Mulham_1Candle`. |
+
+Preset: `M1Scalper_5_1Candle_BOS_Only.set`. Use M15 zones on an M1 chart (H1 zones for M5).
+
+## Instant entry / no position limit
+
+- `InpCooldownMinutes = 0`, `InpMaxPositions = 0` (no limit), `InpOneTradeAtATime = false`.
+- Hedge mode: once a trade is **locked in profit** (SL moved to/through entry), it leaves the recovery basket and a **new setup can open immediately**. Only one *unlocked* (at-risk) basket exists at a time, so recovery math stays correct.
+
+## Max Drawdown Guard
+
+| Input | Meaning |
+|---|---|
+| `InpMaxDDPct` (30) | If equity falls X% below its peak → close all EA trades on this chart and stop new entries. 0 = off. |
+| `InpMaxDDMoney` (0) | Same, in account currency. Whichever hits first. |
+| `InpDDResumeNextDay` (true) | Resume next day with a fresh peak; false = stay stopped until the EA is reloaded. |
+
+HUD shows current DD, limit, peak equity and `<<< STOPPED >>>` when triggered.

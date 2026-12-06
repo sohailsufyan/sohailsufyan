@@ -98,6 +98,11 @@ input double           InpAutoSlip_ATR       = 0.15;  // Auto: max slippage (x A
 input double           InpAutoBE_ATR         = 0.10;  // Auto: BE + commission buffer (x ATR)
 input double           InpAutoEQTol_ATR      = 0.10;  // Auto: equal highs/lows tolerance (x ATR)
 
+input group "=== Max Drawdown Guard ==="
+input double           InpMaxDDPct           = 30.0;  // Max DD %: equity X% below peak -> close all + stop (0 = off)
+input double           InpMaxDDMoney         = 0.0;   // Max DD in money (0 = off), whichever hits first
+input bool             InpDDResumeNextDay    = true;  // Resume trading next day (false = stay stopped till EA reload)
+
 input group "=== Spread & Session ==="
 input bool             InpAutoSpread         = true;  // Auto max spread by symbol class (Gold/Silver/FX/Index)
 input int              InpMaxSpreadPoints    = 25;    // Manual max spread (points) if auto OFF (0 = no limit)
@@ -114,9 +119,9 @@ input bool             InpAutoSwitchToM1     = true;  // Switch chart to M1 auto
 input bool             InpCrypto24x7         = true;  // Crypto (BTC/ETH...): ignore killzone filter (24/7 market)
 input double           InpCryptoSpreadATR    = 0.35;  // Crypto auto max spread (x M1 ATR)
 input double           InpOtherSpreadATR     = 0.20;  // Indices/others auto max spread (x M1 ATR)
-input bool             InpOneTradeAtATime    = true;  // One open trade at a time
-input int              InpMaxPositions       = 2;     // Max positions if not one-at-a-time
-input int              InpCooldownMinutes    = 1;     // Cooldown after entry / exit (minutes)
+input bool             InpOneTradeAtATime    = false; // One open trade at a time (false = no limit)
+input int              InpMaxPositions       = 0;     // Max positions (0 = NO LIMIT)
+input int              InpCooldownMinutes    = 0;     // Cooldown after entry / exit (minutes, 0 = instant)
 input int              InpMaxTradesPerDay    = 0;     // Max trades per day (0 = unlimited)
 
 input group "=== Setup Toggles ==="
@@ -156,6 +161,24 @@ input ENUM_TIMEFRAMES  InpSRTF               = PERIOD_M15; // S/R timeframe (M5 
 input int              InpSRLookback         = 60;    // S/R bars scanned
 input double           InpLevelTolATR        = 0.3;   // Level touch tolerance (x ATR)
 input double           InpMarubozuBodyRatio  = 0.8;   // Marubozu min body/range ratio
+
+input group "=== Setup #5: 1-Candle Fresh BOS + Engulfed Candle ==="
+input bool             InpUseSetup5          = true;          // #5 HTF fresh BOS + engulfed-candle POI + LTF MSS/engulf
+input ENUM_TIMEFRAMES  InpS5HTF              = PERIOD_M15;    // Zone timeframe (M15 for M1 chart, H1 for M5)
+input int              InpS5Lookback         = 100;           // HTF bars scanned for a fresh BOS
+input int              InpS5SwingStrength    = 2;             // HTF swing strength for the broken level
+input int              InpS5StructLookback   = 30;            // Bars before the break searched for the swing
+input int              InpS5MinCleanCloses   = 1;             // Min body closes beyond level in first 3 candles (1-3)
+input int              InpS5MaxEngulfed      = 3;             // Max small candles engulfed (1-3)
+input double           InpS5MinEngulfBodyATR = 0.6;           // Engulfing candle min body (x HTF ATR)
+input int              InpS5TapValidMins     = 120;           // Minutes a tapped zone stays tradeable
+input bool             InpS5UseMSS           = true;          // Trigger A: LTF market structure shift
+input bool             InpS5UseEngulf        = true;          // Trigger B: nested LTF engulfing
+input double           InpS5TargetRR         = 3.0;           // TP RR for #5 (normal SL/TP mode)
+input double           InpS5MaxSL_ATR        = 12.0;          // Max SL for #5 (x M1 ATR) - HTF zones are wider
+input string           InpS5Comment          = "Strat_25_Mulham_1Candle"; // Order comment for #5
+input color            InpS5BuyColor         = C'20,90,70';   // #5 buy zone colour
+input color            InpS5SellColor        = C'100,60,20';  // #5 sell zone colour
 
 input group "=== HUD ==="
 input bool             InpShowHUD            = true;  // Show Comment() HUD
@@ -200,6 +223,8 @@ int       g_prevCount = 0;
 int       g_tradesToday = 0;
 int       g_dayOfYear = -1;
 string    g_lastSignal = "none yet";
+double    g_peakEq     = 0.0;    // equity peak for max-DD guard
+bool      g_ddHalt     = false;  // max DD hit -> no new trades
 string    g_gate       = "-";
 ENUM_ORDER_TYPE_FILLING g_filling = ORDER_FILLING_FOK;
 
@@ -219,6 +244,26 @@ struct SBasket
    double            lastLot;
   };
 SBasket g_bk;
+
+//--- Setup #5 engulfed-candle zones
+struct SZone5
+  {
+   bool              valid;
+   double            top;
+   double            bottom;
+   datetime          time;       // first engulfed candle time (id)
+   double            level;      // broken structure level
+   bool              tapped;
+   datetime          tapTime;
+  };
+SZone5   g_s5Buy;
+SZone5   g_s5Sell;
+datetime g_s5UsedBuy  = 0;
+datetime g_s5UsedSell = 0;
+datetime g_lastS5     = 0;
+int      g_hATR5      = INVALID_HANDLE;
+bool     g_isS5       = false;   // current execution comes from setup #5
+string   g_curComment = "";
 
 //+------------------------------------------------------------------+
 //| Init / Deinit                                                    |
@@ -249,6 +294,22 @@ int OnInit()
 
    g_hATR = iATR(_Symbol, PERIOD_M1, InpATRPeriod);
    g_hEMA = iMA(_Symbol, PERIOD_M1, InpEMAPeriod, 0, MODE_EMA, PRICE_CLOSE);
+   if(PeriodSeconds(InpS5HTF) <= PeriodSeconds(PERIOD_M1))
+     {
+      Print("M1PS: Setup #5 zone timeframe must be higher than M1.");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+   g_hATR5 = iATR(_Symbol, InpS5HTF, 14);
+   if(g_hATR5 == INVALID_HANDLE)
+     {
+      Print("M1PS: failed to create setup #5 ATR handle, error ", GetLastError());
+      return(INIT_FAILED);
+     }
+   ZeroMemory(g_s5Buy);
+   ZeroMemory(g_s5Sell);
+   g_curComment = InpComment;
+   g_peakEq     = AccountInfoDouble(ACCOUNT_EQUITY);
+   g_ddHalt     = false;
    if(g_hATR == INVALID_HANDLE || g_hEMA == INVALID_HANDLE)
      {
       Print("M1PS: failed to create indicator handles, error ", GetLastError());
@@ -289,6 +350,9 @@ void OnDeinit(const int reason)
       IndicatorRelease(g_hATR);
    if(g_hEMA != INVALID_HANDLE)
       IndicatorRelease(g_hEMA);
+   if(g_hATR5 != INVALID_HANDLE)
+      IndicatorRelease(g_hATR5);
+   g_hATR5 = INVALID_HANDLE;
    g_hATR = INVALID_HANDLE;
    g_hEMA = INVALID_HANDLE;
    ObjectsDeleteAll(0, PFX);
@@ -307,6 +371,12 @@ void OnTick()
 
    DailyReset(tk.time);
    TrackExits();
+   if(CheckMaxDD())
+     {
+      if(IsVisualContext() && InpShowHUD)
+         HUD(tk);
+      return;
+     }
 
 //--- 1) tick-by-tick risk management (recovery basket + smart trailing)
    if(InpHedgeMode)
@@ -322,6 +392,17 @@ void OnTick()
    if(InpUseSetup4 && InpUseHTFSRLevels && IsNewBar(InpSRTF, g_lastSR))
       if(!ScanSR())
          g_lastSR = 0;
+
+   if(InpUseSetup5 && IsNewBar(InpS5HTF, g_lastS5))
+     {
+      if(!ScanZone5(true, g_s5Buy) || !ScanZone5(false, g_s5Sell))
+         g_lastS5 = 0;
+     }
+   if(InpUseSetup5)
+     {
+      UpdateZone5Tap(g_s5Buy, true, tk);
+      UpdateZone5Tap(g_s5Sell, false, tk);
+     }
 
 //--- 3) tick-level POI taps
    if(InpUseSetup1)
@@ -427,6 +508,60 @@ bool IsSwingLow(const MqlRates &r[], const int i, const int k, const int n)
    return(true);
   }
 
+//+------------------------------------------------------------------+
+//| Max drawdown guard: equity below peak by X% / money -> close all  |
+//+------------------------------------------------------------------+
+double CurrentDD()
+  {
+   return(MathMax(0.0, g_peakEq - AccountInfoDouble(ACCOUNT_EQUITY)));
+  }
+
+double CurrentDDPct()
+  {
+   return(g_peakEq > 0.0 ? CurrentDD() / g_peakEq * 100.0 : 0.0);
+  }
+
+void CloseAllMine()
+  {
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol ||
+         (ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic)
+         continue;
+      if(!trade.PositionClose(ticket))
+         PrintFormat("M1PS: max-DD close #%I64u failed: %u %s", ticket, trade.ResultRetcode(),
+                     trade.ResultRetcodeDescription());
+     }
+  }
+
+//--- returns true while the EA is halted (skip everything else this tick)
+bool CheckMaxDD()
+  {
+   double eq = AccountInfoDouble(ACCOUNT_EQUITY);
+   if(!g_ddHalt)
+     {
+      if(eq > g_peakEq)
+         g_peakEq = eq;
+      if(InpMaxDDPct <= 0.0 && InpMaxDDMoney <= 0.0)
+         return(false);
+      double dd = CurrentDD();
+      bool hit = (InpMaxDDPct > 0.0 && CurrentDDPct() >= InpMaxDDPct) ||
+                 (InpMaxDDMoney > 0.0 && dd >= InpMaxDDMoney);
+      if(!hit)
+         return(false);
+      g_ddHalt = true;
+      g_lastSignal = StringFormat("MAX DD HIT %.2f (%.1f%%) - closing all, trading stopped", dd, CurrentDDPct());
+      Print("M1PS: ", g_lastSignal);
+     }
+//--- halted: keep closing until flat (retries failed closes every tick)
+   if(CountPositions() > 0)
+      CloseAllMine();
+   if(CountPositions() == 0)
+      ResetBasket();
+   return(true);
+  }
+
 int CountPositions()
   {
    int cnt = 0;
@@ -460,6 +595,12 @@ void DailyReset(const datetime now)
      {
       g_dayOfYear   = dt.day_of_year;
       g_tradesToday = 0;
+      if(InpDDResumeNextDay && g_ddHalt)
+        {
+         g_ddHalt  = false;
+         g_peakEq  = AccountInfoDouble(ACCOUNT_EQUITY);
+         g_lastSignal = "Max DD halt cleared (new day)";
+        }
      }
   }
 
@@ -546,6 +687,11 @@ bool SpreadOK(const MqlTick &tk)
 
 bool CanOpen(const MqlTick &tk, string &why)
   {
+   if(g_ddHalt)
+     {
+      why = "MAX DD hit - stopped";
+      return(false);
+     }
    if(!SpreadOK(tk))
      {
       why = StringFormat("spread %.0f > %.0f", SpreadPoints(tk), MaxSpreadLimit());
@@ -556,11 +702,28 @@ bool CanOpen(const MqlTick &tk, string &why)
       why = "outside killzone";
       return(false);
      }
-   int maxPos = (InpOneTradeAtATime || InpHedgeMode) ? 1 : MathMax(1, InpMaxPositions);
-   if(CountPositions() >= maxPos)
+   if(InpHedgeMode)
      {
-      why = "position limit";
-      return(false);
+      //--- new signals allowed while older trades are locked in profit; never while a basket is open
+      if(CountBasketPositions() > 0)
+        {
+         why = "basket active";
+         return(false);
+        }
+      if(InpMaxPositions > 0 && CountPositions() >= InpMaxPositions)
+        {
+         why = "position limit";
+         return(false);
+        }
+     }
+   else
+     {
+      int maxPos = InpOneTradeAtATime ? 1 : InpMaxPositions;
+      if(maxPos > 0 && CountPositions() >= maxPos)
+        {
+         why = "position limit";
+         return(false);
+        }
      }
    datetime lastAct = (g_lastEntry > g_lastExit) ? g_lastEntry : g_lastExit;
    if(InpCooldownMinutes > 0 && lastAct > 0 && (long)(TimeCurrent() - lastAct) < (long)InpCooldownMinutes * 60)
@@ -1013,7 +1176,12 @@ double Dist(const int manualPoints, const double atrFrac)
    return(manualPoints * _Point);
   }
 double MinSLDist()  { return(Dist(InpMinSLPoints, InpAutoMinSL_ATR)); }
-double MaxSLDist()  { return(Dist(InpMaxSLPoints, InpAutoMaxSL_ATR)); }
+double MaxSLDist()
+  {
+   if(g_isS5 && g_atr > 0.0)
+      return(InpS5MaxSL_ATR * g_atr);
+   return(Dist(InpMaxSLPoints, InpAutoMaxSL_ATR));
+  }
 double SlipDist()   { return(Dist(InpMaxSlippagePoints, InpAutoSlip_ATR)); }
 
 //+------------------------------------------------------------------+
@@ -1026,6 +1194,10 @@ void EvaluateTriggers(const MqlTick &tk)
       ZeroMemory(g_poiBuy);
    if(g_poiSell.valid && g_r[1].close > g_poiSell.top)
       ZeroMemory(g_poiSell);
+   if(g_s5Buy.valid && g_r[1].close < g_s5Buy.bottom)
+      ZeroMemory(g_s5Buy);
+   if(g_s5Sell.valid && g_r[1].close > g_s5Sell.top)
+      ZeroMemory(g_s5Sell);
 
    for(int d = 0; d < 2; d++)
      {
@@ -1051,6 +1223,13 @@ void EvaluateTriggers(const MqlTick &tk)
             else
                if(InpUseSetup4 && Setup4(bull, sl, lvl))
                   name = "#4 Vol+Engulf @" + lvl;
+               else
+                  if(InpUseSetup5)
+                    {
+                     bool s5 = bull ? Setup5(g_s5Buy, true, sl, lvl) : Setup5(g_s5Sell, false, sl, lvl);
+                     if(s5)
+                        name = "#5 1-Candle " + lvl;
+                    }
       if(name == "")
          continue;
 
@@ -1061,8 +1240,26 @@ void EvaluateTriggers(const MqlTick &tk)
                                      TimeToString(tk.time, TIME_MINUTES));
          continue;
         }
-      if(Execute(bull, sl, name, tk))
+      g_isS5       = (StringFind(name, "#5") == 0);
+      g_curComment = g_isS5 ? InpS5Comment : InpComment;
+      bool done    = Execute(bull, sl, name, tk);
+      g_isS5       = false;
+      g_curComment = InpComment;
+      if(done)
         {
+         if(StringFind(name, "#5") == 0)
+           {
+            if(bull)
+              {
+               g_s5UsedBuy = g_s5Buy.time;
+               ZeroMemory(g_s5Buy);
+              }
+            else
+              {
+               g_s5UsedSell = g_s5Sell.time;
+               ZeroMemory(g_s5Sell);
+              }
+           }
          if(name == "#1 POI+IFVG")
            {
             if(bull)
@@ -1123,7 +1320,8 @@ bool Execute(const bool bull, double sl, const string name, const MqlTick &sig)
       risk = minDist;
       sl   = bull ? entry - risk : entry + risk;
      }
-   double tp = bull ? entry + InpTargetRR * risk : entry - InpTargetRR * risk;
+   double rr = g_isS5 ? InpS5TargetRR : InpTargetRR;
+   double tp = bull ? entry + rr * risk : entry - rr * risk;
    sl = NormPrice(sl);
    tp = NormPrice(tp);
 
@@ -1132,8 +1330,8 @@ bool Execute(const bool bull, double sl, const string name, const MqlTick &sig)
       return(false);
    trade.SetDeviationInPoints((ulong)MathMax(1.0, MathRound(SlipDist() / _Point)));
 
-   bool ok = bull ? trade.Buy(lots, _Symbol, entry, sl, tp, InpComment)
-                  : trade.Sell(lots, _Symbol, entry, sl, tp, InpComment);
+   bool ok = bull ? trade.Buy(lots, _Symbol, entry, sl, tp, g_curComment)
+                  : trade.Sell(lots, _Symbol, entry, sl, tp, g_curComment);
    uint rc = trade.ResultRetcode();
    if(!ok || (rc != TRADE_RETCODE_DONE && rc != TRADE_RETCODE_PLACED))
      {
@@ -1361,8 +1559,11 @@ void HUD(const MqlTick &tk)
    s += StringFormat("Session: %s   (server GMT%+d%s)\n", !SessionFilterActive() ? "filter OFF (24/7)" :
                      (sess == "" ? "CLOSED (no killzone)" : sess + " [ACTIVE]"), GMTOffsetHours(),
                      (InpAutoGMTOffset && MQLInfoInteger(MQL_TESTER) == 0) ? " auto" : " manual");
-   s += StringFormat("Setups: #1 POI+IFVG %s | #2 Sweep+CISD %s | #3 IRS %s | #4 Vol+Engulf %s\n",
-                     OnOff(InpUseSetup1), OnOff(InpUseSetup2), OnOff(InpUseSetup3), OnOff(InpUseSetup4));
+   s += StringFormat("Setups: #1 POI+IFVG %s | #2 Sweep+CISD %s | #3 IRS %s | #4 Vol+Engulf %s | #5 1-Candle %s\n",
+                     OnOff(InpUseSetup1), OnOff(InpUseSetup2), OnOff(InpUseSetup3), OnOff(InpUseSetup4),
+                     OnOff(InpUseSetup5));
+   if(InpUseSetup5)
+      s += StringFormat("#5 %s zone  Buy: %s | Sell: %s\n", EnumToString(InpS5HTF), Zone5Text(g_s5Buy), Zone5Text(g_s5Sell));
    if(InpUseSetup1)
       s += StringFormat("%s POI  Buy: %s | Sell: %s\n", EnumToString(InpPOITF), POIText(g_poiBuy), POIText(g_poiSell));
    s += StringFormat("ATR %s (auto-scale %s) | EMA%d %s | VWAP %s\n", DoubleToString(g_atr, _Digits), OnOff(InpAutoScale), InpEMAPeriod,
@@ -1371,8 +1572,13 @@ void HUD(const MqlTick &tk)
       s += BasketText();
    s += StringFormat("Smart exit: partial-book %s (%.0f%%) | pair-close %s | partial-pair %s\n",
                      OnOff(InpUsePartialBook), InpPartialBookPct, OnOff(InpUsePairClose), OnOff(InpUsePartialPair));
-   s += StringFormat("Positions: %d | Trades today: %d/%d | Gate: %s\n", CountPositions(), g_tradesToday,
-                     InpMaxTradesPerDay, ready ? "READY" : why);
+   s += StringFormat("Max DD: %.2f (%.1f%%) / limit %s%s   peak equity %.2f%s\n", CurrentDD(), CurrentDDPct(),
+                     InpMaxDDPct > 0.0 ? DoubleToString(InpMaxDDPct, 1) + "%" : "off",
+                     InpMaxDDMoney > 0.0 ? " or " + DoubleToString(InpMaxDDMoney, 2) : "", g_peakEq,
+                     g_ddHalt ? "  <<< STOPPED >>>" : "");
+   s += StringFormat("Positions: %d (no limit=%s) | Trades today: %d/%s | Gate: %s\n", CountPositions(),
+                     InpMaxPositions <= 0 ? "yes" : "no", g_tradesToday,
+                     InpMaxTradesPerDay <= 0 ? "unlimited" : IntegerToString(InpMaxTradesPerDay), ready ? "READY" : why);
    s += "Last signal: " + g_lastSignal;
    Comment(s);
   }
@@ -1406,6 +1612,15 @@ void DrawPOIs(const datetime now)
       ObjectDelete(0, PFX + "ZONE_HI");
       ObjectDelete(0, PFX + "ZONE_LO");
      }
+   datetime tEnd5 = now + PeriodSeconds(InpS5HTF) * 2;
+   if(g_s5Buy.valid)
+      DrawRect(PFX + "S5_BUY", g_s5Buy.time, g_s5Buy.top, tEnd5, g_s5Buy.bottom, InpS5BuyColor);
+   else
+      ObjectDelete(0, PFX + "S5_BUY");
+   if(g_s5Sell.valid)
+      DrawRect(PFX + "S5_SELL", g_s5Sell.time, g_s5Sell.top, tEnd5, g_s5Sell.bottom, InpS5SellColor);
+   else
+      ObjectDelete(0, PFX + "S5_SELL");
    datetime tEnd = now + PeriodSeconds(InpPOITF) * 2;
    if(g_poiBuy.valid)
       DrawRect(PFX + "POI_BUY", g_poiBuy.time, g_poiBuy.top, tEnd, g_poiBuy.bottom, InpDemandColor);
@@ -1511,8 +1726,7 @@ void RebuildBasket()
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
       ulong ticket = PositionGetTicket(i);
-      if(ticket == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol ||
-         (ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic)
+      if(ticket == 0 || !IsBasketPos())
          continue;
       datetime t   = (datetime)PositionGetInteger(POSITION_TIME);
       bool     buy = ((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
@@ -1546,6 +1760,37 @@ void RebuildBasket()
    PrintFormat("M1PS: basket restored | %d positions | hedge level %d", cnt, g_bk.level);
   }
 
+//--- selected position belongs to this EA and is NOT yet locked in profit (SL beyond entry)
+bool IsLockedPos()
+  {
+   double sl = PositionGetDouble(POSITION_SL);
+   if(sl <= 0.0)
+      return(false);
+   double op = PositionGetDouble(POSITION_PRICE_OPEN);
+   bool buy  = ((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+   return(buy ? sl >= op : sl <= op);
+  }
+
+bool IsBasketPos()
+  {
+   if(PositionGetString(POSITION_SYMBOL) != _Symbol || (ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic)
+      return(false);
+   return(!IsLockedPos());
+  }
+
+int CountBasketPositions()
+  {
+   int c = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || !IsBasketPos())
+         continue;
+      c++;
+     }
+   return(c);
+  }
+
 void ResetBasket()
   {
    ZeroMemory(g_bk);
@@ -1562,8 +1807,7 @@ void BasketStats(int &cnt, double &profit, double &lots, bool &anySL)
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
       ulong ticket = PositionGetTicket(i);
-      if(ticket == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol ||
-         (ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic)
+      if(ticket == 0 || !IsBasketPos())
          continue;
       cnt++;
       profit += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
@@ -1578,8 +1822,7 @@ void CloseBasket(const string reason)
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
       ulong ticket = PositionGetTicket(i);
-      if(ticket == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol ||
-         (ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic)
+      if(ticket == 0 || !IsBasketPos())
          continue;
       if(!trade.PositionClose(ticket))
          PrintFormat("M1PS: basket close #%I64u failed %u", ticket, trade.ResultRetcode());
@@ -1587,7 +1830,7 @@ void CloseBasket(const string reason)
    g_bk.closing = true;
    g_lastSignal = "Basket closed: " + reason;
    Print("M1PS: ", g_lastSignal);
-   if(CountPositions() == 0)
+   if(CountBasketPositions() == 0)
       ResetBasket();
   }
 
@@ -1608,8 +1851,8 @@ bool ExecuteHedgeEntry(const bool bull, const double risk, const string name, co
       return(false);
      }
    trade.SetDeviationInPoints((ulong)MathMax(1.0, MathRound(SlipDist() / _Point)));
-   bool ok = bull ? trade.Buy(lots, _Symbol, 0.0, 0.0, 0.0, InpComment)
-                  : trade.Sell(lots, _Symbol, 0.0, 0.0, 0.0, InpComment);
+   bool ok = bull ? trade.Buy(lots, _Symbol, 0.0, 0.0, 0.0, g_curComment)
+                  : trade.Sell(lots, _Symbol, 0.0, 0.0, 0.0, g_curComment);
    uint rc = trade.ResultRetcode();
    if(!ok || (rc != TRADE_RETCODE_DONE && rc != TRADE_RETCODE_PLACED))
      {
@@ -1783,8 +2026,7 @@ bool SmartPairExit()
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
       ulong ticket = PositionGetTicket(i);
-      if(ticket == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol ||
-         (ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic)
+      if(ticket == 0 || !IsBasketPos())
          continue;
       double pr = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
       if(pr > wP)
@@ -1843,8 +2085,7 @@ double NetAtPrice(const double x)
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
       ulong ticket = PositionGetTicket(i);
-      if(ticket == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol ||
-         (ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic)
+      if(ticket == 0 || !IsBasketPos())
          continue;
       double op  = PositionGetDouble(POSITION_PRICE_OPEN);
       double vol = PositionGetDouble(POSITION_VOLUME);
@@ -1887,5 +2128,226 @@ string BasketText()
    string line2 = StringFormat("Zone: %s - %s | %s\n", DoubleToString(g_bk.zoneLo, _Digits),
                                DoubleToString(g_bk.zoneHi, _Digits), state);
    return(line1 + line2);
+  }
+//+------------------------------------------------------------------+
+
+//+------------------------------------------------------------------+
+//| Setup #5: "1-Candle" fresh BOS + engulfed candle POI             |
+//|  Step 1  HTF candle body closes through a recent swing (BOS),    |
+//|          1-3 clean body closes beyond, never closed back.        |
+//|  Step 2  Inside the impulse leg, 1-3 small opposite candles      |
+//|          engulfed by a strong candle -> their High/Low = zone.   |
+//|  Step 3  First tap of the untouched zone (single use).           |
+//|  Step 4  LTF trigger: MSS body close OR pro-trend engulfing.     |
+//+------------------------------------------------------------------+
+string Zone5Text(const SZone5 &z)
+  {
+   if(!z.valid)
+      return("none");
+   return(StringFormat("%s-%s %s", DoubleToString(z.bottom, _Digits), DoubleToString(z.top, _Digits),
+                       z.tapped ? "[TAPPED]" : "[waiting]"));
+  }
+
+bool ScanZone5(const bool bull, SZone5 &z)
+  {
+   if(z.valid && z.tapped)
+      return(true); // keep the active tapped zone
+   MqlRates p[];
+   ArraySetAsSeries(p, true);
+   int n = CopyRates(_Symbol, InpS5HTF, 0, InpS5Lookback + InpS5StructLookback + 10, p);
+   if(n < 30)
+      return(false);
+   double ab[];
+   ArraySetAsSeries(ab, true);
+   if(CopyBuffer(g_hATR5, 0, 1, 1, ab) != 1 || ab[0] <= 0.0)
+      return(false);
+   double atr5 = ab[0];
+   datetime used = bull ? g_s5UsedBuy : g_s5UsedSell;
+   int k = MathMax(1, InpS5SwingStrength);
+   int maxB = MathMin(InpS5Lookback, n - InpS5StructLookback - k - 2);
+
+   for(int b = 1; b <= maxB; b++)
+     {
+      //--- Step 1: b = first candle whose BODY closes beyond the latest swing
+      int sw = -1;
+      for(int s = b + 1; s <= b + InpS5StructLookback && s + k < n; s++)
+        {
+         if(bull ? IsSwingHigh(p, s, k, n) : IsSwingLow(p, s, k, n))
+           {
+            sw = s;
+            break;
+           }
+        }
+      if(sw < 0)
+         continue;
+      double lvl = bull ? p[sw].high : p[sw].low;
+      if(bull ? (p[b].close <= lvl || p[b + 1].close > lvl) : (p[b].close >= lvl || p[b + 1].close < lvl))
+         continue;
+      //--- the swing must not have been broken by a body close earlier (old structure)
+      bool old = false;
+      for(int j = b + 1; j < sw; j++)
+         if(bull ? (p[j].close > lvl) : (p[j].close < lvl))
+           {
+            old = true;
+            break;
+           }
+      if(old)
+         continue;
+      //--- momentum: clean body closes beyond the level in the first 1-3 candles
+      int clean = 0;
+      for(int j = b; j >= MathMax(1, b - 2); j--)
+         if(bull ? (p[j].close > lvl) : (p[j].close < lvl))
+            clean++;
+      if(clean < MathMax(1, MathMin(3, InpS5MinCleanCloses)))
+         continue;
+      //--- fresh: no body close back through the level since the break
+      bool failed = false;
+      for(int j = b - 1; j >= 1; j--)
+         if(bull ? (p[j].close < lvl) : (p[j].close > lvl))
+           {
+            failed = true;
+            break;
+           }
+      if(failed)
+         continue;
+
+      //--- impulse leg origin = extreme between the swing and the break
+      int L = b;
+      for(int j = b + 1; j < sw; j++)
+         if(bull ? (p[j].low < p[L].low) : (p[j].high > p[L].high))
+            L = j;
+
+      //--- Step 2: engulfing inside the leg (strong candle e engulfs 1-3 small opposite candles)
+      for(int e = MathMax(1, b - 2); e < L; e++)
+        {
+         double body = MathAbs(p[e].close - p[e].open);
+         bool   pro  = bull ? (p[e].close > p[e].open) : (p[e].close < p[e].open);
+         if(!pro || body < InpS5MinEngulfBodyATR * atr5)
+            continue;
+         for(int m = 1; m <= MathMax(1, MathMin(3, InpS5MaxEngulfed)); m++)
+           {
+            if(e + m >= n)
+               break;
+            bool   allOpp = true;
+            double gHi = p[e + 1].high, gLo = p[e + 1].low;
+            double bLo = MathMin(p[e + 1].open, p[e + 1].close), bHi = MathMax(p[e + 1].open, p[e + 1].close);
+            for(int q = e + 1; q <= e + m; q++)
+              {
+               bool opp = bull ? (p[q].close < p[q].open) : (p[q].close > p[q].open);
+               if(!opp || MathAbs(p[q].close - p[q].open) >= body)
+                 {
+                  allOpp = false;
+                  break;
+                 }
+               gHi = MathMax(gHi, p[q].high);
+               gLo = MathMin(gLo, p[q].low);
+               bLo = MathMin(bLo, MathMin(p[q].open, p[q].close));
+               bHi = MathMax(bHi, MathMax(p[q].open, p[q].close));
+              }
+            if(!allOpp)
+               break;
+            bool engulfed = bull ? (p[e].close > gHi && p[e].open <= bLo)
+                                 : (p[e].close < gLo && p[e].open >= bHi);
+            if(!engulfed)
+               continue;
+            if(p[e + m].time == used)
+               continue;
+            //--- Step 3 precondition: zone untouched since the engulfing candle
+            bool touched = false;
+            for(int j = e - 1; j >= 1; j--)
+               if(bull ? (p[j].low <= gHi) : (p[j].high >= gLo))
+                 {
+                  touched = true;
+                  break;
+                 }
+            if(touched)
+               continue;
+            z.valid   = true;
+            z.top     = gHi;
+            z.bottom  = gLo;
+            z.time    = p[e + m].time;
+            z.level   = lvl;
+            z.tapped  = false;
+            z.tapTime = 0;
+            return(true);
+           }
+        }
+     }
+   ZeroMemory(z);
+   return(true);
+  }
+
+void UpdateZone5Tap(SZone5 &z, const bool bull, const MqlTick &tk)
+  {
+   if(!z.valid)
+      return;
+   if(!z.tapped && (bull ? tk.bid <= z.top : tk.bid >= z.bottom))
+     {
+      z.tapped  = true;
+      z.tapTime = tk.time;
+      g_lastSignal = StringFormat("#5 %s zone FIRST TAP %s", bull ? "buy" : "sell", TimeToString(tk.time, TIME_MINUTES));
+     }
+   if(z.tapped && (long)(tk.time - z.tapTime) > (long)InpS5TapValidMins * 60)
+      ZeroMemory(z);
+  }
+
+bool Setup5(SZone5 &z, const bool bull, double &sl, string &how)
+  {
+   if(!z.valid || !z.tapped)
+      return(false);
+   int n = ArraySize(g_r);
+   if(n < 40)
+      return(false);
+//--- price must be reacting inside / at the zone recently
+   bool inZone = false;
+   for(int j = 1; j <= 5; j++)
+      if(bull ? (g_r[j].low <= z.top) : (g_r[j].high >= z.bottom))
+        {
+         inZone = true;
+         break;
+        }
+   if(!inZone)
+      return(false);
+   bool dir = bull ? (g_r[1].close > g_r[1].open) : (g_r[1].close < g_r[1].open);
+   if(!dir)
+      return(false);
+
+   bool fire = false;
+//--- Option A: LTF MSS - first body close through the latest counter-trend swing
+   if(InpS5UseMSS)
+     {
+      int k = 2;
+      for(int s = 2; s <= 30 && s + k < n; s++)
+        {
+         if(!(bull ? IsSwingHigh(g_r, s, k, n) : IsSwingLow(g_r, s, k, n)))
+            continue;
+         double lv = bull ? g_r[s].high : g_r[s].low;
+         bool brk  = bull ? (g_r[1].close > lv && g_r[2].close <= lv) : (g_r[1].close < lv && g_r[2].close >= lv);
+         if(brk)
+           {
+            fire = true;
+            how  = "MSS";
+           }
+         break; // only the most recent swing counts
+        }
+     }
+//--- Option B: nested LTF engulfing rejecting the zone
+   if(!fire && InpS5UseEngulf)
+     {
+      double rng  = g_r[1].high - g_r[1].low;
+      double body = MathAbs(g_r[1].close - g_r[1].open);
+      bool engulf = bull ? (g_r[2].close < g_r[2].open && g_r[1].close >= g_r[2].open && g_r[1].open <= g_r[2].close)
+                         : (g_r[2].close > g_r[2].open && g_r[1].close <= g_r[2].open && g_r[1].open >= g_r[2].close);
+      if(engulf && rng > 0.0 && body / rng >= 0.6)
+        {
+         fire = true;
+         how  = "Engulf";
+        }
+     }
+   if(!fire)
+      return(false);
+//--- SL just beyond the HTF engulfed-candle zone extreme
+   sl = bull ? z.bottom - SLBuffer() : z.top + SLBuffer();
+   return(true);
   }
 //+------------------------------------------------------------------+
