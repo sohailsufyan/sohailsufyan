@@ -87,6 +87,9 @@ input int              InpNYEndGMT           = 15;    // New York killzone end (
 input bool             InpAutoGMTOffset      = true;  // Auto-detect broker GMT offset (live/demo only)
 input int              InpServerGMTOffset    = 2;     // Broker server GMT offset (used in Tester / if auto OFF)
 input bool             InpAutoSwitchToM1     = true;  // Switch chart to M1 automatically (not in Tester)
+input bool             InpCrypto24x7         = true;  // Crypto (BTC/ETH...): ignore killzone filter (24/7 market)
+input double           InpCryptoSpreadATR    = 0.35;  // Crypto auto max spread (x M1 ATR)
+input double           InpOtherSpreadATR     = 0.20;  // Indices/others auto max spread (x M1 ATR)
 input bool             InpOneTradeAtATime    = true;  // One open trade at a time
 input int              InpMaxPositions       = 2;     // Max positions if not one-at-a-time
 input int              InpCooldownMinutes    = 3;     // Cooldown after entry / exit (minutes)
@@ -441,6 +444,20 @@ string SessionName(const datetime now)
    return("");
   }
 
+//--- crypto detection by symbol name
+bool IsCrypto()
+  {
+   string sym = _Symbol;
+   StringToUpper(sym);
+   string tags[] = {"BTC", "ETH", "XRP", "SOL", "LTC", "BNB", "ADA", "DOGE", "DOT", "AVAX", "LINK", "CRYPTO", "BITCOIN"};
+   for(int i = 0; i < ArraySize(tags); i++)
+      if(StringFind(sym, tags[i]) >= 0)
+         return(true);
+   return(false);
+  }
+
+bool SessionFilterActive() { return(InpUseSessionFilter && !(InpCrypto24x7 && IsCrypto())); }
+
 //--- max allowed spread in points (0 = no limit)
 double MaxSpreadLimit()
   {
@@ -457,8 +474,10 @@ double MaxSpreadLimit()
       double pip = (_Digits == 3 || _Digits == 5) ? 10.0 * _Point : _Point;
       return(1.5 * pip / _Point);                 // FX majors: 1.5 pips
      }
+   if(IsCrypto())
+      return(g_atr > 0.0 ? InpCryptoSpreadATR * g_atr / _Point : 0.0);  // Crypto: wide spreads
    if(g_atr > 0.0)
-      return(0.20 * g_atr / _Point);              // Indices / others: 20% of M1 ATR
+      return(InpOtherSpreadATR * g_atr / _Point);  // Indices / others
    return(0.0);
   }
 
@@ -475,7 +494,7 @@ bool CanOpen(const MqlTick &tk, string &why)
       why = StringFormat("spread %.0f > %.0f", SpreadPoints(tk), MaxSpreadLimit());
       return(false);
      }
-   if(InpUseSessionFilter && SessionName(tk.time) == "")
+   if(SessionFilterActive() && SessionName(tk.time) == "")
      {
       why = "outside killzone";
       return(false);
@@ -1268,7 +1287,7 @@ void HUD(const MqlTick &tk)
    string s = "=== M1 PURE SCALPER (EDUCATIONAL) ===\n";
    s += StringFormat("Spread: %.0f / %.0f pts%s [%s]   Filling: %s\n", SpreadPoints(tk), MaxSpreadLimit(),
                      InpAutoSpread ? " (auto)" : "", SpreadOK(tk) ? "OK" : "WIDE", EnumToString(g_filling));
-   s += StringFormat("Session: %s   (server GMT%+d%s)\n", !InpUseSessionFilter ? "filter OFF" :
+   s += StringFormat("Session: %s   (server GMT%+d%s)\n", !SessionFilterActive() ? "filter OFF (24/7)" :
                      (sess == "" ? "CLOSED (no killzone)" : sess + " [ACTIVE]"), GMTOffsetHours(),
                      (InpAutoGMTOffset && MQLInfoInteger(MQL_TESTER) == 0) ? " auto" : " manual");
    s += StringFormat("Setups: #1 POI+IFVG %s | #2 Sweep+CISD %s | #3 IRS %s | #4 Vol+Engulf %s\n",

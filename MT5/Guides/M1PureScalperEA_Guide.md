@@ -20,7 +20,8 @@ Set `InpAutoScale=false` to use the manual point inputs instead.
 | Gold (XAU/GOLD) | 0.35 price units |
 | Silver (XAG) | 0.035 |
 | Forex | 1.5 pips |
-| Indices / others | 20% of M1 ATR |
+| Crypto (BTC, ETH, ...) | 35% of M1 ATR (`InpCryptoSpreadATR`); killzone filter skipped (`InpCrypto24x7`) |
+| Indices / others | 20% of M1 ATR (`InpOtherSpreadATR`) |
 Set `InpAutoSpread=false` to use the manual `InpMaxSpreadPoints`.
 
 ## Triggers (`#1 || #2 || #3 || #4`, each can be switched on/off)
