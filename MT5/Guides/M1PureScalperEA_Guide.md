@@ -9,6 +9,11 @@
 4. Killzones are in **GMT** (London 07-10, NY 12-15). Live/demo detects the broker GMT offset automatically. In the **Strategy Tester** set `InpServerGMTOffset` yourself (most brokers: 2 in winter, 3 in summer).
 5. Presets in `Presets/M1Scalper/`: `0_All_Setups` plus one file per trigger (`1_..4_..Only`) for testing each setup separately (Tester -> Inputs -> Load).
 
+## Any symbol (`InpAutoScale=true`)
+All point-based distances are converted to fractions of M1 ATR, so the same settings work on Gold (2 or 3 digits), FX, indices, crypto and silver:
+min SL 0.5 ATR, max SL 4 ATR, slippage 0.15 ATR, BE buffer 0.1 ATR, equal-highs tolerance 0.1 ATR, buffers 0.05 ATR.
+Set `InpAutoScale=false` to use the manual point inputs instead.
+
 ## Auto spread limit (`InpAutoSpread=true`)
 | Symbol | Max spread |
 |---|---|

@@ -12,3 +12,4 @@ InpLondonEndGMT=10
 InpNYStartGMT=12
 InpNYEndGMT=15
 InpServerGMTOffset=2
+InpAutoScale=true

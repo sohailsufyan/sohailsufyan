@@ -66,6 +66,14 @@ input int              InpTrailStepPoints    = 3;                // Min SL impro
 input int              InpMaxHoldMinutes     = 0;                // Close if not at BE after N min (0 = off)
 input string           InpComment            = "M1_Pure_Scalper";// Order comment
 
+input group "=== Any-Symbol Auto Scaling ==="
+input bool             InpAutoScale          = true;  // Scale all point inputs by M1 ATR (works on any symbol/digits)
+input double           InpAutoMinSL_ATR      = 0.5;   // Auto: min SL (x ATR)
+input double           InpAutoMaxSL_ATR      = 4.0;   // Auto: max SL (x ATR) - skip if wider
+input double           InpAutoSlip_ATR       = 0.15;  // Auto: max slippage (x ATR)
+input double           InpAutoBE_ATR         = 0.10;  // Auto: BE + commission buffer (x ATR)
+input double           InpAutoEQTol_ATR      = 0.10;  // Auto: equal highs/lows tolerance (x ATR)
+
 input group "=== Spread & Session ==="
 input bool             InpAutoSpread         = true;  // Auto max spread by symbol class (Gold/Silver/FX/Index)
 input int              InpMaxSpreadPoints    = 25;    // Manual max spread (points) if auto OFF (0 = no limit)
@@ -708,7 +716,7 @@ bool Setup1(SPOI &z, const bool bull, double &sl)
 bool Setup2(const bool bull, double &sl)
   {
    int n = ArraySize(g_r);
-   double tol = InpEQTolerancePoints * _Point;
+   double tol = Dist(InpEQTolerancePoints, InpAutoEQTol_ATR);
    for(int s = 2; s <= 3; s++)
      {
       if(s + InpEQLookback + 2 >= n || s + InpSweepLookback + 1 >= n)
@@ -919,7 +927,18 @@ bool Setup4(const bool bull, double &sl, string &lvlName)
    return(true);
   }
 
-double SLBuffer() { return(InpSLBufferPoints * _Point + InpSLBufferATR * g_atr); }
+double SLBuffer() { return(Dist(InpSLBufferPoints, 0.05) + InpSLBufferATR * g_atr); }
+
+//--- price distance: ATR-scaled in auto mode (any symbol), manual points otherwise
+double Dist(const int manualPoints, const double atrFrac)
+  {
+   if(InpAutoScale && g_atr > 0.0)
+      return(atrFrac * g_atr);
+   return(manualPoints * _Point);
+  }
+double MinSLDist()  { return(Dist(InpMinSLPoints, InpAutoMinSL_ATR)); }
+double MaxSLDist()  { return(Dist(InpMaxSLPoints, InpAutoMaxSL_ATR)); }
+double SlipDist()   { return(Dist(InpMaxSlippagePoints, InpAutoSlip_ATR)); }
 
 //+------------------------------------------------------------------+
 //| OR-logic trigger evaluation                                      |
@@ -1000,7 +1019,7 @@ bool Execute(const bool bull, double sl, const string name, const MqlTick &sig)
    double entry   = bull ? now.ask : now.bid;
    double sigPx   = bull ? sig.ask : sig.bid;
    double adverse = bull ? (entry - sigPx) : (sigPx - entry);
-   if(adverse / _Point > InpMaxSlippagePoints)
+   if(adverse > SlipDist())
      {
       g_lastSignal = name + " skipped: price ran beyond slippage limit";
       return(false);
@@ -1009,12 +1028,12 @@ bool Execute(const bool bull, double sl, const string name, const MqlTick &sig)
    double risk = bull ? entry - sl : sl - entry;
    if(risk <= 0.0)
       return(false);
-   if(risk < InpMinSLPoints * _Point)
+   if(risk < MinSLDist())
      {
-      risk = InpMinSLPoints * _Point;
+      risk = MinSLDist();
       sl   = bull ? entry - risk : entry + risk;
      }
-   if(InpMaxSLPoints > 0 && risk > InpMaxSLPoints * _Point)
+   if(MaxSLDist() > 0.0 && risk > MaxSLDist())
      {
       g_lastSignal = StringFormat("%s skipped: SL %.0f pts > max", name, risk / _Point);
       return(false);
@@ -1033,6 +1052,7 @@ bool Execute(const bool bull, double sl, const string name, const MqlTick &sig)
    double lots = CalcLots(bull, entry, risk);
    if(lots <= 0.0)
       return(false);
+   trade.SetDeviationInPoints((ulong)MathMax(1.0, MathRound(SlipDist() / _Point)));
 
    bool ok = bull ? trade.Buy(lots, _Symbol, entry, sl, tp, InpComment)
                   : trade.Sell(lots, _Symbol, entry, sl, tp, InpComment);
@@ -1054,7 +1074,7 @@ bool Execute(const bool bull, double sl, const string name, const MqlTick &sig)
                                lots, risk / _Point, slip, TimeToString(now.time, TIME_MINUTES));
    Print("M1PS: ", g_lastSignal);
 
-   if(slip > InpMaxSlippagePoints)
+   if(slip * _Point > SlipDist())
      {
       Print("M1PS: fill slippage exceeded limit.");
       if(InpCloseOnExcessSlip)
@@ -1145,7 +1165,7 @@ double MicroTrail(const bool isBuy, const double px)
    double candle = 0.0, atrC = 0.0;
    if(ArraySize(g_r) > 1)
      {
-      double cb = InpTrailCandleBuffer * _Point;
+      double cb = Dist(InpTrailCandleBuffer, 0.05);
       if(isBuy && g_r[1].low < px)
          candle = g_r[1].low - cb;
       if(!isBuy && g_r[1].high > px)
@@ -1169,7 +1189,7 @@ void ManagePositions(const MqlTick &tk)
   {
    int    stopsLvl = (int)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
    double minDist  = (stopsLvl + 1) * _Point;
-   double step     = InpTrailStepPoints * _Point;
+   double step     = Dist(InpTrailStepPoints, 0.03);
 
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
@@ -1198,7 +1218,8 @@ void ManagePositions(const MqlTick &tk)
          double risk   = isBuy ? open - sl : sl - open;
          double profit = isBuy ? px - open : open - px;
          if(profit >= InpBE_R * risk)
-            newSL = isBuy ? open + InpBECommissionPoints * _Point : open - InpBECommissionPoints * _Point;
+            newSL = isBuy ? open + Dist(InpBECommissionPoints, InpAutoBE_ATR)
+                          : open - Dist(InpBECommissionPoints, InpAutoBE_ATR);
          else
             if(InpMaxHoldMinutes > 0 && (long)(tk.time - opened) >= (long)InpMaxHoldMinutes * 60)
               {
@@ -1254,7 +1275,7 @@ void HUD(const MqlTick &tk)
                      OnOff(InpUseSetup1), OnOff(InpUseSetup2), OnOff(InpUseSetup3), OnOff(InpUseSetup4));
    if(InpUseSetup1)
       s += StringFormat("%s POI  Buy: %s | Sell: %s\n", EnumToString(InpPOITF), POIText(g_poiBuy), POIText(g_poiSell));
-   s += StringFormat("ATR %s | EMA%d %s | VWAP %s\n", DoubleToString(g_atr, _Digits), InpEMAPeriod,
+   s += StringFormat("ATR %s (auto-scale %s) | EMA%d %s | VWAP %s\n", DoubleToString(g_atr, _Digits), OnOff(InpAutoScale), InpEMAPeriod,
                      DoubleToString(g_ema, _Digits), DoubleToString(g_vwap, _Digits));
    s += StringFormat("Positions: %d | Trades today: %d/%d | Gate: %s\n", CountPositions(), g_tradesToday,
                      InpMaxTradesPerDay, ready ? "READY" : why);
