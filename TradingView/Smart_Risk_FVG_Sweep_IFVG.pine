@@ -8,6 +8,7 @@ swingLen    = input.int(10, "1H Swing High/Low Lookback (for Liquidity Sweep)")
 showHTFFVG  = input.bool(true, "Show 1H Fair Value Gaps & 50% Line")
 showSweeps  = input.bool(true, "Show 1H Liquidity Sweeps")
 showLTFIFVG = input.bool(true, "Show 5M Inversion FVGs (IFVG)")
+showDash    = input.bool(true, "Show Bias Dashboard")
 
 // Ek HTF candle mein kitni chart candles (5M + 1H = 12)
 barsPerHTF = math.max(1, int(timeframe.in_seconds(htf) / timeframe.in_seconds()))
@@ -180,3 +181,29 @@ alertcondition(aPlusSell, title="A+ Sell Setup Alert", message="A+ SELL Setup (1
 var table warn = table.new(position.bottom_right, 1, 1)
 if barstate.islast and timeframe.in_seconds() >= timeframe.in_seconds(htf)
     table.cell(warn, 0, 0, "⚠ Chart TF, HTF (" + htf + ") se chhota rakho – 5M best", text_color=color.white, bgcolor=color.orange, text_size=size.small)
+
+// --- Bias Dashboard (upper right) ---
+// Bullish: close > EMA200, EMA21 > EMA50, RSI > 50 | Bearish: ulta | warna Neutral
+f_bias() =>
+    e21  = ta.ema(close, 21)
+    e50  = ta.ema(close, 50)
+    e200 = ta.ema(close, 200)
+    r    = ta.rsi(close, 14)
+    close > e200 and e21 > e50 and r > 50 ? 1 : close < e200 and e21 < e50 and r < 50 ? -1 : 0
+b5  = request.security(syminfo.tickerid, "5", f_bias())
+b15 = request.security(syminfo.tickerid, "15", f_bias())
+b1H = request.security(syminfo.tickerid, "60", f_bias())
+b4H = request.security(syminfo.tickerid, "240", f_bias())
+bD  = request.security(syminfo.tickerid, "D", f_bias())
+
+var table dash = table.new(position.top_right, 2, 6, border_width = 1)
+f_bTxt(int b) => b == 1 ? "Bullish ▲" : b == -1 ? "Bearish ▼" : "Neutral"
+f_bCol(int b) => b == 1 ? #089981 : b == -1 ? #F23645 : color.gray
+if showDash and barstate.islast
+    table.cell(dash, 0, 0, "TF", text_color = color.white, bgcolor = #131722, text_size = size.small)
+    table.cell(dash, 1, 0, "Bias", text_color = color.white, bgcolor = #131722, text_size = size.small)
+    tfs = array.from("5m", "15m", "1H", "4H", "D")
+    bs  = array.from(b5, b15, b1H, b4H, bD)
+    for i = 0 to 4
+        table.cell(dash, 0, i + 1, tfs.get(i), text_color = #131722, bgcolor = color.white, text_size = size.small)
+        table.cell(dash, 1, i + 1, f_bTxt(bs.get(i)), text_color = color.white, bgcolor = f_bCol(bs.get(i)), text_size = size.small)
