@@ -48,3 +48,10 @@ Needs a **hedging** account.
 - Caps: `InpMaxHedgeLevels` (0 = unlimited), `InpMaxTotalLots`, and `InpBasketMaxLossPct` as an emergency equity stop (0 = off).
 - New signals only open when no basket is running. There is no daily trade limit (`InpMaxTradesPerDay=0`).
 - **Risk:** with no SL, a long one-way move keeps adding bigger hedges. Loss can grow very large. Test on demo and the Strategy Tester only.
+
+## Smart profit booking
+- **Partial book** (`InpUsePartialBook`): when a single trade reaches break-even, `InpPartialBookPct` (50%) of its lot is closed in profit. The rest rides on BE + trail. The lot must be at least 2x the minimum lot (for example `InpBaseLot=0.02`).
+- **Pair exit** (`InpUsePairClose`): inside a hedged basket, the biggest winner and the biggest loser close together as soon as winner + loser >= minimum net profit (auto = 25% of the basket target).
+- **Partial pair** (`InpUsePartialPair`): if the winner can't cover the whole loser, the winner closes and pays for only a PART of the loser's lot. The loss is cut step by step.
+- **Group exit**: the whole basket still closes at the net target with the giveback trail, or at the emergency `InpBasketMaxLossPct`.
+- `InpPairMinWinnerMult` (2x) stops the EA from pairing tiny profits on every tick.

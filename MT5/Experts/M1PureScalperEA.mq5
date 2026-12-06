@@ -82,6 +82,14 @@ input int              InpMaxHedgeLevels     = 8;     // Max hedge orders per ba
 input double           InpMaxTotalLots       = 0.0;   // Max total basket lots (0 = no cap)
 input double           InpBasketMaxLossPct   = 0.0;   // Emergency: close basket at X% equity loss (0 = off)
 
+input group "=== Smart Profit Booking ==="
+input bool             InpUsePartialBook     = true;  // Single trade: book part of the lot when BE triggers
+input double           InpPartialBookPct     = 50.0;  // % of lot booked at BE (needs lot >= 2x min lot)
+input bool             InpUsePairClose       = true;  // Basket: close best winner + worst loser together when net > 0
+input bool             InpUsePartialPair     = true;  // Basket: if winner can't cover the loser, close loser in PARTS
+input double           InpPairMinNetMoney    = 0.0;   // Min net profit per pair close (0 = auto 25% of basket target)
+input double           InpPairMinWinnerMult  = 2.0;   // Winner must be >= this x min net before pairing (anti-churn)
+
 input group "=== Any-Symbol Auto Scaling ==="
 input bool             InpAutoScale          = true;  // Scale all point inputs by M1 ATR (works on any symbol/digits)
 input double           InpAutoMinSL_ATR      = 0.5;   // Auto: min SL (x ATR)
@@ -1296,8 +1304,12 @@ void ManagePositions(const MqlTick &tk)
          double risk   = isBuy ? open - sl : sl - open;
          double profit = isBuy ? px - open : open - px;
          if(profit >= InpBE_R * risk)
+           {
             newSL = isBuy ? open + Dist(InpBECommissionPoints, InpAutoBE_ATR)
                           : open - Dist(InpBECommissionPoints, InpAutoBE_ATR);
+            if(InpUsePartialBook)
+               PartialBook(ticket);
+           }
          else
             if(InpMaxHoldMinutes > 0 && (long)(tk.time - opened) >= (long)InpMaxHoldMinutes * 60)
               {
@@ -1357,6 +1369,8 @@ void HUD(const MqlTick &tk)
                      DoubleToString(g_ema, _Digits), DoubleToString(g_vwap, _Digits));
    if(InpHedgeMode)
       s += BasketText();
+   s += StringFormat("Smart exit: partial-book %s (%.0f%%) | pair-close %s | partial-pair %s\n",
+                     OnOff(InpUsePartialBook), InpPartialBookPct, OnOff(InpUsePairClose), OnOff(InpUsePartialPair));
    s += StringFormat("Positions: %d | Trades today: %d/%d | Gate: %s\n", CountPositions(), g_tradesToday,
                      InpMaxTradesPerDay, ready ? "READY" : why);
    s += "Last signal: " + g_lastSignal;
@@ -1683,6 +1697,10 @@ void ManageBasket(const MqlTick &tk)
         }
      }
 
+//--- smart pair / partial exits inside a hedged basket
+   if(g_bk.level > 0 && InpUsePairClose && SmartPairExit())
+      return;
+
 //--- single trade already trailing in profit -> no hedging needed
    if(g_bk.level == 0 && anySL)
       return;
@@ -1734,6 +1752,88 @@ void ManageBasket(const MqlTick &tk)
    g_lastSignal = StringFormat("RECOVERY HEDGE %d: %s %.2f lots @ %s", g_bk.level, nextBuy ? "BUY" : "SELL",
                                nextLot, DoubleToString(nextBuy ? tk.ask : tk.bid, _Digits));
    Print("M1PS: ", g_lastSignal);
+  }
+
+//+------------------------------------------------------------------+
+//| Smart profit booking                                             |
+//+------------------------------------------------------------------+
+//--- book InpPartialBookPct of a position (once, at BE trigger)
+void PartialBook(const ulong ticket)
+  {
+   if(!PositionSelectByTicket(ticket))
+      return;
+   double vol  = PositionGetDouble(POSITION_VOLUME);
+   double vMin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double part = NormLot(vol * InpPartialBookPct / 100.0, false);
+   if(part < vMin || vol - part < vMin - 1e-9)
+      return; // lot too small to split
+   double pnl = PositionGetDouble(POSITION_PROFIT) * part / vol;
+   if(trade.PositionClosePartial(ticket, part))
+     {
+      g_lastSignal = StringFormat("PARTIAL BOOK %.2f lots (+%.2f) - rest on BE + trail", part, pnl);
+      Print("M1PS: ", g_lastSignal);
+     }
+  }
+
+//--- close best winner with worst loser (fully, or loser in parts) when net is positive
+bool SmartPairExit()
+  {
+   ulong  wT = 0, lT = 0;
+   double wP = 0.0, lP = 0.0, lV = 0.0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol ||
+         (ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic)
+         continue;
+      double pr = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+      if(pr > wP)
+        {
+         wP = pr;
+         wT = ticket;
+        }
+      if(pr < lP)
+        {
+         lP = pr;
+         lT = ticket;
+         lV = PositionGetDouble(POSITION_VOLUME);
+        }
+     }
+   if(wT == 0 || lT == 0 || lV <= 0.0)
+      return(false);
+
+   double minNet = (InpPairMinNetMoney > 0.0) ? InpPairMinNetMoney : 0.25 * g_bk.target;
+   if(minNet <= 0.0)
+      return(false);
+   if(wP < InpPairMinWinnerMult * minNet)
+      return(false);
+
+//--- full pair: winner covers the whole loser
+   if(wP + lP >= minNet)
+     {
+      bool okW = trade.PositionClose(wT);
+      bool okL = trade.PositionClose(lT);
+      g_lastSignal = StringFormat("PAIR EXIT: winner +%.2f & loser %.2f closed (net +%.2f)%s",
+                                  wP, lP, wP + lP, (okW && okL) ? "" : " [partly failed]");
+      Print("M1PS: ", g_lastSignal);
+      return(true);
+     }
+
+//--- partial pair: winner pays for a PART of the loser
+   if(!InpUsePartialPair)
+      return(false);
+   double lossPerLot = -lP / lV;
+   double vClose     = NormLot((wP - minNet) / lossPerLot, false);
+   double vMin       = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   if(vClose < vMin || vClose >= lV - 1e-9)
+      return(false);
+   double lossPart = -lossPerLot * vClose;
+   bool okW = trade.PositionClose(wT);
+   bool okL = trade.PositionClosePartial(lT, vClose);
+   g_lastSignal = StringFormat("PARTIAL PAIR: winner +%.2f closed, loser cut %.2f lots (%.2f) net +%.2f%s",
+                               wP, vClose, lossPart, wP + lossPart, (okW && okL) ? "" : " [partly failed]");
+   Print("M1PS: ", g_lastSignal);
+   return(true);
   }
 
 //--- net basket P/L (money) if price were at x
