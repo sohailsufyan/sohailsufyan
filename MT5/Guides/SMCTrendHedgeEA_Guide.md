@@ -119,3 +119,19 @@ Har strategy ka apna **tag** (order comment + dashboard) aur **ON/OFF input** ha
   usko input se `false` kar do.
 - Baaki inputs same. Load files v1.12 me nayi lines judi hain.
 
+## v1.13 – Aggressive: zyada trade + 5X aasaan
+Naya input group **"Aggressive (v1.13)"** (sab Inputs window me, kabhi bhi badal sakte ho):
+
+| Input | Default | Kya karta hai |
+|---|---|---|
+| `InpAggressive` | true | Zyada trade: 1C zone ke pehle tap pe turant entry; SESS / CCT / LQB trend NEUTRAL hone pe bhi (trend ke ulta kabhi nahi); SBO ki body 0.2 ATR; session levels 3 din tak |
+| `InpHPMinScore` | 4 | 5X lot ke liye minimum score (pehle 5 tha) |
+| `InpHPWeakBias` | true | WEAK bias pe bhi 5X, agar 2+ setup aur score 6+ |
+
+- **Win rate ke liye:** aggressive mode me 5X tabhi lagega jab chhota trend (scalp M5 / swing H1) bhi saath ho
+  aur DXY trade ke ulta na ho. NEUTRAL trend wale reversal trade hamesha normal lot pe.
+- Dashboard: bina trend ke "NO TREND (reversals only)", last line me "AGGRESSIVE | HP score 4".
+- `InpAggressive = false` → v1.12 jaisa (sirf `InpHPMinScore` / `InpHPWeakBias` lagenge).
+- **Risk:** zyada trade + zyada 5X = zyada hedge aur DD. Max DD 0 (OFF) mat rakho – 30–40% rakho.
+  Legs 40–60 kaafi hain.
+

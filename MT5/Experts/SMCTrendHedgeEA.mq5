@@ -18,6 +18,11 @@
 //   close back through the last HL / LH (CHoCH)               -> NEUTRAL
 //   Normal entries only in the bias direction of the lower bias TF, and never
 //   against the higher bias TF. Both agree = STRONG bias.
+//   v1.13 aggressive (InpAggressive): more trades - 1C enters on the first
+//   tap, SESS/CCT/LQB may also trade when the trend is NEUTRAL (never against
+//   it), SBO body 0.2 ATR, session levels kept 3 days. Easier 5X: score
+//   InpHPMinScore (4), WEAK bias too with 2 setups + score 6 (InpHPWeakBias);
+//   for win rate 5X then also needs the micro trend and the dollar on side.
 //   v1.12: 5 more strategies from the standalone EAs, each its own tag and
 //   ON/OFF input (switch off any tag that loses in the tester/journal):
 //   1C (1-Candle: fresh BOS -> engulfed candle zone -> first tap + confirm),
@@ -106,7 +111,7 @@
 //   Nothing here guarantees profit.
 //+------------------------------------------------------------------+
 #property copyright "SMCTrendHedgeEA"
-#property version   "1.12"
+#property version   "1.13"
 #property description "Gold / BTC / ETH / US Oil: SMC multi-strategy scalping (M1) + swing (H1), same-lot hedge, smart recovery, profit-only exits."
 
 #include <Trade/Trade.mqh>
@@ -141,6 +146,11 @@ input bool   InpUseLQB         = true;    // LQB: liquidity block after range sw
 input bool   InpUseSBO         = true;    // SBO: swing breakout (both engines)
 input int    InpORBHour        = 15;      // ORB: 8:00 AM New York in server time (hour)
 input int    InpORBMinute      = 0;       // ORB: minute
+
+input group "Aggressive (v1.13)"
+input bool   InpAggressive     = true;    // More trades (1C instant, reversals in NEUTRAL trend)
+input int    InpHPMinScore     = 4;       // High probability: minimum score (old 5)
+input bool   InpHPWeakBias     = true;    // High probability also on WEAK bias (2 setups + score+2)
 
 input group "Display"
 input bool   InpShowDashboard  = true;    // Dashboard + chart levels
@@ -1359,14 +1369,14 @@ bool SessionSweep(CTrigger *t, const int d)
   {
    MqlRates m[];
    ArraySetAsSeries(m, true);
-   int n = CopyRates(_Symbol, PERIOD_M5, 1, 700, m);
+   int n = CopyRates(_Symbol, PERIOD_M5, 1, 1000, m);
    if(n < 100) return false;
    datetime tb  = t.r[0].time;
    datetime day = (datetime)((long)tb - (long)tb % 86400);
    int ss[3] = {SES_ASIA_S, SES_LON_S, SES_NY_S};
    int se[3] = {SES_ASIA_E, SES_LON_E, SES_NY_E};
    double tol = 0.05 * t.atr;
-   for(int off = 0; off < 2; off++)
+   for(int off = 0; off < (InpAggressive ? 3 : 2); off++)
       for(int k = 0; k < 3; k++)
         {
          datetime st = day - off * 86400 + ss[k] * 3600, en = day - off * 86400 + se[k] * 3600;
@@ -1524,8 +1534,9 @@ bool SwingBreak(CTFAnalyzer *a, CTrigger *t, const int d)
       if(!fresh) continue;
       double lv = (d > 0) ? L + buf : L - buf;
       double body = MathAbs(t.r[0].close - t.r[0].open);
-      if(d > 0) return (t.r[0].close > lv && t.r[1].close <= lv && t.r[0].close > t.r[0].open && body >= 0.3 * t.atr);
-      return (t.r[0].close < lv && t.r[1].close >= lv && t.r[0].close < t.r[0].open && body >= 0.3 * t.atr);
+      double bmin = (InpAggressive ? 0.2 : 0.3) * t.atr;
+      if(d > 0) return (t.r[0].close > lv && t.r[1].close <= lv && t.r[0].close > t.r[0].open && body >= bmin);
+      return (t.r[0].close < lv && t.r[1].close >= lv && t.r[0].close < t.r[0].open && body >= bmin);
      }
    return false;
   }
@@ -1539,7 +1550,8 @@ string NewStratLine(void)
    if(InpUseCCT)  s += "CCT ";
    if(InpUseLQB)  s += "LQB ";
    if(InpUseSBO)  s += "SBO ";
-   return "New      : " + ((s == "") ? "all OFF" : s + "ON");
+   return "New      : " + ((s == "") ? "all OFF" : s + "ON") +
+          StringFormat(" | %sHP score %d", (InpAggressive ? "AGGRESSIVE | " : ""), InpHPMinScore);
   }
 
 //+------------------------------------------------------------------+
@@ -1668,7 +1680,11 @@ void Evaluate(const int e, const int d, SigResult &s)
    if(lo.atr <= 0.0 || mi.atr <= 0.0 || t.atr <= 0.0 || t.n < 31) return;
 
    //--- bias gate (scalp: when H1 is NEUTRAL after a CHoCH, follow H4 if M5 structure agrees)
-   if(TradeDir(e) != d) return;
+   //    v1.13 aggressive: with no trend at all (NEUTRAL) only the reversal setups
+   //    SESS / CCT / LQB may trade - never against a trend.
+   int  td      = TradeDir(e);
+   bool neutral = (InpAggressive && td == 0);
+   if(td != d && !neutral) return;
    bool strong = (hi.bias == d && lo.bias == d);
 
    int    k     = (d > 0) ? 0 : 1;
@@ -1681,6 +1697,9 @@ void Evaluate(const int e, const int d, SigResult &s)
    bool keyNr = NearKey(price, tol, 2);
    bool hvnNr = NearHVN(lo, price, tol);
 
+   bool fast = false;
+   if(!neutral)
+   {
    //--- SWEEP (+FVG): sweep + displacement + MSS, then retracement
    if(mi.swpOk[k] && conf)
      {
@@ -1716,18 +1735,20 @@ void Evaluate(const int e, const int d, SigResult &s)
    //--- supply/demand key level or volume profile reaction
    if(conf && (keyNr || hvnNr)) AddTag(s, "SD/VP");
    //--- fast EMA scalp
-   bool fast = FastScalp(t, d);
+   fast = FastScalp(t, d);
    if(fast) AddTag(s, "EMA");
-   //--- v1.12 strategies
-   if(InpUse1C && conf && OneCandle(mi, d, price)) AddTag(s, "1C");
+   //--- v1.12 strategies (v1.13 aggressive: 1C enters on the first tap, no confirmation wait)
+   if(InpUse1C && (conf || InpAggressive) && OneCandle(mi, d, price)) AddTag(s, "1C");
+   if(e == ENG_SCALP && InpUseORB && OrbRetest(t, d)) AddTag(s, "ORB");
+   if(InpUseSBO && SwingBreak(lo, t, d)) AddTag(s, "SBO");
+   }
+   //--- reversal setups (also with a NEUTRAL trend in aggressive mode)
    if(e == ENG_SCALP)
      {
-      if(InpUseSESS && SessionSweep(t, d))  AddTag(s, "SESS");
-      if(InpUseORB  && OrbRetest(t, d))     AddTag(s, "ORB");
-      if(InpUseCCT  && CCTSetup(t, d))      AddTag(s, "CCT");
+      if(InpUseSESS && SessionSweep(t, d))    AddTag(s, "SESS");
+      if(InpUseCCT  && CCTSetup(t, d))        AddTag(s, "CCT");
       if(InpUseLQB  && LiqBlock(t, d, price)) AddTag(s, "LQB");
      }
-   if(InpUseSBO && SwingBreak(lo, t, d)) AddTag(s, "SBO");
 
    if(s.strat == 0) return;
    bool brkType = (StringFind(s.tags, "BRK") >= 0 || StringFind(s.tags, "SBO") >= 0 || StringFind(s.tags, "ORB") >= 0);
@@ -1747,8 +1768,14 @@ void Evaluate(const int e, const int d, SigResult &s)
    if(g_dxyDir != 0 && dxFav == d) { s.conf++; if(g_dxyStrong) s.conf++; s.tags += "+DXY"; } // tag only, not a strategy
 
    s.ok       = true;
+   //--- high probability (lot x HighProbMult)
+   //    v1.13: score InpHPMinScore (default 4, was 5); WEAK bias also allowed with 2+ setups and
+   //    score + 2 (InpHPWeakBias). Aggressive mode keeps the win rate up: the micro trend
+   //    (scalp M5 / swing H1) must agree and the dollar must not be against the trade at all.
    int  hpStrat = g_isGold ? 1 : 2;                    // Gold: 1 setup + score is enough for 5X
-   s.high     = (strong && s.strat >= hpStrat && s.conf >= 5 && !dxAgainst); // no 5X against a strong dollar
+   bool hpBias  = strong || (InpHPWeakBias && lo.bias == d && s.strat >= 2 && s.conf >= InpHPMinScore + 2);
+   bool hpQual  = !InpAggressive || (mi.bias == d && !(g_dxyDir != 0 && dxFav == -d));
+   s.high     = (!neutral && hpBias && s.strat >= hpStrat && s.conf >= InpHPMinScore && !dxAgainst && hpQual);
    s.fastOnly = (s.strat == 1 && fast);
   }
 
@@ -2132,7 +2159,7 @@ void DashLine(const int i, const string txt, const color clr)
 string BiasLine(const int e)
   {
    int h = AHi(e).bias, l = ALo(e).bias, d = TradeDir(e);
-   if(d == 0) return "NO TRADE";
+   if(d == 0) return InpAggressive ? "NO TREND (reversals only)" : "NO TRADE";
    string side = (d > 0) ? "BUY" : "SELL";
    if(l == d && h == d) return "STRONG " + side;
    if(l == d)           return "WEAK " + side;
@@ -2194,6 +2221,11 @@ int OnInit(void)
       InpMaxDDPercent < 0.0 || InpMaxDDPercent >= 100.0 || InpGoldMaxSpread <= 0.0 || InpBTCMaxSpread <= 0.0)
      {
       Print("Invalid inputs: Lot > 0, Legs >= 2, multiplier >= 1, hedge/spread > 0, Max DD 0..99.");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   if(InpHPMinScore < 1 || InpHPMinScore > 20)
+     {
+      Print("Invalid HP min score: 1..20.");
       return INIT_PARAMETERS_INCORRECT;
      }
    if(InpORBHour < 0 || InpORBHour > 23 || InpORBMinute < 0 || InpORBMinute > 59)

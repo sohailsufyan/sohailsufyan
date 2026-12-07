@@ -330,6 +330,7 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 - **Hedge:** same lot, Gold $3 / BTC $100 (scalp), H4 structure break (swing), one hedge per order; hedge trails the move, and after it is booked in profit a re-entry in the original direction is allowed (v1.04); v1.05 smart hedge: no lock, both sides open, trend followed with smart/tight hedge trail, loser managed by pairing / recovery / group exit
 - **Protection:** Legs cap, Max DD % close-all + stop, spread filter
 - **v1.12:** +5 strategies from the standalone EAs, each with its own tag and ON/OFF input: 1C (1-Candle), SESS (session sweep), ORB (8:00 NY break-retest), CCT (H4/M15/M1 rectangle), LQB (liquidity block), SBO (swing breakout) – all managed by the same hedge / recovery
+- **v1.13 aggressive:** `InpAggressive` (more trades: 1C on first tap, SESS/CCT/LQB also in a NEUTRAL trend), `InpHPMinScore` 4, `InpHPWeakBias` – 5X needs micro trend + DXY on side for win rate
 
 ## 4 new strategy EAs (Gold) – guide: `Guides/NewStrategies_Guide.md`
 | EA | Idea | Chart | Magic |
