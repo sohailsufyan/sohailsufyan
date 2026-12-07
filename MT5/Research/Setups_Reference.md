@@ -270,5 +270,5 @@ setup na ho to trade nahi – par setup bane to bina extra shart turant trade.
    phir naye lower highs / higher lows ke peeche trail. Har block ek hi baar.
 - Comment: `IE_Gold_LiquidityBlock`.
 
-**Status (18a–18d):** ➕ 18a/18b ka draft code taiyaar hai, 18c/18d sirf note, lekin user ke rule ("bole tab banana") ke hisaab se abhi EA nahi banaya / push nahi kiya.
+**Status (18a–18d):** ✅ chaaron alag EA ban gaye (Mulham1CandleGoldEA, GoldSessionORBM1EA, CCTRectangleEA, GoldLiquidityBlockEA) – guide `Guides/NewStrategies_Guide.md`, lekin user ke rule ("bole tab banana") ke hisaab se abhi EA nahi banaya / push nahi kiya.
 Rule 2 lagega: pehle Strategy Tester me alag se test, kamzor nikle to SMCTrendHedgeEA me mix nahi.

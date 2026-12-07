@@ -1,0 +1,22 @@
+; Mulham1CandleGoldEA v1.00 - XAUUSD M5 chart, HTF H1
+InpHTF=16385
+InpLotMode=0
+InpRiskPercent=1.0
+InpFixedLots=0.10
+InpRR=3.0
+InpSLBufferPts=30
+InpBEBufferPts=20
+InpTrailATR=1.5
+InpHTFSwing=2
+InpLTFSwing=2
+InpBodyPct=0.55
+InpZoneMaxAge=40
+InpConfirmBars=30
+InpMagic=880101
+InpMaxSpreadPts=50
+InpSlippagePts=30
+InpMaxPositions=1
+InpMaxDailyLoss=3.0
+InpEquityStop=10.0
+InpCloseAll=false
+InpDrawZones=true

@@ -329,3 +329,13 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 - **Exit:** profit only – smart trailing, liquidity/level booking, group exit, pairing recovery; no SL/TP
 - **Hedge:** same lot, Gold $3 / BTC $100 (scalp), H4 structure break (swing), one hedge per order; hedge trails the move, and after it is booked in profit a re-entry in the original direction is allowed (v1.04); v1.05 smart hedge: no lock, both sides open, trend followed with smart/tight hedge trail, loser managed by pairing / recovery / group exit
 - **Protection:** Legs cap, Max DD % close-all + stop, spread filter
+
+## 4 new strategy EAs (Gold) – guide: `Guides/NewStrategies_Guide.md`
+| EA | Idea | Chart | Magic |
+|---|---|---|---|
+| `Experts/Mulham1CandleGoldEA.mq5` | HTF fresh BOS → engulfed candle zone → first tap → LTF MSS / engulfing | M1 (HTF M15) or M5 (HTF H1) | 880100 |
+| `Experts/GoldSessionORBM1EA.mq5` | Untested Asia/London/NY levels + 8:00–8:15 AM EST opening range | M1 | 880200 |
+| `Experts/CCTRectangleEA.mq5` | H4 direction candle → M15 weakness wick rectangle → M1 close-out | M1 | 880300 |
+| `Experts/GoldLiquidityBlockEA.mq5` | No Man's Land filter + external sweep + liquidity block, liquidity targets | any (M15 analysis) | 880400 |
+
+All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss / equity stop. Presets in `Presets/NewStrategies/`.
