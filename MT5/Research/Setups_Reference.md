@@ -255,5 +255,20 @@ setup na ho to trade nahi – par setup bane to bina extra shart turant trade.
 - Inputs: BiasTF H4, WeaknessTF M15, EntryTF M1, risk % / fixed lot, magic, max spread, TP mode.
 - Comment: `CCT_Rectangle_EA`.
 
-**Status (18a, 18b, 18c):** ➕ 18a/18b ka draft code taiyaar hai, 18c sirf note, lekin user ke rule ("bole tab banana") ke hisaab se abhi EA nahi banaya / push nahi kiya.
+### 18d. "Advanced Liquidity Concepts on Gold" – No Man's Land + inducement sweep + liquidity block (M15, M5/H4 alignment)
+1. **External range + No Man's Land (M15):** major unmitigated swing high (buy-side liquidity) aur swing low
+   (sell-side liquidity). Beech ka zone = **No Man's Land** – price andar chop kare to koi entry nahi.
+2. **Internal liquidity trail (fuel):** price ek extreme ki taraf jaate waqt peeche chhode intact swings
+   (upar jaate higher lows → bearish setup ke TP; neeche jaate lower highs → bullish setup ke TP).
+3. **Inducement sweep + liquidity block:**
+   - **Short:** price external High tod ke upar jaye (buy stops sweep), aur untouched extreme **bearish liquidity block**
+     (sharp drop se pehle ki last consolidation / up-move range) me tap kare.
+   - **Long:** mirror – external Low sweep, untouched **bullish liquidity block** me tap.
+   - Block = rectangle, internal targets = trend rays.
+4. **Entry + exit:** block tap pe turant market order (optional LTF rejection), SL block ke bahar.
+   TP1, TP2 = internal intact levels, final TP = opposite external extreme. TP1 sweep (ya 1.5R) pe SL break-even,
+   phir naye lower highs / higher lows ke peeche trail. Har block ek hi baar.
+- Comment: `IE_Gold_LiquidityBlock`.
+
+**Status (18a–18d):** ➕ 18a/18b ka draft code taiyaar hai, 18c/18d sirf note, lekin user ke rule ("bole tab banana") ke hisaab se abhi EA nahi banaya / push nahi kiya.
 Rule 2 lagega: pehle Strategy Tester me alag se test, kamzor nikle to SMCTrendHedgeEA me mix nahi.
