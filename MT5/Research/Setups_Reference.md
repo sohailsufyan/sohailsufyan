@@ -12,6 +12,13 @@ sirf unke frame sheets rakhe hain.)
 > **USER KA RULE (sabse zaroori):** har setup apne aap me ek **alag, independent strategy** hai.
 > "Ye ho tabhi trade" jaisi extra shart **nahi** lagani. **Koi bhi ek accha setup bane → turant trade.**
 > Kai setup ek saath milein to sirf score / lot (5X) badhega – kisi setup ko dusre ka wait nahi karna.
+>
+> **USER KA RULE 2 – loss wali strategy mix nahi karni:** EA me sirf wahi setup jodna jo achha chalta ho.
+> Jo strategy positions ko baar-baar loss me le jaye, use EA me **mix nahi karna**.
+> - Har setup ka apna tag (comment me) hoga, taaki uska win/loss alag dikhe.
+> - Naya setup jodne se pehle Strategy Tester (Gold/BTC, kuch mahine) pe alag se check; kamzor ho to nahi jodna.
+> - Live/demo me koi setup lagatar loss de (jaise pichhle 20 trade me win rate kam ho) to EA use khud band kar de.
+> - Note: koi bhi strategy 100% loss-free nahi hoti – maqsad sirf kamzor setups ko bahar rakhna hai.
 
 Status column: ✅ = SMCTrendHedgeEA (v1.03) me laga hai, ➕ = abhi nahi laga, agle EA me add kar sakte hain.
 
