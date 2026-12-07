@@ -239,5 +239,21 @@ setup na ho to trade nahi – par setup bane to bina extra shart turant trade.
 - Vantage (GMT+2/+3) pe 8:00 AM New York = 15:00 server time (saal bhar).
 - Comment: `M1_Gold_Session_ORB`.
 
-**Status:** ➕ dono ka draft code taiyaar hai, lekin user ke rule ("bole tab banana") ke hisaab se abhi EA nahi banaya / push nahi kiya.
+### 18c. "CCT Rectangle Setup" (Candle Continuity Theory) – H4 / M15 / M1
+1. **H4 direction candle:**
+   - **Bullish:** closed H4 candle pichhli H4 candle ka Low sweep kare, phir pichhli candle ke High ke upar decisively close.
+     Iska Close (= agli candle ka Open) premium/discount line, aur iska High = target.
+   - **Bearish:** mirror – pichhla High sweep, pichhle Low ke neeche close. Close = line, Low = target.
+   - **High probability:** retracement agli hi H4 candle me ho, aur direction candle ka protected extreme na toote.
+2. **M15 weakness + rectangle:**
+   - Price H4 Open line ke favourable side aaye (bullish me neeche, bearish me upar). Unfilled FVG ke andar swing ho to behtar.
+   - M15 candle recent M15 swing low (bullish) / high (bearish) ko wick se sweep kare, lekin uske paar close na kare.
+   - Rectangle = us candle ka wick zone (swept swing level se wick ki tip tak).
+3. **M1 entry:** M1 body rectangle ke top ke upar close → BUY, bottom ke neeche close → SELL. Har box ek hi baar.
+- SL rectangle ke wick extreme ke paar, 1R pe BE (+commission), phir M1 swing / ATR trail.
+- TP: H4 direction candle ka High/Low, ya fixed RR (jaise 4R).
+- Inputs: BiasTF H4, WeaknessTF M15, EntryTF M1, risk % / fixed lot, magic, max spread, TP mode.
+- Comment: `CCT_Rectangle_EA`.
+
+**Status (18a, 18b, 18c):** ➕ 18a/18b ka draft code taiyaar hai, 18c sirf note, lekin user ke rule ("bole tab banana") ke hisaab se abhi EA nahi banaya / push nahi kiya.
 Rule 2 lagega: pehle Strategy Tester me alag se test, kamzor nikle to SMCTrendHedgeEA me mix nahi.
