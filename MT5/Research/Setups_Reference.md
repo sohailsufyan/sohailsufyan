@@ -218,3 +218,26 @@ setup na ho to trade nahi – par setup bane to bina extra shart turant trade.
 23. Naye key levels: **4H open, Weekly open (WO), Daily SR** – target + reaction setup.
 24. Candle pattern library poori (section 46 ki list) as confirmation / standalone at level.
 25. EMA50/200 golden/death cross + EMA200 trend filter (score), EMA flip (resistance→support) setup.
+
+## 18. Naye strategy prompts (user ne bheje) – abhi sirf note, EA "banao" bolne pe
+
+### 18a. "1-Candle" Gold scalping (M1 chart + HTF M15, ya M5 chart + HTF H1)
+1. **HTF fresh BOS:** HTF candle ki clean body (wick nahi) pehli baar last swing high/low ke paar close; 1–3 body momentum ke saath. Purana / retest ho chuka zone ignore.
+2. **Engulfed candle zone:** BOS impulse leg me 1–3 chhoti ulti candles ko ek strong momentum candle engulf kare → chhoti candle(s) ka High–Low = POI zone (single use).
+3. **First tap:** price pehli baar zone me aaye → zone mitigated (ek hi trade).
+4. **LTF trigger (OR):** (A) chart TF pe MSS – body close last counter-trend swing ke paar, YA (B) zone se strong pro-trend engulfing candle → turant market order.
+- SL zone ke extreme ke paar, TP 3R, 1R pe break-even (+commission buffer), phir LTF swing / ATR trail.
+- Comment: `Mulham_1Candle_Gold`.
+
+### 18b. M1 Gold – untested session liquidity + 8:00 AM EST opening range
+- **Levels:** Asia / London / NY session High–Low (untested rehne tak), aur 8:00–8:15 AM EST box (High, Low, 50%).
+  M5 body level ke paar decisively close kare → level mitigated (hat jaye).
+- **Setup A (long):** untested session LOW tap/sweep, M1 aur M5 pe neeche close nahi, M1 candle wapas upar close → BUY.
+- **Setup B (short):** untested session HIGH tap/sweep, upar close nahi, M1 wapas neeche close → SELL.
+- **Setup C (ORB):** box breakout → box edge ya 50% retest → box ke bahar rejection candle → breakout direction me trade.
+- SL swept level / ORB extreme ke paar (100–200 points buffer), 1R pe BE, trail opposing untested level ki taraf (default 3R).
+- Vantage (GMT+2/+3) pe 8:00 AM New York = 15:00 server time (saal bhar).
+- Comment: `M1_Gold_Session_ORB`.
+
+**Status:** ➕ dono ka draft code taiyaar hai, lekin user ke rule ("bole tab banana") ke hisaab se abhi EA nahi banaya / push nahi kiya.
+Rule 2 lagega: pehle Strategy Tester me alag se test, kamzor nikle to SMCTrendHedgeEA me mix nahi.
