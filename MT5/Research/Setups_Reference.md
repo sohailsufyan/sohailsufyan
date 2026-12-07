@@ -270,5 +270,22 @@ setup na ho to trade nahi – par setup bane to bina extra shart turant trade.
    phir naye lower highs / higher lows ke peeche trail. Har block ek hi baar.
 - Comment: `IE_Gold_LiquidityBlock`.
 
-**Status (18a–18d):** ✅ chaaron alag EA ban gaye (Mulham1CandleGoldEA, GoldSessionORBM1EA, CCTRectangleEA, GoldLiquidityBlockEA) – guide `Guides/NewStrategies_Guide.md`, lekin user ke rule ("bole tab banana") ke hisaab se abhi EA nahi banaya / push nahi kiya.
+**Status (18a–18d):** ✅ chaaron alag EA ban gaye (Mulham1CandleGoldEA, GoldSessionORBM1EA, CCTRectangleEA, GoldLiquidityBlockEA) – guide `Guides/NewStrategies_Guide.md`.
 Rule 2 lagega: pehle Strategy Tester me alag se test, kamzor nikle to SMCTrendHedgeEA me mix nahi.
+
+### 18e. Gold Swing Breakout ("Scraper Gold" style, René Balke video) – pending stop orders
+1. **Swing detection (SwingTF H1 default, ya M15):** fractal / pivot swing high aur low, sirf closed candles
+   (index >= 1), repaint nahi. Fresh aur unmitigated swings hi lene hain.
+2. **Pending orders:** recent swing high ke upar + buffer pe **Buy Stop**, recent swing low ke neeche − buffer pe
+   **Sell Stop**. Har swing level pe sirf ek Buy Stop aur ek Sell Stop (duplicate stacking nahi).
+   Naya valid swing bane to order update ho, purana stale order ya session khatam hone pe order delete ho.
+3. **Filters:** spread > MaxSpreadPoints ho to order place / modify nahi. Trading session start/end hours.
+4. **SL / TP:** initial SL aur TP points me ya ATR se.
+5. **Management (har tick):** profit threshold pe SL break-even + commission buffer, phir tight trailing
+   (distance + step) taaki Gold breakout ka momentum lock ho.
+6. **Performance:** swing calculation sirf naye SwingTF bar pe, trailing har tick.
+- Inputs: SwingTF (H1), swing lookback bars, breakout buffer (points), SL/TP (points ya ATR), risk % / fixed lot,
+  magic, max spread (points), session start/end hours, BE trigger + buffer, trail distance + step.
+- Comment: `Gold_Swing_Breakout`.
+
+**Status (18e):** sirf note. EA "banao" bolne pe banega. Rule 2 lagega: pehle alag se Strategy Tester me test.
