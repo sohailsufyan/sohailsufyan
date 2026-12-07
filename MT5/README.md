@@ -324,11 +324,12 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 ## SMCTrendHedgeEA (Gold + BTC + ETH + US Oil)
 - **File:** `Experts/SMCTrendHedgeEA.mq5` – guide: `Guides/SMCTrendHedgeEA_Guide.md`
 - **Engines:** scalp (H4/H1 bias → M1 entry) + swing (D1/H4 bias → H1 entry), separate magic numbers
-- **Entries:** 8 SMC/price-action strategies (sweep+MSS, origin OB, FVG, Fib/OTE, breakout-retest, 3-candle,
+- **Entries:** 8 SMC/price-action strategies (+6 tags in v1.12) (sweep+MSS, origin OB, FVG, Fib/OTE, breakout-retest, 3-candle,
   key level/volume profile, EMA 9/21/50), high-probability setups use lot × 5
 - **Exit:** profit only – smart trailing, liquidity/level booking, group exit, pairing recovery; no SL/TP
 - **Hedge:** same lot, Gold $3 / BTC $100 (scalp), H4 structure break (swing), one hedge per order; hedge trails the move, and after it is booked in profit a re-entry in the original direction is allowed (v1.04); v1.05 smart hedge: no lock, both sides open, trend followed with smart/tight hedge trail, loser managed by pairing / recovery / group exit
 - **Protection:** Legs cap, Max DD % close-all + stop, spread filter
+- **v1.12:** +5 strategies from the standalone EAs, each with its own tag and ON/OFF input: 1C (1-Candle), SESS (session sweep), ORB (8:00 NY break-retest), CCT (H4/M15/M1 rectangle), LQB (liquidity block), SBO (swing breakout) – all managed by the same hedge / recovery
 
 ## 4 new strategy EAs (Gold) – guide: `Guides/NewStrategies_Guide.md`
 | EA | Idea | Chart | Magic |

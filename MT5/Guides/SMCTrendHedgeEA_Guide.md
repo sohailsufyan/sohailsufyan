@@ -96,3 +96,26 @@ EA symbol ka naam padh ke khud Gold ya BTC setting le leta hai.
   Isse pairing me kabhi akela loss book nahi hoga.
 - Inputs same.
 
+## v1.12 – 5 nayi strategies EA ke andar (recovery hedge ke saath)
+Aapke bheje prompts (Setups_Reference 18a–18e) ab SMCTrendHedgeEA me hi hain. Inme SL/TP nahi hai.
+Hedge, pairing, smart/tight trailing, group exit aur Max DD baaki strategies jaisa hi lagta hai.
+Har strategy ka apna **tag** (order comment + dashboard) aur **ON/OFF input** hai:
+
+| Tag | Strategy | Engine |
+|---|---|---|
+| `1C` | 1-Candle: fresh BOS → engulfed candle zone → pehla tap + confirmation candle | scalp (M5 zone) + swing (H1 zone) |
+| `SESS` | Untested Asia / London / NY session high-low ka sweep, M1 wapas andar close | scalp |
+| `ORB` | 8:00–8:15 AM New York box ka break → edge / 50% retest → rejection candle | scalp |
+| `CCT` | H4 direction candle → M15 wick rectangle → M1 close rectangle ke bahar | scalp |
+| `LQB` | M15 external range sweep → untouched liquidity block me tap | scalp |
+| `SBO` | Fresh swing high/low ke paar pehla strong close (swing breakout) | scalp (H1 swing) + swing (H4 swing) |
+
+- Bias rule same hai: trade sirf TradeDir ki direction me (STRONG / WEAK / FAST TREND).
+- `SBO` aur `ORB` breakout hain, isliye bade key level ke paas bhi chalte hain (jaise BRK).
+- Session hours Vantage server time pe hain: Asia 1–9, London 9–15, NY 15–23, ORB 15:00 (`InpORBHour` / `InpORBMinute`).
+  Doosra broker ho to ORB time badlo.
+- Dashboard ki last line batati hai ki kaun si nayi strategies ON hain.
+- **Rule 2 ab aise:** Strategy Tester / Journal me dekho kaun sa tag loss de raha hai (order comment me tag likha hota hai),
+  usko input se `false` kar do.
+- Baaki inputs same. Load files v1.12 me nayi lines judi hain.
+

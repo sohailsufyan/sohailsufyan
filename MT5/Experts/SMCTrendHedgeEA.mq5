@@ -18,6 +18,14 @@
 //   close back through the last HL / LH (CHoCH)               -> NEUTRAL
 //   Normal entries only in the bias direction of the lower bias TF, and never
 //   against the higher bias TF. Both agree = STRONG bias.
+//   v1.12: 5 more strategies from the standalone EAs, each its own tag and
+//   ON/OFF input (switch off any tag that loses in the tester/journal):
+//   1C (1-Candle: fresh BOS -> engulfed candle zone -> first tap + confirm),
+//   SESS (untested Asia/London/NY high/low sweep, scalp), ORB (8:00 NY
+//   15-min box break + retest, scalp), CCT (H4 direction candle -> M15 wick
+//   rectangle -> M1 close-out, scalp), LQB (external range sweep -> untouched
+//   liquidity block tap, scalp), SBO (first close through a fresh swing,
+//   both engines). No SL/TP: they use the same hedge / recovery as the rest.
 //   v1.11: Gold high probability needs 1 setup (not 2) + strong bias + score
 //   5. Recovery pairing closes the hedge (profit) part first and the loser
 //   part only after that fill, so a pairing never books a loss alone.
@@ -98,7 +106,7 @@
 //   Nothing here guarantees profit.
 //+------------------------------------------------------------------+
 #property copyright "SMCTrendHedgeEA"
-#property version   "1.11"
+#property version   "1.12"
 #property description "Gold / BTC / ETH / US Oil: SMC multi-strategy scalping (M1) + swing (H1), same-lot hedge, smart recovery, profit-only exits."
 
 #include <Trade/Trade.mqh>
@@ -124,6 +132,16 @@ input double InpETHMaxSpread   = 3.0;     // ETH: max spread ($ price)
 input double InpOilMaxSpread   = 0.10;    // US Oil: max spread ($ price)
 input int    InpSlippagePoints = 50;      // Slippage (points)
 
+input group "New strategies (v1.12)"
+input bool   InpUse1C          = true;    // 1C: 1-Candle engulfed zone
+input bool   InpUseSESS        = true;    // SESS: untested session high/low sweep (scalp)
+input bool   InpUseORB         = true;    // ORB: 8:00 NY opening range break + retest (scalp)
+input bool   InpUseCCT         = true;    // CCT: H4 candle + M15 rectangle + M1 close (scalp)
+input bool   InpUseLQB         = true;    // LQB: liquidity block after range sweep (scalp)
+input bool   InpUseSBO         = true;    // SBO: swing breakout (both engines)
+input int    InpORBHour        = 15;      // ORB: 8:00 AM New York in server time (hour)
+input int    InpORBMinute      = 0;       // ORB: minute
+
 input group "Display"
 input bool   InpShowDashboard  = true;    // Dashboard + chart levels
 
@@ -132,7 +150,7 @@ input bool   InpShowDashboard  = true;    // Dashboard + chart levels
 #define ENG_SWING      1
 #define KL_MAX         28
 #define RECOVERY_SHARE 0.70   // part of a booked profit used to pay down losers
-#define DASH_LINES     18
+#define DASH_LINES     19
 
 //+------------------------------------------------------------------+
 //| Timeframe analyzer: structure, bias, OB, FVG, leg, EQ, sweep...  |
@@ -1263,6 +1281,268 @@ bool VolumeSpike(CTrigger *t)
   }
 
 //+------------------------------------------------------------------+
+//| v1.12 strategies (from the standalone EAs). Each one is a tag    |
+//| with its own ON/OFF input; everything else (hedge, pairing,      |
+//| trailing, group exit) is the same as for the other strategies.   |
+//| r[0] = last closed bar everywhere.                               |
+//+------------------------------------------------------------------+
+bool StrongBody(const MqlRates &b, const double pct)
+  {
+   double rg = b.high - b.low;
+   return (rg > 0.0 && MathAbs(b.close - b.open) >= pct * rg);
+  }
+
+// 1C "1-Candle": fresh BOS on a (strong body, first close beyond the newest swing),
+// inside the BOS leg a momentum candle engulfing 1-3 small opposite candles ->
+// zone = the small candles' High-Low. Unmitigated since, price now in it (first tap).
+bool OneCandle(CTFAnalyzer *a, const int d, const double price)
+  {
+   if(a.n < 40 || a.atr <= 0.0) return false;
+   int ns = (d > 0) ? a.nHi : a.nLo;
+   int bos = -1;
+   for(int s = 0; s < ns && s < 6 && bos < 0; s++)
+     {
+      int    k = (d > 0) ? a.swHiIdx[s] : a.swLoIdx[s];
+      double L = (d > 0) ? a.swHi[s] : a.swLo[s];
+      int    b = -1;
+      for(int m = k - 1; m >= 0; m--)
+         if((d > 0) ? (a.r[m].close > L) : (a.r[m].close < L)) { b = m; break; }
+      if(b < 0) continue;                                  // this swing is not broken yet
+      if(b > 30) return false;                             // newest BOS is too old
+      bool pro = (d > 0) ? (a.r[b].close > a.r[b].open) : (a.r[b].close < a.r[b].open);
+      if(!pro || !StrongBody(a.r[b], 0.55)) return false;  // wick / weak break does not count
+      bos = b;
+     }
+   if(bos < 0) return false;
+   //--- leg origin: extreme of the 20 bars before the BOS
+   int org = bos, last = (bos + 20 < a.n - 4) ? bos + 20 : a.n - 4;
+   for(int m = bos; m <= last; m++)
+      if((d > 0) ? (a.r[m].low < a.r[org].low) : (a.r[m].high > a.r[org].high)) org = m;
+   //--- momentum candle j engulfing 1-3 small opposite candles right before it
+   for(int j = bos; j <= org; j++)
+     {
+      MqlRates c = a.r[j];
+      bool pro = (d > 0) ? (c.close > c.open) : (c.close < c.open);
+      if(!pro || !StrongBody(c, 0.55)) continue;
+      double top = -DBL_MAX, bot = DBL_MAX, bHi = -DBL_MAX, bLo = DBL_MAX;
+      int cnt = 0;
+      for(int q = j + 1; q <= j + 3 && q < a.n; q++)
+        {
+         MqlRates o = a.r[q];
+         bool opp = (d > 0) ? (o.close < o.open) : (o.close > o.open);
+         if(!opp || MathAbs(o.close - o.open) >= MathAbs(c.close - c.open)) break;
+         top = MathMax(top, o.high); bot = MathMin(bot, o.low);
+         bHi = MathMax(bHi, MathMax(o.open, o.close)); bLo = MathMin(bLo, MathMin(o.open, o.close));
+         cnt++;
+        }
+      if(cnt == 0) continue;
+      bool engulf = (d > 0) ? (c.open <= bLo && c.close > top) : (c.open >= bHi && c.close < bot);
+      if(!engulf) continue;
+      //--- unmitigated: no closed bar after the momentum candle traded into the zone
+      for(int m = j - 1; m >= 0; m--)
+         if((d > 0) ? (a.r[m].low <= top) : (a.r[m].high >= bot)) return false;
+      double tol = 0.05 * a.atr;
+      return (price >= bot - tol && price <= top + tol);    // first tap, now
+     }
+   return false;
+  }
+
+// SESS: sweep of an untested Asia / London / NY session low (buy) / high (sell)
+// of today or yesterday, M1 back inside. Session hours are server time.
+#define SES_ASIA_S   1
+#define SES_ASIA_E   9
+#define SES_LON_S    9
+#define SES_LON_E    15
+#define SES_NY_S     15
+#define SES_NY_E     23
+bool SessionSweep(CTrigger *t, const int d)
+  {
+   MqlRates m[];
+   ArraySetAsSeries(m, true);
+   int n = CopyRates(_Symbol, PERIOD_M5, 1, 700, m);
+   if(n < 100) return false;
+   datetime tb  = t.r[0].time;
+   datetime day = (datetime)((long)tb - (long)tb % 86400);
+   int ss[3] = {SES_ASIA_S, SES_LON_S, SES_NY_S};
+   int se[3] = {SES_ASIA_E, SES_LON_E, SES_NY_E};
+   double tol = 0.05 * t.atr;
+   for(int off = 0; off < 2; off++)
+      for(int k = 0; k < 3; k++)
+        {
+         datetime st = day - off * 86400 + ss[k] * 3600, en = day - off * 86400 + se[k] * 3600;
+         if(en > tb) continue;                               // session not finished yet
+         double hi = -DBL_MAX, lo = DBL_MAX;
+         bool tested = false;
+         for(int i = n - 1; i >= 0; i--)
+           {
+            if(m[i].time >= st && m[i].time < en) { hi = MathMax(hi, m[i].high); lo = MathMin(lo, m[i].low); }
+            else if(m[i].time >= en && m[i].time + 300 <= tb - 300 && lo < DBL_MAX)
+              {
+               if((d > 0) ? (m[i].low < lo - tol) : (m[i].high > hi + tol)) { tested = true; break; }
+              }
+           }
+         if(lo == DBL_MAX || tested) continue;
+         double lvl = (d > 0) ? lo : hi;
+         bool swept = false;
+         for(int i = 0; i < 5; i++) if((d > 0) ? (t.r[i].low < lvl) : (t.r[i].high > lvl)) { swept = true; break; }
+         if(!swept) continue;
+         if((d > 0) ? (t.r[0].close > lvl && t.r[0].close > t.r[0].open)
+                    : (t.r[0].close < lvl && t.r[0].close < t.r[0].open)) return true;
+        }
+   return false;
+  }
+
+// ORB: 8:00-8:15 AM New York box (InpORBHour:InpORBMinute server time), first M1
+// close outside = breakout side, then a retest of the edge / 50% with a rejection
+// candle closing outside the box. Valid 4 hours.
+bool OrbRetest(CTrigger *t, const int d)
+  {
+   datetime tb  = t.r[0].time;
+   datetime day = (datetime)((long)tb - (long)tb % 86400);
+   datetime bs  = day + InpORBHour * 3600 + InpORBMinute * 60, be = bs + 15 * 60;
+   if(tb < be + 60 || tb > be + 4 * 3600) return false;
+   MqlRates m[];
+   int n = CopyRates(_Symbol, PERIOD_M1, bs, tb, m);         // oldest first
+   if(n < 20 || m[n - 1].time != tb) return false;
+   double hi = -DBL_MAX, lo = DBL_MAX;
+   int i = 0;
+   for(; i < n && m[i].time < be; i++) { hi = MathMax(hi, m[i].high); lo = MathMin(lo, m[i].low); }
+   if(lo == DBL_MAX || hi <= lo) return false;
+   double mid = (hi + lo) / 2.0;
+   int brk = -1, dir = 0;
+   for(; i < n - 1; i++)
+     {
+      if(m[i].close > hi) { brk = i; dir = 1; break; }
+      if(m[i].close < lo) { brk = i; dir = -1; break; }
+     }
+   if(brk < 0 || dir != d) return false;
+   for(int k = brk + 1; k < n - 1; k++)
+      if((d > 0) ? (m[k].close < mid) : (m[k].close > mid)) return false;   // failed breakout
+   MqlRates c = m[n - 1];
+   double rng = c.high - c.low, tol = 0.1 * t.atr;
+   if(rng <= 0.0) return false;
+   if(d > 0)
+     {
+      double wick = MathMin(c.open, c.close) - c.low;
+      return (c.low <= hi + tol && c.close > hi && c.close > c.open && wick >= 0.35 * rng);
+     }
+   double wick = c.high - MathMax(c.open, c.close);
+   return (c.high >= lo - tol && c.close < lo && c.close < c.open && wick >= 0.35 * rng);
+  }
+
+// CCT: H4 direction candle (sweeps the previous H4 Low and closes above its High = bull),
+// M15 candle in the retracement sweeps an M15 swing with its wick and closes back ->
+// rectangle = the wick; first M1 close beyond the rectangle = entry.
+bool CCTSetup(CTrigger *t, const int d)
+  {
+   if(aH4.n < 5) return false;
+   int di = -1;
+   for(int i = 0; i < 3; i++)
+     {
+      MqlRates c = aH4.r[i], p = aH4.r[i + 1];
+      if(d > 0 && c.low < p.low && c.close > p.high) { di = i; break; }
+      if(d < 0 && c.high > p.high && c.close < p.low) { di = i; break; }
+     }
+   if(di < 0) return false;
+   double   ref = aH4.r[di].close, tgt = (d > 0) ? aH4.r[di].high : aH4.r[di].low;
+   datetime after = aH4.r[di].time + PeriodSeconds(PERIOD_H4);
+   double   price = t.r[0].close;
+   if((d > 0) ? (price >= tgt) : (price <= tgt)) return false;        // target already reached
+
+   MqlRates q[];
+   ArraySetAsSeries(q, true);
+   int n = CopyRates(_Symbol, PERIOD_M15, 1, 60, q);
+   if(n < 40) return false;
+   for(int j = 0; j < 16 && q[j].time >= after; j++)
+     {
+      if((d > 0) ? (q[j].close >= ref) : (q[j].close <= ref)) continue;   // must be in the retracement
+      for(int s = j + 3; s < n - 2; s++)
+        {
+         bool sw = (d > 0) ? (q[s].low < q[s - 1].low && q[s].low < q[s - 2].low && q[s].low <= q[s + 1].low && q[s].low <= q[s + 2].low)
+                           : (q[s].high > q[s - 1].high && q[s].high > q[s - 2].high && q[s].high >= q[s + 1].high && q[s].high >= q[s + 2].high);
+         if(!sw) continue;
+         double L = (d > 0) ? q[s].low : q[s].high;
+         bool sweep = (d > 0) ? (q[j].low < L && q[j].close > L) : (q[j].high > L && q[j].close < L);
+         if(!sweep) break;                                  // only the newest swing counts
+         double edge = (d > 0) ? MathMin(q[j].open, q[j].close) : MathMax(q[j].open, q[j].close);
+         if(d > 0) return (t.r[0].close > edge && t.r[1].close <= edge && t.r[0].close > t.r[0].open);
+         return (t.r[0].close < edge && t.r[1].close >= edge && t.r[0].close < t.r[0].open);
+        }
+     }
+   return false;
+  }
+
+// LQB "liquidity block": M15 external range (bars 12-120), price swept beyond it in
+// the last 12 bars and now taps an untouched block at / beyond that extreme
+// (last opposite candle before a displacement candle). Middle of the range = no trade.
+bool LiqBlock(CTrigger *t, const int d, const double price)
+  {
+   MqlRates q[];
+   ArraySetAsSeries(q, true);
+   int n = CopyRates(_Symbol, PERIOD_M15, 1, 300, q);
+   if(n < 150) return false;
+   double avg = 0.0;
+   for(int i = 0; i < 20; i++) avg += q[i].high - q[i].low;
+   avg /= 20.0;
+   if(avg <= 0.0) return false;
+   double extH = -DBL_MAX, extL = DBL_MAX;
+   for(int i = 12; i <= 120; i++) { extH = MathMax(extH, q[i].high); extL = MathMin(extL, q[i].low); }
+   bool swept = false;
+   for(int i = 0; i < 12; i++) if((d > 0) ? (q[i].low < extL) : (q[i].high > extH)) { swept = true; break; }
+   if(!swept) return false;
+   for(int k = 13; k < n - 1; k++)
+     {
+      MqlRates b = q[k], x = q[k - 1];                     // b = block candle, x = displacement after it
+      bool opp  = (d > 0) ? (b.close < b.open) : (b.close > b.open);
+      bool disp = (d > 0) ? (x.close - x.open >= 1.5 * avg) : (x.open - x.close >= 1.5 * avg);
+      if(!opp || !disp) continue;
+      if((d > 0) ? (b.high > extL + 0.25 * avg) : (b.low < extH - 0.25 * avg)) continue;   // not at the extreme
+      bool touched = false;
+      for(int m = k - 2; m >= 12; m--)
+         if((d > 0) ? (q[m].low <= b.high) : (q[m].high >= b.low)) { touched = true; break; }
+      if(touched) continue;
+      if(price < b.low - 0.1 * avg || price > b.high + 0.1 * avg) continue;
+      return ((d > 0) ? (t.r[0].close > t.r[0].open) : (t.r[0].close < t.r[0].open));
+     }
+   return false;
+  }
+
+// SBO "swing breakout": first close beyond the newest fresh (never traded through)
+// swing high / low of a, by a small buffer, with a real body (pending-stop style entry).
+bool SwingBreak(CTFAnalyzer *a, CTrigger *t, const int d)
+  {
+   if(a.atr <= 0.0) return false;
+   int ns = (d > 0) ? a.nHi : a.nLo;
+   double buf = 0.05 * a.atr;
+   for(int s = 0; s < ns && s < 4; s++)
+     {
+      int    k = (d > 0) ? a.swHiIdx[s] : a.swLoIdx[s];
+      double L = (d > 0) ? a.swHi[s] : a.swLo[s];
+      bool fresh = true;
+      for(int m = k - 1; m >= 0; m--)
+         if((d > 0) ? (a.r[m].high > L) : (a.r[m].low < L)) { fresh = false; break; }
+      if(!fresh) continue;
+      double lv = (d > 0) ? L + buf : L - buf;
+      double body = MathAbs(t.r[0].close - t.r[0].open);
+      if(d > 0) return (t.r[0].close > lv && t.r[1].close <= lv && t.r[0].close > t.r[0].open && body >= 0.3 * t.atr);
+      return (t.r[0].close < lv && t.r[1].close >= lv && t.r[0].close < t.r[0].open && body >= 0.3 * t.atr);
+     }
+   return false;
+  }
+
+string NewStratLine(void)
+  {
+   string s = "";
+   if(InpUse1C)   s += "1C ";
+   if(InpUseSESS) s += "SESS ";
+   if(InpUseORB)  s += "ORB ";
+   if(InpUseCCT)  s += "CCT ";
+   if(InpUseLQB)  s += "LQB ";
+   if(InpUseSBO)  s += "SBO ";
+   return "New      : " + ((s == "") ? "all OFF" : s + "ON");
+  }
+
+//+------------------------------------------------------------------+
 //| Setup evaluation                                                 |
 //+------------------------------------------------------------------+
 // Direction normal entries may take for engine e (0 = none).
@@ -1438,9 +1718,20 @@ void Evaluate(const int e, const int d, SigResult &s)
    //--- fast EMA scalp
    bool fast = FastScalp(t, d);
    if(fast) AddTag(s, "EMA");
+   //--- v1.12 strategies
+   if(InpUse1C && conf && OneCandle(mi, d, price)) AddTag(s, "1C");
+   if(e == ENG_SCALP)
+     {
+      if(InpUseSESS && SessionSweep(t, d))  AddTag(s, "SESS");
+      if(InpUseORB  && OrbRetest(t, d))     AddTag(s, "ORB");
+      if(InpUseCCT  && CCTSetup(t, d))      AddTag(s, "CCT");
+      if(InpUseLQB  && LiqBlock(t, d, price)) AddTag(s, "LQB");
+     }
+   if(InpUseSBO && SwingBreak(lo, t, d)) AddTag(s, "SBO");
 
    if(s.strat == 0) return;
-   if(StringFind(s.tags, "BRK") < 0 && KeyBlock(price, 0.5 * lo.atr, d)) return;
+   bool brkType = (StringFind(s.tags, "BRK") >= 0 || StringFind(s.tags, "SBO") >= 0 || StringFind(s.tags, "ORB") >= 0);
+   if(!brkType && KeyBlock(price, 0.5 * lo.atr, d)) return;
 
    s.conf += s.strat;
    if(strong) s.conf++;
@@ -1889,6 +2180,7 @@ void UpdateDashboard(void)
    DashLine(15, "Swing    : " + g_entryState[ENG_SWING] + " | " + g_lastSignal[ENG_SWING], clrSilver);
    DashLine(16, StringFormat("Hedge at : scalp %.2f against | swing H4 structure break", g_hedgeDist), clrSilver);
    DashLine(17, DxyLine(), (g_dxyDir > 0) ? clrTomato : (g_dxyDir < 0) ? clrLimeGreen : clrSilver);
+   DashLine(18, NewStratLine(), clrSilver);
    ChartRedraw(0);
   }
 
@@ -1902,6 +2194,11 @@ int OnInit(void)
       InpMaxDDPercent < 0.0 || InpMaxDDPercent >= 100.0 || InpGoldMaxSpread <= 0.0 || InpBTCMaxSpread <= 0.0)
      {
       Print("Invalid inputs: Lot > 0, Legs >= 2, multiplier >= 1, hedge/spread > 0, Max DD 0..99.");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   if(InpORBHour < 0 || InpORBHour > 23 || InpORBMinute < 0 || InpORBMinute > 59)
+     {
+      Print("Invalid ORB time: hour 0..23, minute 0..59.");
       return INIT_PARAMETERS_INCORRECT;
      }
    if((ENUM_ACCOUNT_MARGIN_MODE)AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)

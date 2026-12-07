@@ -288,4 +288,4 @@ Rule 2 lagega: pehle Strategy Tester me alag se test, kamzor nikle to SMCTrendHe
   magic, max spread (points), session start/end hours, BE trigger + buffer, trail distance + step.
 - Comment: `Gold_Swing_Breakout`.
 
-**Status (18e):** sirf note. EA "banao" bolne pe banega. Rule 2 lagega: pehle alag se Strategy Tester me test.
+**Status (18a–18e):** ✅ user ke kehne pe SMCTrendHedgeEA v1.12 me jod diye (tags 1C, SESS, ORB, CCT, LQB, SBO), har ek ka ON/OFF input, recovery hedge ke saath. Rule 2: jo tag loss de use OFF karna. 18a–18d ke alag EA bhi repo me hain (SL/TP wale).
