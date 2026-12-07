@@ -18,6 +18,12 @@
 //   close back through the last HL / LH (CHoCH)               -> NEUTRAL
 //   Normal entries only in the bias direction of the lower bias TF, and never
 //   against the higher bias TF. Both agree = STRONG bias.
+//   v1.11: Gold high probability needs 1 setup (not 2) + strong bias + score
+//   5. Recovery pairing closes the hedge (profit) part first and the loser
+//   part only after that fill, so a pairing never books a loss alone.
+//   v1.09: DXY strength (broker DXY symbol or synthetic from 6 FX pairs, H1
+//   EMA 20/50). Confluence only, never blocks a trade: dollar in favour adds
+//   score and tag "DXY"; a strong dollar against the trade removes 5X.
 //   v1.07/1.10: also ETHUSD and US Oil (USOUSD / WTI / XTI / OIL), each with
 //   its own hedge $ and max spread inputs like Gold and BTC. Oil uses the
 //   Friday close window like Gold.
@@ -92,7 +98,7 @@
 //   Nothing here guarantees profit.
 //+------------------------------------------------------------------+
 #property copyright "SMCTrendHedgeEA"
-#property version   "1.10"
+#property version   "1.11"
 #property description "Gold / BTC / ETH / US Oil: SMC multi-strategy scalping (M1) + swing (H1), same-lot hedge, smart recovery, profit-only exits."
 
 #include <Trade/Trade.mqh>
@@ -910,6 +916,15 @@ bool ClosePos(const ulong ticket)
    return (rc == TRADE_RETCODE_DONE || rc == TRADE_RETCODE_DONE_PARTIAL);
   }
 
+// Close v lots of a position (whole position if v covers it); true only if the broker filled it
+bool CloseVol(const ulong ticket, const double v, const double posVol)
+  {
+   if(v >= posVol - 1e-9) return ClosePos(ticket);
+   if(!trade.PositionClosePartial(ticket, v, (ulong)InpSlippagePoints)) return false;
+   uint rc = trade.ResultRetcode();
+   return (rc == TRADE_RETCODE_DONE || rc == TRADE_RETCODE_DONE_PARTIAL);
+  }
+
 void CloseEngine(const int e, const string why)
   {
    g_closing[e] = true;
@@ -999,14 +1014,22 @@ bool BookPosition(const int i, const bool pairing, const string why)
    if(v < cap && cap - v < vmin) v = FloorLot(cap - vmin);
    if(v < vmin) return true;
 
-   if(v >= L.vol - 1e-9) ClosePos(L.ticket);
-   else trade.PositionClosePartial(L.ticket, v, (ulong)InpSlippagePoints);
+   //--- hedge (profit) part first; the loser part only after it is really closed,
+   //--- so pairing can never book the loss alone
    if(lh >= 0)
      {
       ulong ht = g_pos[lh].ticket;
-      if(v >= g_pos[lh].vol - 1e-9) ClosePos(ht);
-      else trade.PositionClosePartial(ht, v, (ulong)InpSlippagePoints);
+      if(!CloseVol(ht, v, g_pos[lh].vol))
+        {
+         PrintFormat("Recovery pairing skipped: hedge #%I64u part close failed: %u %s",
+                     ht, trade.ResultRetcode(), trade.ResultRetcodeDescription());
+         ReadPositions();
+         return true;
+        }
      }
+   if(!CloseVol(L.ticket, v, L.vol))
+      PrintFormat("Recovery pairing: loser #%I64u part close failed (will retry on next booking): %u %s",
+                  L.ticket, trade.ResultRetcode(), trade.ResultRetcodeDescription());
    PrintFormat("Recovery pairing: reduced #%I64u by %.2f lots%s", L.ticket, v, (lh >= 0 ? " (with its hedge)" : ""));
    ReadPositions();
    return true;
@@ -1433,7 +1456,8 @@ void Evaluate(const int e, const int d, SigResult &s)
    if(g_dxyDir != 0 && dxFav == d) { s.conf++; if(g_dxyStrong) s.conf++; s.tags += "+DXY"; } // tag only, not a strategy
 
    s.ok       = true;
-   s.high     = (strong && s.strat >= 2 && s.conf >= 5 && !dxAgainst); // no 5X against a strong dollar
+   int  hpStrat = g_isGold ? 1 : 2;                    // Gold: 1 setup + score is enough for 5X
+   s.high     = (strong && s.strat >= hpStrat && s.conf >= 5 && !dxAgainst); // no 5X against a strong dollar
    s.fastOnly = (s.strat == 1 && fast);
   }
 

@@ -88,3 +88,11 @@ EA symbol ka naam padh ke khud Gold ya BTC setting le leta hai.
 - Panel ki last line: `DXY : 99.12 STRONG UP +0.35% -> SELL` (24h change, kis side ko support). DXY na mile to `n/a (ignored)`.
 - Inputs same.
 
+## v1.11 – Gold 5X aasaan + pairing bug fix
+- **Gold high probability (5X):** ab 1 setup kaafi (pehle 2) + STRONG bias + score 5+ + DXY strong against na ho.
+  BTC / ETH / Oil pe pehle jaisa (2 setup).
+- **Pairing fix (sab symbols):** pehle hedge ka profit wala part close hota hai, uske confirm hone ke baad hi
+  loss wala part. Hedge close fail ho to loss wala part close nahi hoga (Journal me "pairing skipped").
+  Isse pairing me kabhi akela loss book nahi hoga.
+- Inputs same.
+

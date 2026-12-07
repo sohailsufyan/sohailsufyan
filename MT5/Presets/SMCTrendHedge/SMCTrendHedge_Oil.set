@@ -1,4 +1,4 @@
-; SMCTrendHedgeEA v1.10 - USOUSD (WTI US Oil) chart (1 lot = 1000 barrels)
+; SMCTrendHedgeEA v1.11 - USOUSD (WTI US Oil) chart (1 lot = 1000 barrels)
 InpMagic=770400
 InpLot=0.10
 InpLegs=20
