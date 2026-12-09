@@ -289,3 +289,18 @@ Rule 2 lagega: pehle Strategy Tester me alag se test, kamzor nikle to SMCTrendHe
 - Comment: `Gold_Swing_Breakout`.
 
 **Status (18a–18e):** ✅ user ke kehne pe SMCTrendHedgeEA v1.12 me jod diye (tags 1C, SESS, ORB, CCT, LQB, SBO), har ek ka ON/OFF input, recovery hedge ke saath. Rule 2: jo tag loss de use OFF karna. 18a–18d ke alag EA bhi repo me hain (SL/TP wale).
+
+## 19. DD recovery ideas (user ne bheje) – alag EA, alag chart
+1. **First-and-Last order offset:** poore basket ke profit ka wait nahi. Sabse naya trade achhe profit me aaye to
+   usko aur sabse zyada loss wale trade (ka hissa) ek saath net profit (jaise +$50 / +$100) pe close karo.
+2. **Dynamic partial hedge:** ek side ka net lot imbalance / DD limit (15–20%) cross kare tabhi opposite side me
+   50–70% volume ka hedge. Pullback pe hedge profit me close, us profit se phanse trades ka load kam.
+3. **Trend-scalper engine:** alag magic pe chhota trend-following scalper (EMA/SMC direction). Uska 100% profit
+   sabse bade losing order ko partially close karne me lage.
+4. **Volatility spike pause (BTC):** abnormal badi candle (ATR spike / $1,000–2,000) pe naye orders 10–15 min pause.
+- User ki shart: trades unlimited, no SL, no TP, sirf smart trailing + smart fast recovery hedge.
+
+**Spec (user):** recovery = scalper ka naya profit sabse purane loss ko kaate; exit sirf profit / group profit;
+trend jitna strong utna wide trail, trend palte to tight; trades unlimited, spread shart nahi;
+inputs sirf Lot, 5X multiplier, Max DD, Magic.
+**Status (19):** sirf note + plan user ko bataya. EA "banao" bolne pe banega.
