@@ -315,4 +315,4 @@ recovers that symbol's main EA trades; presets magic 990100 / 990200 / 990300 / 
 allowed); First-Last keeps 20% net, 80% cuts the loss. Day close in profit: all closes are profit-only (trail,
 group, pool-paid cuts), so booked day P/L never goes negative (except Max DD); from 23:00 server no new scalps,
 profitable positions booked and fed to recovery. Panel: "Today: +$X booked, $Y loss recovered".
-**Status (19):** ✅ `Experts/DDRecoveryScalperEA.mq5` bana – guide `Guides/DDRecoveryScalperEA_Guide.md`, load files `Presets/DDRecovery/`. No fixed $ anywhere: exits only by trend-based smart trail (user).
+**Status (19):** ✅ `Experts/DDRecoveryScalperEA.mq5` bana – guide `Guides/DDRecoveryScalperEA_Guide.md`, load files `Presets/DDRecovery/`. No fixed $ anywhere: exits only by trend-based smart trail (user). v1.02: news filter + replay learning + setup score + AI lot sizing (optional ONNX via `Python/DDR_TrainONNX.py`).

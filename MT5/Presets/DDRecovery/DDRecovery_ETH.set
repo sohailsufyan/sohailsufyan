@@ -1,4 +1,4 @@
-; DDRecoveryScalperEA v1.01 - ETHUSD chart (own chart, next to SMCTrendHedgeEA)
+; DDRecoveryScalperEA v1.02 - ETHUSD chart (own chart, next to SMCTrendHedgeEA)
 InpLot=1.00
 InpHighProbMult=5.0
 InpMaxDD=0.0

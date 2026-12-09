@@ -354,4 +354,9 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
   real deal results after commission; locked scalp+hedge pairs paid down in equal lots; trail starts at 0.25 ATR
   when the trend turns and keeps at least 0.15 ATR; DD hedge only when this symbol is in loss; hedge link backed up
   in the comment; 10 s wait after a rejected order; Algo Trading OFF and a second DDRecovery chart shown on the panel
+- **v1.02 (learning + news):** MT5 economic calendar news filter (high-impact USD: no new scalps 15 min before to 30 min
+  after, winners booked before the news); daily replay of the last ~30 days of M1 with the same rules -> win rate of
+  every setup and of the 5X rule; built-in AI (logistic regression, 25 features, tested on the newest 20% and used only
+  if it beats the plain win rate; live trades teach it too); optional ONNX model trained by `Python/DDR_TrainONNX.py`
+  from the samples the EA saves in `Common\Files\DDR`; lot: 5X only when proven, half lot on weak setups, else 1X
 
