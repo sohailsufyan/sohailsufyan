@@ -303,4 +303,12 @@ Rule 2 lagega: pehle Strategy Tester me alag se test, kamzor nikle to SMCTrendHe
 **Spec (user):** recovery = scalper ka naya profit sabse purane loss ko kaate; exit sirf profit / group profit;
 trend jitna strong utna wide trail, trend palte to tight; trades unlimited, spread shart nahi;
 inputs sirf Lot, 5X multiplier, Max DD, Magic.
-**Status (19):** sirf note + plan user ko bataya. EA "banao" bolne pe banega.
+**Trade logic (user):** EMA trend (M5 9/21/50 + H1 EMA50, M15 for strong) + reaction zones:
+H4 previous 5 candles HLOC, Y / 6M / 3M / 1M / 1W / 3D / D HLOC, M15/H1 support-resistance (2+ touches).
+Entries: rejection (wick / engulf on M1) or break & retest, trend direction, room to the next big level.
+Also (user: "saare add karo"): round numbers, Asia/London/NY session high-low, liquidity sweep reclaim,
+M5/M15 FVG + order block confluence, daily VWAP pullback, RSI divergence / volume spike confirmation.
+5X = strong trend + W-or-bigger level + rejection/sweep. Panel on chart (trend, trail mode, scalps, pool,
+main basket, DD hedge, pause, nearest levels, last action). 4 symbols (XAU, BTC, ETH, USOUSD), one chart each,
+recovers that symbol's main EA trades; presets magic 990100 / 990200 / 990300 / 990400.
+**Status (19):** plan final, EA "banao" bolne pe banega.
