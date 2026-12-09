@@ -306,3 +306,70 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 - **v1.02:** manual trades: SL $5–20 (Fib leg, ATR fallback), TP min $15 aur SL×1.5 (max $40), DCA/hedge line risk ke 0.786 par, BUY+SELL dono khule = sirf SL/TP/BE, aapka apna SL/TP EA nahi chhedta, purane manual SL/TP ek baar theek
 - **v1.03:** manual trades bilkul EA jaisa: Fib SL (1.0 ± $1), Fib TP (1.272 / 1.618, min $15), DCA 3 × $5 aapke lot se aur BUY+SELL dono side, 0.786 hedge (SL 0.5 + $1, TP 1.272). $5–20 seema ab option (`InpManualLimits`, default OFF)
 - **v1.04:** breakeven lock +$0.50 (pehle +$0.20): average se +$5 hote hi SL average + $0.50, EA, hedge aur manual sab trades par
+
+---
+
+# GoldBasketScalperEA – M1 XAUUSD basket scalper (no SL, group profit close)
+
+- **Signals (closed M1 bar):** Close vs EMA200 for trend, EMA7/EMA21 order, pullback into the EMA7–21 zone,
+  confirmation candle closing beyond EMA7, RSI(14) > 50 / < 50 or hidden divergence
+- **Filters:** spread ≤ 25 pts, EMA7–21 gap ≥ 30 pts, ≤ 3 EMA21 crosses in 15 bars, StartHour–EndHour (server time)
+- **Grid:** buys and sells can run together (hedging account), max 10 orders, new order only ≥ 150 pts against the last
+  order on that side, fixed 0.01 lot or BaseLot × Multiplier^n
+- **Exit:** whole basket closes in one loop when Buy net + Sell net (profit + swap + commission) ≥ $5; optional single-order
+  close at $2 when no opposite order is in a loss; no stop-loss on any order
+- **Protection:** emergency equity stop (off by default), no new orders above 20% floating DD, max total lots 1.0, close-all switch
+- **Risk:** without the equity stop the downside is not capped – test on demo first
+
+## SMCTrendHedgeEA (Gold + BTC + ETH + US Oil)
+- **File:** `Experts/SMCTrendHedgeEA.mq5` – guide: `Guides/SMCTrendHedgeEA_Guide.md`
+- **Engines:** scalp (H4/H1 bias → M1 entry) + swing (D1/H4 bias → H1 entry), separate magic numbers
+- **Entries:** 8 SMC/price-action strategies (+6 tags in v1.12) (sweep+MSS, origin OB, FVG, Fib/OTE, breakout-retest, 3-candle,
+  key level/volume profile, EMA 9/21/50), high-probability setups use lot × 5
+- **Exit:** profit only – smart trailing, liquidity/level booking, group exit, pairing recovery; no SL/TP
+- **Hedge:** same lot, Gold $3 / BTC $100 (scalp), H4 structure break (swing), one hedge per order; hedge trails the move, and after it is booked in profit a re-entry in the original direction is allowed (v1.04); v1.05 smart hedge: no lock, both sides open, trend followed with smart/tight hedge trail, loser managed by pairing / recovery / group exit
+- **Protection:** Legs cap, Max DD % close-all + stop, spread filter
+- **v1.12:** +5 strategies from the standalone EAs, each with its own tag and ON/OFF input: 1C (1-Candle), SESS (session sweep), ORB (8:00 NY break-retest), CCT (H4/M15/M1 rectangle), LQB (liquidity block), SBO (swing breakout) – all managed by the same hedge / recovery
+- **v1.13 aggressive:** `InpAggressive` (more trades: 1C on first tap, SESS/CCT/LQB also in a NEUTRAL trend), `InpHPMinScore` 4, `InpHPWeakBias` – 5X needs micro trend + DXY on side for win rate
+
+## 4 new strategy EAs (Gold) – guide: `Guides/NewStrategies_Guide.md`
+| EA | Idea | Chart | Magic |
+|---|---|---|---|
+| `Experts/Mulham1CandleGoldEA.mq5` | HTF fresh BOS → engulfed candle zone → first tap → LTF MSS / engulfing | M1 (HTF M15) or M5 (HTF H1) | 880100 |
+| `Experts/GoldSessionORBM1EA.mq5` | Untested Asia/London/NY levels + 8:00–8:15 AM EST opening range | M1 | 880200 |
+| `Experts/CCTRectangleEA.mq5` | H4 direction candle → M15 weakness wick rectangle → M1 close-out | M1 | 880300 |
+| `Experts/GoldLiquidityBlockEA.mq5` | No Man's Land filter + external sweep + liquidity block, liquidity targets | any (M15 analysis) | 880400 |
+
+All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss / equity stop. Presets in `Presets/NewStrategies/`.
+
+## DDRecoveryScalperEA (own chart next to the main EA) – guide: `Guides/DDRecoveryScalperEA_Guide.md`
+- **File:** `Experts/DDRecoveryScalperEA.mq5` – load files `Presets/DDRecovery/` (Gold 990100, BTC 990200, ETH 990300, Oil 990400)
+- **Inputs:** only Lot, 5X multiplier, Max DD %, Magic
+- **Scalper:** M5 EMA trend + H1 confirm; entries at H4 last-5 / D / 3D / W / 1M / 3M / 6M / Y HLOC, S/R, sessions, VWAP,
+  round numbers (rejection, sweep, break-retest), EMA pullback, 5-candle breakout, FVG, OB; 5X on strong trend + big zone
+- **Exits:** profit only, trend-based smart trail (wide in a strong trend, tight when it turns), group exit; no SL/TP
+- **Recovery:** 100% of every profit cuts the oldest losing trade on the symbol; first-last offset; scalp hedge after 2 ATR;
+  DD partial hedge (60% of imbalance at 15% DD, trend side only); spike pause; day closes in profit
+- **v1.01 (check pass):** fresh scalps are never cut by the pool; daily pool (a day's booked P/L stays >= 0);
+  real deal results after commission; locked scalp+hedge pairs paid down in equal lots; trail starts at 0.25 ATR
+  when the trend turns and keeps at least 0.15 ATR; DD hedge only when this symbol is in loss; hedge link backed up
+  in the comment; 10 s wait after a rejected order; Algo Trading OFF and a second DDRecovery chart shown on the panel
+- **v1.02 (learning + news):** MT5 economic calendar news filter (high-impact USD: no new scalps 15 min before to 30 min
+  after, winners booked before the news); daily replay of the last ~30 days of M1 with the same rules -> win rate of
+  every setup and of the 5X rule; built-in AI (logistic regression, 25 features, tested on the newest 20% and used only
+  if it beats the plain win rate; live trades teach it too); optional ONNX model trained by `Python/DDR_TrainONNX.py`
+  from the samples the EA saves in `Common\Files\DDR`; lot: 5X only when proven, half lot on weak setups, else 1X
+- **v1.03 (maths + price action):** Kalman slope + Hurst exponent (half lot against / mean-reverting, wider trail when
+  trending), Kelly lot from the replayed trail's W / L (0.5X when f <= 0, up to 5X only for the proven 5X rule, floor
+  0.25X), spread check; 4 trail levels TIGHT / NORMAL / WIDE / SUPER (tight + early start on Kalman / CHoCH / reversal
+  against); TREND SHIELD (60% of the net lot on the trend side when Kalman >= 0.30 + Hurst >= 0.55 move against the
+  net position, or DD >= 15%; 5 min cooldown); spike pause ends when calm (5-15 min); zones: Fibonacci (M15/H1/H4 legs +
+  3M range, OTE), H1/H4 swing S/R + flip, range, OB "A", supply / demand bases, breakers, IFVG, FVG, QML / MPL, EQH / EQL,
+  CRT, trendlines, volume profile POC / HVN, chart patterns, broken structure, touch count + confluence; setups SRSI,
+  SQZ, FIB, BOS, CISD, RSITL, MAX, PAT, TRI, TBS, CDL (grouped candles), WK, CP, FO, 3D, ABS, HTF and more (36 tags,
+  none of them a condition); AI on 71 features (kill zones, macros, SMT, premium / discount, OHLC phase, D1 trend);
+  fixes: no stale entry after Algo Trading OFF, shield cooldown, foreign trades out of the shield sum
+- **24 hours:** the 23:00 day close (no new scalps, winners booked) is removed; only news / spike pauses stop new scalps
+- **Friday rule:** on symbols that close for the weekend (Gold, Oil) no new scalps from Friday 20:00 server and winning
+  scalps are booked before the weekend gap; symbols that trade on Saturday (BTC, ETH) keep trading
+

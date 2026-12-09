@@ -1,0 +1,318 @@
+# Setups Reference – aage ke EA ke liye (Hinglish)
+
+Ye note un saari images aur videos ka hai jo user ne EA banane ke liye diye. Maqsad: **zyada setups =
+zyada trade ke chance, aur sirf confirmed setups = zyada winning trades.**
+Images `images/` me, video ke frames `videos/` me hain. (Original 2 .mov videos ~53 MB ki thi, repo me
+sirf unke frame sheets rakhe hain.)
+
+> **Ye kya hai:** user ke personally use kiye jaane wale setups – Claude ki learning ke liye, taaki EA inhe
+> pehchan sake. **EA ka kaam: inme se koi bhi setup dikhe → turant trade. Baaki (galat gaya to) recovery
+> hedge manager sambhalega.**
+>
+> **USER KA RULE (sabse zaroori):** har setup apne aap me ek **alag, independent strategy** hai.
+> "Ye ho tabhi trade" jaisi extra shart **nahi** lagani. **Koi bhi ek accha setup bane → turant trade.**
+> Kai setup ek saath milein to sirf score / lot (5X) badhega – kisi setup ko dusre ka wait nahi karna.
+>
+> **USER KA RULE 2 – loss wali strategy mix nahi karni:** EA me sirf wahi setup jodna jo achha chalta ho.
+> Jo strategy positions ko baar-baar loss me le jaye, use EA me **mix nahi karna**.
+> - Har setup ka apna tag (comment me) hoga, taaki uska win/loss alag dikhe.
+> - Naya setup jodne se pehle Strategy Tester (Gold/BTC, kuch mahine) pe alag se check; kamzor ho to nahi jodna.
+> - Live/demo me koi setup lagatar loss de (jaise pichhle 20 trade me win rate kam ho) to EA use khud band kar de.
+> - Note: koi bhi strategy 100% loss-free nahi hoti – maqsad sirf kamzor setups ko bahar rakhna hai.
+
+Status column: ✅ = SMCTrendHedgeEA (v1.03) me laga hai, ➕ = abhi nahi laga, agle EA me add kar sakte hain.
+
+---
+
+## 1. Multi-timeframe ka dhancha
+| # | Image | Rule | Status |
+|---|---|---|---|
+| 21 | `21_power_of_timeframe.jpg` | **4H** = direction, key levels, supply/demand. **1H** = trend, liquidity, breaks, reversal, OB, FVG. **5m** = confirmation | ✅ (scalp H4→H1→M5/M1, swing D1→H4→H1) |
+| 05 | `05_liquidity_scalping_setup_15m_5m_1m.jpg` | 15M → 5M → 1M, SSL sweep → MSS → retracement entry, RR 1:3, TP next liquidity | ✅ (sweep + MSS + retrace) |
+| 03, 06 | `03_/06_stockraft_ob_tap_1m_*.jpg` | XAUUSD: 1H candle direction, 1M pe displacement → OB, **OB tap on 1M = entry**, SL OB ke neeche, TP 1:2 ya next liquidity. Entry 1H candle ke 40–45 min window me | ✅ OB tap / ➕ 1H window (user ne OFF kaha) |
+
+## 2. Liquidity
+| # | Image | Rule | Status |
+|---|---|---|---|
+| 04 | `04_liquidity_sweep_setup.jpg` | POI / LQ sweep (SSL ke neeche wick), phir BOS, entry POI se, target BSL | ✅ |
+| 17 | `17_where_liquidity_sits_bsl.jpg` | Barabar swing highs ke upar buy-side liquidity (stops + breakout buyers) | ✅ EQH/EQL + targets |
+| 12 | `12_the_liquidity_sweep.jpg` | Price obvious high ke paar jaata hai aur turant range me wapas – breakout buyers trap | ✅ |
+| 11 | `11_sweep_not_reversal_confirmation.jpg` | **Sirf rejection reversal nahi hai.** Bearish displacement + short-term swing low ka break (MSS) chahiye | ✅ (sweep tabhi valid jab displacement + MSS) |
+| 07 | `07_entry_sl_target_eql_sweep_fvg.jpg` | EQL sweep → BOS → FVG retracement pe entry, SL sweep low ke neeche, target next liquidity / pichla swing high | ✅ (SL ki jagah hedge) |
+| 08 | `08_liquidity_bos_fvg_title.jpg` | Liquidity + BOS + FVG setup (title) | ✅ |
+
+## 3. Sweep vs real breakout
+| # | Image | Rule | Status |
+|---|---|---|---|
+| 13 | `13_real_breakout.jpg` | Asli breakout = level ke upar strong candle close, range ke bahar tikna, follow-through | ✅ |
+| 14 | `14_sweep_vs_breakout_table.jpg` | Sweep: level ke paar jaake jaldi wapas, wick/rejection, reversal sirf displacement/MSS se. Breakout: bahar tikta hai, momentum, retest karke chalta hai | ✅ |
+| 16 | `16_retest_reveals_more.jpg` | Purana resistance retest pe support bane aur upar chale = breakout pakka | ✅ breakout + retest |
+| 15 | `15_sweep_vs_breakout_title.jpg` | Series ka title | – |
+
+## 4. Order blocks
+| # | Image | Rule | Status |
+|---|---|---|---|
+| 18 | `18_ob_context_abc.jpg` | Downtrend → BOS (trend shift) → teen OB: A, B, C | ✅ |
+| 19 | `19_ob_outcome_reversal_from_A.jpg` | B aur C ignore hue, price **A (origin OB, jisse displacement + BOS hua)** se palta | ✅ sirf origin OB, toota/mitigated OB invalid |
+| 20 | `20_3_order_blocks_question.jpg` | "A, B ya C?" – jawab A | ✅ |
+| 22 | `22_volume_profile_order_blocks.jpg` | OB + volume profile: HVN (support/resistance), POC. OB HVN/POC pe ho = smart money reaction ka zyada chance | ✅ (tick-volume profile, HVN/POC score) |
+
+## 5. Candle sequence / confirmation
+| # | Image | Rule | Status |
+|---|---|---|---|
+| 09 | `09_3candle_momentum_answer.jpg` | Candle 1 strong, candle 2 chhota pullback, candle 3 candle 2 ke high ke upar close = momentum wapas. Candle 3 fail = kamzor | ✅ |
+| 10 | `10_3candle_at_demand.jpg` | Wahi sequence demand zone pe = reversal | ✅ |
+
+## 6. Fibonacci
+| # | Image | Rule | Status |
+|---|---|---|---|
+| 23 | `23_fibonacci_explained_ote.jpg` | Swing low → high. 23.6/38.2 shallow, 50 psychological, 61.8 golden, 78.6 deep, **OTE 61.8–78.6**, 100% ke paar setup khatam. Fib guide hai guarantee nahi – structure + liquidity + price action ke saath use karo | ✅ golden 0.5–0.618, OTE 0.618–0.786 |
+
+## 7. Whale EA (sirf reference, copy nahi)
+| # | Image | Note |
+|---|---|---|
+| 01 | `01_whale_ea_trade_history.jpg` | US30/NAS100 pe 5 lot ke buy, jode me (2-2 order), trailing SL se close |
+| 02 | `02_whale_ea_myfxbook_stats.jpg` | Gain +952% sirf ek mahine me, **drawdown 41%**, deposit ~$10.7k – risk bahut zyada |
+
+---
+
+## 8. Video 1 – trading concepts overview (`videos/video1_concepts_*.jpg`)
+| Concept | Kaam | Status |
+|---|---|---|
+| Fibonacci retracement | Key levels, swing low→high | ✅ |
+| Breakout patterns: triangle, flag, rectangle, wedge | Range/pattern ke breakout pe entry | ➕ (sirf swing-level breakout hai, pattern detection nahi) |
+| Reversal patterns: head & shoulders, double top/bottom, triple top/bottom, cup & handle | Trend ke end pe reversal | ➕ (EQH/EQL sweep se thoda cover) |
+| Elliott wave (5 waves, wave 3 sabse lamba, wave 4 ~0.382 pullback) | Trend ke wave me entry | ➕ |
+| Fair value gap (price gap bharne aata hai – "magnet") | FVG retrace entry | ✅ |
+| Candlestick: hammer, shooting star, engulfing | Confirmation | ✅ engulfing + rejection wick |
+| Harmonic patterns (bullish bat, XABCD) | Reversal zone | ➕ |
+| Support & resistance, dynamic S/R | Levels | ✅ key levels + EMA |
+| Trend lines | Trend line touch/break entry | ➕ |
+| Momentum indicators (MACD), Parabolic SAR | Trending market me best | ➕ |
+| Oscillators (stochastic, oversold/overbought) | Choppy/sideways market me best | ➕ |
+| Divergence | Price vs indicator ulta signal | ✅ RSI regular + hidden (score) |
+| Volume | Confirmation | ✅ volume spike (score) |
+| Heikin Ashi, Renko, Gann angles, moon phases | – | ✗ (EA ke kaam ke nahi) |
+
+## 9. Video 2 – Fibonacci strategies (`videos/video2_fib_strategies_*.jpg`)
+| Part | Rule | Status |
+|---|---|---|
+| Fractals (Williams) | Swing high/low pehchanna; beginner indicator use kare, baad me khud major swings pehchane | ✅ (fractal swings) |
+| Strategy #1 – S/R flip + Fib | Resistance toota → wahi support bana → Fib 0.5–0.618 isi level pe = entry | ✅ breakout-retest + Fib (alag-alag), ➕ dono ek saath = extra score |
+| Strategy #2 – Moving average + Fib | MA (EMA 21/50) Fib golden zone ke andar ho = confluence | ➕ score booster |
+| Strategy #3 – Anchored VWAP confluence | Swing se anchored VWAP, Fib zone ke saath mile = entry | ➕ |
+| Entry trigger – engulfing bars | Zone pe engulfing candle = entry | ✅ |
+
+---
+
+## 10. Agle EA ke liye todo (zyada setups + zyada wins)
+1. **Pattern breakouts:** triangle / flag / rectangle / wedge detection + retest entry.
+2. **Reversal patterns:** double top/bottom (EQH/EQL sweep ke saath), head & shoulders neckline break.
+3. **Confluence boosters:** EMA21/50 Fib zone ke andar, anchored VWAP Fib zone pe, S/R flip level Fib zone pe.
+4. **Trend lines:** 3-touch trend line, bounce aur break + retest.
+5. **Market regime:** trending me momentum setups (MACD/PSAR), sideways me oscillator setups (stochastic).
+6. **Elliott wave 3 entry:** wave 2 ka 0.5–0.618 pullback + BOS.
+7. **Harmonic (bat/gartley)** – baad me, sabse complex.
+8. Har naya setup comment me apna tag likhe, taaki History se pata chale kaunsa setup zyada jeet raha hai,
+   aur kamzor setup band ya kam score kiya ja sake.
+
+## 11. Mindset (images 24, 25)
+- `24_mindset_end_up_winning.jpg`: "No matter how much you lose, if you end up winning." Raste me loss aayenge,
+  jeetna tabhi hai jab account bacha rahe. EA ke liye matlab: **Max DD hamesha ON**, lot capital ke hisaab se.
+- `25_mindset_patience.jpg`: Zyada trade → experience → shaanti → **patience sabse badi trading skill.**
+  EA ke liye matlab: sirf confirmed setup pe entry, NEUTRAL bias pe wait, averaging nahi.
+
+## 12. Video 3 – FVG + entry candles (`videos/video3_fvg_entry_candles.jpg`)
+Price FVG me wapas aaye, **FVG ke andar confirmation candle bane tab entry**:
+| Bullish FVG (buy) | Bearish FVG (sell) | Status |
+|---|---|---|
+| Hammer | Inverted hammer / shooting star | ✅ rejection wick |
+| Bullish engulfing | Bearish engulfing | ✅ |
+| Bullish harami | Bearish harami | ➕ |
+| Morning star | Evening star | ➕ (3C se thoda cover) |
+| Three white soldiers | Three black crows | ➕ (3C se thoda cover) |
+
+Agle EA me: harami, morning/evening star, three soldiers/crows ko bhi confirmation list me jodna.
+
+## 13. Video 4 – 4H range + 5m scalping (BTC) (`videos/video4_4h_range_5m_scalp.jpg`)
+1. **Step 1:** din ki pehli 4H candle ka High aur Low mark karo = range.
+2. **Step 2:** 5m chart pe ek candle range ke **bahar close** kare (fake breakout / sweep).
+3. **Step 3:** phir 5m candle wapas **range ke andar close** kare → entry range ke andar ki taraf.
+   SL bahar gaye wick ke extreme pe, TP range ki doosri side (~2R).
+4. Din khatam hone pe (end of day) nayi entry valid nahi.
+5. Video ka claim: ~72% winrate (3 din ke examples) – khud bade sample pe test karna zaroori.
+Status: ➕ – naya setup. Hamare sweep logic jaisa hai par **fixed 4H opening range** pe; Gold aur BTC dono ke
+liye agle EA me "4H Range Reclaim" strategy ke roop me jod sakte hain (session ke hisaab se server time set karna hoga).
+
+## 14. Video 2 dobara (poora version) (`videos/video2_fib_strategies_full.jpg`)
+Section 9 wali hi video (~6 min): fractals, swing → Fib 0.5–0.618, swap zones (S/R flip), Strategy #2 MA
+confluence (MA pe bounce + Fib), Strategy #3 anchored VWAP, entry trigger engulfing bar (2-candle, doosri
+candle pehli ko poora engulf kare). Naya kuch nahi, notes section 9 me hain.
+
+## Todo me jodo
+9. **4H Range Reclaim** (video 4).
+10. Harami / morning-evening star / three soldiers-crows confirmation (video 3).
+
+
+## 15. Naye images (26–41) – sab alag-alag strategy banengi (koi extra shart nahi)
+| # | Image | Setup (trade kab) |
+|---|---|---|
+| 26 | `26_institutional_pa_cheatsheet_qm.jpg` | **Quasimodo (QM/QML):** H → HH → LL (purana L tootna) → price QML (left shoulder level) pe wapas = entry. Variants: QM quick/late retest, QM shadow, QM re-entry (small QML), continuation QM, ignored QM (fakeout), 2R/2S fakeout, V-twin, ruler, MPL stop hunt + engulf, flag limit, fakeout V1/V2 (SR flip)/V3 (diamond), double SR, 3-drive, compression (CP), compression liquidity (CPLQ), can-can |
+| 27 | `27_market_structure_lh_sell.jpg` | Downtrend: LL bane → pullback me LH (pichle low ke retest pe) → **LH pe sell**; reversal candle pe close; jab tak naya high pichle high ke upar na bane tab tak har LH pe sell (uptrend me ulta, HL pe buy) |
+| 28 | `28_gold_3m_sweep_mss_ob_arrays.jpg` | XAUUSD 3m London: SSL sweep → MSS → OB high pe entry, target BSL; trend me har **OB open / MB / OB MT** (bullish arrays) pe add/re-entry |
+| 29 | `29_rsi_trendline_breakout.jpg` | **RSI trendline breakout:** RSI oversold me apni downtrend line tode + price trendline tode → buy (overbought me ulta → sell) |
+| 30 | `30_pullbacks_on_support.jpg` | Downtrend channel: tuta hua support → pullback me resistance bane → **wahan sell**, har pullback pe repeat (uptrend me ulta) |
+| 31 | `31_reasons_to_enter_trade.jpg` | Uptrend + trendline + support zone confluence pe **massive bullish candle** → buy |
+| 32 | `32_fibonacci_secrets_786_886.jpg` | 38.2% low probability, 61.8% good, **78.6–88.6% very good** (sell/buy area); 61.8 pe "manipulation" ho sakti hai |
+| 33 | `33_trend_break_pullback_wicks.jpg` | Trendline break → pullback → **multiple wick rejections** pe entry |
+| 34 | `34_moving_average_setups.jpg` | MA setups: 50 mid-term cross (key level), 25 short-term cross, **5-8-13 trend shift** (support/resistance pe), 50/200 golden/death cross, 100 aur 200 pullbacks, **8-15 short-term entries** (resistance pe) |
+| 35 | `35_pullback_vs_breakout.jpg` | Pullback entry (sasta, par pullback na aaye) + breakout entry (bada move, par fake ho sakta) – **dono alag strategy** |
+| 36 | `36_triple_candlestick_patterns.jpg` | Morning/evening star, morning/evening doji star, bullish/bearish abandoned baby, three white soldiers / black crows, bullish/bearish three line strike |
+| 37 | `37_types_of_reversals.jpg` | Fakeout (EQH ke upar jaake girna), quasimodo (BoS + FVG), accumulation (range low pe accumulation phir breakout), V-shape (liquidity sweep ke baad seedha upar), sweep-the-sweep (do baar stop hunt), failure (resistance pe lower high) |
+| 38 | `38_trade_explanation_trendline_volume.jpg` | Trendline toota → naya low → retest pe pichla high nahi toota → previous low break → **strong volume par price push nahi kar paya → sell** |
+| 39 | `39_chart_patterns_buy_sell.jpg` | Bullish: flag, pennant, cup & handle, ascending triangle, symmetrical triangle, measured move up, ascending scallop, 3 rising valleys. Bearish: flag, pennant, inverted cup, descending triangle, symmetrical triangle, measured move down, descending scallop, 3 descending peaks. Reversal: double bottom, diamond bottom, tops rectangle, head & shoulders |
+| 40 | `40_btc_structure_channel_discord.jpg` | BTC: HH/HL/LH/LL + CHoCH, descending channel ka breakout, demand zone (strong low) se reversal |
+| 41 | `41_price_action_edges_volume.jpg` | **Edge:** imbalance se level bana → baad me price usi level pe aaye (unexpected volume aggression ke saath) → reaction / reversal |
+
+## Todo (images 26–41 se) – har ek alag strategy, koi bhi mile to trade
+11. Quasimodo (QML) + uske variants (fakeout, 3-drive, compression, MPL).
+12. LH/HL pullback continuation (har LH pe sell / har HL pe buy jab tak structure na toote).
+13. RSI trendline breakout.
+14. Channel / support-resistance flip pullback.
+15. Trendline + support confluence + massive candle.
+16. Fib 78.6–88.6% deep zone.
+17. Trendline break + pullback + multiple wick rejection.
+18. MA setups: 5-8-13 shift, 8-15, 25/50 cross at key level, 100/200 pullback, golden/death cross.
+19. Triple candle patterns (abandoned baby, three line strike, doji star) as confirmation.
+20. Reversal types: accumulation, V-shape, sweep-the-sweep, failure.
+21. Volume failure (high volume par push nahi) + price-action edge (imbalance level retest).
+22. Chart patterns: flag, pennant, triangles, cup & handle, scallop, measured move, H&S, double/diamond bottom.
+
+## 16. Naye setups (images 42–48) – har ek alag strategy, koi bhi mile to trade
+| # | Image | Setup |
+|---|---|---|
+| 42 | `42_gold_1h_key_levels_3m_wo_4h_open_dsr.jpg` | Gold 1H: **4H open** ke upar hold + **D SR** (daily support/resistance) se bounce → buy, target **WO** (weekly open) aur **3M** level. Naye levels: **4H open, Weekly open, Daily SR** |
+| 43 | `43_gold_h1_m15_bsl_sweep_mss_fvg_sell.jpg` | Gold H1→M15: BSL ke upar sweep → MSS → FVG retest pe sell → target SSL |
+| 44 | `44_gold_h1_m15_bsl_ob_fvg_sell.jpg` | Gold H1→M15: BSL sweep, $$ (EQL liquidity) le ke upar jaana, bearish OB + FVG pe sell, target neeche ki liquidity |
+| 45 | `45_guide_chart_patterns_sr.jpg` | Reversal (double top/bottom, H&S, inverse H&S, rising/falling wedge), continuation (wedge, rectangle, pennant), bilateral (asc/desc/sym triangle). **Trigger = breakout, entry = retest.** Bada TF = zyada reliable. S/R: horizontal, trendline, dynamic (EMA), structure flip |
+| 46 | `46_guide_candlestick_patterns_all.jpg` | Saare bullish/bearish candle patterns: hammer, engulfing, piercing, morning star, harami, belt hold, three line strike, kicking, tasuki gap, rising/falling three methods, hanging man, shooting star, dark cloud, evening star, tower top/bottom, advance block. **Candle close ka wait** |
+| 47 | `47_guide_candle_context_wicks_ema.jpg` | Context zaroori: candle ko location (S/R, EMA) ke saath dekho. Bade candle = strong trend, trend ke end me chhote candle = kamzori. Key level pe lambe wick = rejection. Evening star + MA rejection = sell |
+| 48 | `48_guide_ema50_ema200_rules.jpg` | EMA50/200: golden cross (50 upar) / death cross (50 neeche) swing bias ke liye; price EMA200 ke upar = uptrend filter; EMA resistance se support ban jaata hai; steep EMA = strong trend |
+
+(`26` wala QM cheat sheet dobara aaya tha – already saved.)
+
+## 17. Mindset (images 49–55)
+- **21 rules:** plan follow karo feelings nahi, discipline > intelligence, chhota loss = strength, trade jo dikhe
+  wo (hope nahi), **zabardasti trade se miss karna behtar**, revenge nahi, risk pehle – profit baad me,
+  "market impatient se patient ko paisa deta hai".
+- **7 habits:** capital pehle bachao, weekend review, sirf apna edge trade karo, journal, backtest, kab trade
+  nahi karna wo jaano, stats track karo.
+- Discipline trades jitata hai, consistency game jitati hai. 0% focus money, **100% focus risk**.
+  Calculated risk, all-in nahi. Retracement se mat daro – price seedhi line me nahi chalta.
+  Opportunity na ho to **wait**, FOMO nahi, rules nahi todne.
+
+**EA ke liye matlab:** Max DD ON, lot capital ke hisaab se, har trade ka tag + stats (kaunsa setup jeet raha),
+setup na ho to trade nahi – par setup bane to bina extra shart turant trade.
+
+## Todo (images 42–48 se)
+23. Naye key levels: **4H open, Weekly open (WO), Daily SR** – target + reaction setup.
+24. Candle pattern library poori (section 46 ki list) as confirmation / standalone at level.
+25. EMA50/200 golden/death cross + EMA200 trend filter (score), EMA flip (resistance→support) setup.
+
+## 18. Naye strategy prompts (user ne bheje) – abhi sirf note, EA "banao" bolne pe
+
+### 18a. "1-Candle" Gold scalping (M1 chart + HTF M15, ya M5 chart + HTF H1)
+1. **HTF fresh BOS:** HTF candle ki clean body (wick nahi) pehli baar last swing high/low ke paar close; 1–3 body momentum ke saath. Purana / retest ho chuka zone ignore.
+2. **Engulfed candle zone:** BOS impulse leg me 1–3 chhoti ulti candles ko ek strong momentum candle engulf kare → chhoti candle(s) ka High–Low = POI zone (single use).
+3. **First tap:** price pehli baar zone me aaye → zone mitigated (ek hi trade).
+4. **LTF trigger (OR):** (A) chart TF pe MSS – body close last counter-trend swing ke paar, YA (B) zone se strong pro-trend engulfing candle → turant market order.
+- SL zone ke extreme ke paar, TP 3R, 1R pe break-even (+commission buffer), phir LTF swing / ATR trail.
+- Comment: `Mulham_1Candle_Gold`.
+
+### 18b. M1 Gold – untested session liquidity + 8:00 AM EST opening range
+- **Levels:** Asia / London / NY session High–Low (untested rehne tak), aur 8:00–8:15 AM EST box (High, Low, 50%).
+  M5 body level ke paar decisively close kare → level mitigated (hat jaye).
+- **Setup A (long):** untested session LOW tap/sweep, M1 aur M5 pe neeche close nahi, M1 candle wapas upar close → BUY.
+- **Setup B (short):** untested session HIGH tap/sweep, upar close nahi, M1 wapas neeche close → SELL.
+- **Setup C (ORB):** box breakout → box edge ya 50% retest → box ke bahar rejection candle → breakout direction me trade.
+- SL swept level / ORB extreme ke paar (100–200 points buffer), 1R pe BE, trail opposing untested level ki taraf (default 3R).
+- Vantage (GMT+2/+3) pe 8:00 AM New York = 15:00 server time (saal bhar).
+- Comment: `M1_Gold_Session_ORB`.
+
+### 18c. "CCT Rectangle Setup" (Candle Continuity Theory) – H4 / M15 / M1
+1. **H4 direction candle:**
+   - **Bullish:** closed H4 candle pichhli H4 candle ka Low sweep kare, phir pichhli candle ke High ke upar decisively close.
+     Iska Close (= agli candle ka Open) premium/discount line, aur iska High = target.
+   - **Bearish:** mirror – pichhla High sweep, pichhle Low ke neeche close. Close = line, Low = target.
+   - **High probability:** retracement agli hi H4 candle me ho, aur direction candle ka protected extreme na toote.
+2. **M15 weakness + rectangle:**
+   - Price H4 Open line ke favourable side aaye (bullish me neeche, bearish me upar). Unfilled FVG ke andar swing ho to behtar.
+   - M15 candle recent M15 swing low (bullish) / high (bearish) ko wick se sweep kare, lekin uske paar close na kare.
+   - Rectangle = us candle ka wick zone (swept swing level se wick ki tip tak).
+3. **M1 entry:** M1 body rectangle ke top ke upar close → BUY, bottom ke neeche close → SELL. Har box ek hi baar.
+- SL rectangle ke wick extreme ke paar, 1R pe BE (+commission), phir M1 swing / ATR trail.
+- TP: H4 direction candle ka High/Low, ya fixed RR (jaise 4R).
+- Inputs: BiasTF H4, WeaknessTF M15, EntryTF M1, risk % / fixed lot, magic, max spread, TP mode.
+- Comment: `CCT_Rectangle_EA`.
+
+### 18d. "Advanced Liquidity Concepts on Gold" – No Man's Land + inducement sweep + liquidity block (M15, M5/H4 alignment)
+1. **External range + No Man's Land (M15):** major unmitigated swing high (buy-side liquidity) aur swing low
+   (sell-side liquidity). Beech ka zone = **No Man's Land** – price andar chop kare to koi entry nahi.
+2. **Internal liquidity trail (fuel):** price ek extreme ki taraf jaate waqt peeche chhode intact swings
+   (upar jaate higher lows → bearish setup ke TP; neeche jaate lower highs → bullish setup ke TP).
+3. **Inducement sweep + liquidity block:**
+   - **Short:** price external High tod ke upar jaye (buy stops sweep), aur untouched extreme **bearish liquidity block**
+     (sharp drop se pehle ki last consolidation / up-move range) me tap kare.
+   - **Long:** mirror – external Low sweep, untouched **bullish liquidity block** me tap.
+   - Block = rectangle, internal targets = trend rays.
+4. **Entry + exit:** block tap pe turant market order (optional LTF rejection), SL block ke bahar.
+   TP1, TP2 = internal intact levels, final TP = opposite external extreme. TP1 sweep (ya 1.5R) pe SL break-even,
+   phir naye lower highs / higher lows ke peeche trail. Har block ek hi baar.
+- Comment: `IE_Gold_LiquidityBlock`.
+
+**Status (18a–18d):** ✅ chaaron alag EA ban gaye (Mulham1CandleGoldEA, GoldSessionORBM1EA, CCTRectangleEA, GoldLiquidityBlockEA) – guide `Guides/NewStrategies_Guide.md`.
+Rule 2 lagega: pehle Strategy Tester me alag se test, kamzor nikle to SMCTrendHedgeEA me mix nahi.
+
+### 18e. Gold Swing Breakout ("Scraper Gold" style, René Balke video) – pending stop orders
+1. **Swing detection (SwingTF H1 default, ya M15):** fractal / pivot swing high aur low, sirf closed candles
+   (index >= 1), repaint nahi. Fresh aur unmitigated swings hi lene hain.
+2. **Pending orders:** recent swing high ke upar + buffer pe **Buy Stop**, recent swing low ke neeche − buffer pe
+   **Sell Stop**. Har swing level pe sirf ek Buy Stop aur ek Sell Stop (duplicate stacking nahi).
+   Naya valid swing bane to order update ho, purana stale order ya session khatam hone pe order delete ho.
+3. **Filters:** spread > MaxSpreadPoints ho to order place / modify nahi. Trading session start/end hours.
+4. **SL / TP:** initial SL aur TP points me ya ATR se.
+5. **Management (har tick):** profit threshold pe SL break-even + commission buffer, phir tight trailing
+   (distance + step) taaki Gold breakout ka momentum lock ho.
+6. **Performance:** swing calculation sirf naye SwingTF bar pe, trailing har tick.
+- Inputs: SwingTF (H1), swing lookback bars, breakout buffer (points), SL/TP (points ya ATR), risk % / fixed lot,
+  magic, max spread (points), session start/end hours, BE trigger + buffer, trail distance + step.
+- Comment: `Gold_Swing_Breakout`.
+
+**Status (18a–18e):** ✅ user ke kehne pe SMCTrendHedgeEA v1.12 me jod diye (tags 1C, SESS, ORB, CCT, LQB, SBO), har ek ka ON/OFF input, recovery hedge ke saath. Rule 2: jo tag loss de use OFF karna. 18a–18d ke alag EA bhi repo me hain (SL/TP wale).
+
+## 19. DD recovery ideas (user ne bheje) – alag EA, alag chart
+1. **First-and-Last order offset:** poore basket ke profit ka wait nahi. Sabse naya trade achhe profit me aaye to
+   usko aur sabse zyada loss wale trade (ka hissa) ek saath net profit (jaise +$50 / +$100) pe close karo.
+2. **Dynamic partial hedge:** ek side ka net lot imbalance / DD limit (15–20%) cross kare tabhi opposite side me
+   50–70% volume ka hedge. Pullback pe hedge profit me close, us profit se phanse trades ka load kam.
+3. **Trend-scalper engine:** alag magic pe chhota trend-following scalper (EMA/SMC direction). Uska 100% profit
+   sabse bade losing order ko partially close karne me lage.
+4. **Volatility spike pause (BTC):** abnormal badi candle (ATR spike / $1,000–2,000) pe naye orders 10–15 min pause.
+- User ki shart: trades unlimited, no SL, no TP, sirf smart trailing + smart fast recovery hedge.
+
+**Spec (user):** recovery = scalper ka naya profit sabse purane loss ko kaate; exit sirf profit / group profit;
+trend jitna strong utna wide trail, trend palte to tight; trades unlimited, spread shart nahi;
+inputs sirf Lot, 5X multiplier, Max DD, Magic.
+**Trade logic (user):** EMA trend (M5 9/21/50 + H1 EMA50, M15 for strong) + reaction zones:
+H4 previous 5 candles HLOC, Y / 6M / 3M / 1M / 1W / 3D / D HLOC, M15/H1 support-resistance (2+ touches).
+Entries: rejection (wick / engulf on M1) or break & retest, trend direction, room to the next big level.
+Also (user: "saare add karo"): round numbers, Asia/London/NY session high-low, liquidity sweep reclaim,
+M5/M15 FVG + order block confluence, daily VWAP pullback, RSI divergence / volume spike confirmation.
+5X = strong trend + W-or-bigger level + rejection/sweep. Panel on chart (trend, trail mode, scalps, pool,
+main basket, DD hedge, pause, nearest levels, last action). 4 symbols (XAU, BTC, ETH, USOUSD), one chart each,
+recovers that symbol's main EA trades; presets magic 990100 / 990200 / 990300 / 990400.
+**Fast recovery + day close (user):** every booked profit cuts the oldest loser on the same tick (min-lot cuts
+allowed); First-Last keeps 20% net, 80% cuts the loss. Day close in profit: all closes are profit-only (trail,
+group, pool-paid cuts), so booked day P/L never goes negative (except Max DD); from 23:00 server no new scalps,
+profitable positions booked and fed to recovery. Panel: "Today: +$X booked, $Y loss recovered".
+**Status (19):** ✅ `Experts/DDRecoveryScalperEA.mq5` bana – guide `Guides/DDRecoveryScalperEA_Guide.md`, load files `Presets/DDRecovery/`. No fixed $ anywhere: exits only by trend-based smart trail (user). v1.02: news filter + replay learning + setup score + AI lot sizing (optional ONNX via `Python/DDR_TrainONNX.py`).

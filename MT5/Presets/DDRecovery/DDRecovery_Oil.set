@@ -1,0 +1,5 @@
+; DDRecoveryScalperEA v1.03 - USOUSD (US Oil) chart (own chart, next to SMCTrendHedgeEA)
+InpLot=1.00
+InpHighProbMult=5.0
+InpMaxDD=0.0
+InpMagic=990400

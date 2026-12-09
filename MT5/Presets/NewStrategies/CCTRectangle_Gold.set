@@ -1,0 +1,27 @@
+; CCTRectangleEA v1.00 - XAUUSD (attach on M1), H4 / M15 / M1
+InpBiasTF=16388
+InpWeaknessTF=15
+InpEntryTF=1
+InpBiasMaxBars=3
+InpDecisivePts=0
+InpSwingStrength=2
+InpSwingLookback=30
+InpBoxMaxBars=16
+InpEntrySwing=2
+InpLotMode=0
+InpRiskPercent=1.0
+InpFixedLots=0.10
+InpTPMode=0
+InpRR=4.0
+InpMinRR=1.5
+InpSLBufferPts=30
+InpBEBufferPts=20
+InpTrailATR=1.5
+InpMagic=880300
+InpMaxSpreadPts=50
+InpSlippagePts=30
+InpMaxPositions=1
+InpMaxDailyLoss=3.0
+InpEquityStop=10.0
+InpCloseAll=false
+InpDraw=true
