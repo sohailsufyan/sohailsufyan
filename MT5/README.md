@@ -372,4 +372,12 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 - **24 hours:** the 23:00 day close (no new scalps, winners booked) is removed; only news / spike pauses stop new scalps
 - **Friday rule:** on symbols that close for the weekend (Gold, Oil) no new scalps from Friday 20:00 server and winning
   scalps are booked before the weekend gap; symbols that trade on Saturday (BTC, ETH) keep trading
+- **v1.04 (survival + DCA + maths hedge + profit engine):** maths hedge distance = Cornish-Fisher 95% tail quantile x
+  GARCH(1,1) sigma of the next 30 min (M5, refitted hourly), 1.5-4 ATR, snapped just beyond a strong zone; auto DCA
+  (3 equal-lot legs at 0.382 / 0.618 / 0.786 of the hedge distance, zone-snapped, only while the trend is still with it -
+  stops at once when the trend / Kalman turns), basket trails as one on its average price; continuous trend-score trail
+  (EMA gap + Kalman + Hurst + efficiency ratio + H4: the better the trend the wider the trail); group profit (scalps +
+  hedges closed together after giving back 30% of the net peak); survival shield (shock / margin / stop-out triggers,
+  works in spike + news pauses, 60-100% of the net lots, 3-layer ladder, half booked while the move runs); volatility
+  targeting on the lot; spread lot rule removed (the replay still pays the real spread)
 

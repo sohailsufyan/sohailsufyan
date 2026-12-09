@@ -1,8 +1,22 @@
-# DDRecoveryScalperEA v1.03 – Guide (Hinglish)
+# DDRecoveryScalperEA v1.04 – Guide (Hinglish)
 
 Ye EA **alag chart** pe chalta hai, us symbol ke main EA (SMCTrendHedgeEA) ke saath. Kaam:
 trend me scalping karke profit kamana, aur **har profit se sabse purane loss wale trade ko kaatna**.
 **No SL, no TP.** Har close sirf profit me hota hai.
+
+**v1.04 me naya (survival + DCA + maths hedge + profit):**
+- **Maths hedge:** hedge ab fixed 2 ATR pe nahi – **GARCH(1,1)** volatility (agle 30 min) × **Cornish-Fisher** 95% tail
+  quantile (skew + fat tail), 1.5–4 ATR, aur strong zone ke **just paar** snap. Zone pe bounce = hedge nahi, zone toota = hedge.
+- **Auto DCA:** scalp against jaye to **3 equal-lot leg** (martingale nahi) hedge distance ke 0.382 / 0.618 / 0.786 pe,
+  zone pe snap. **Trend palta (EMA / Kalman / reversal) → us side ka DCA turant band.** Basket ek trade ki tarah average price pe trail.
+- **Trend-score trail:** jitna achha trend, utna chauda trail (move capture). 4 fixed level ki jagah ek score 0–1.
+- **Group profit:** apne scalp + hedge (3+, ek loss wala) net profit me → peak track; 30% wapas gaya → **sab ek saath band**
+  (naya profit purana loss turant cover).
+- **Survival shield:** shock (tez move / spike), margin / stop-out danger pe bhi; **spike aur news pause me bhi chalta hai**;
+  60% se **100% (full lock)** tak; 3 layer ladder; move chal raha ho to **aadha book**, baaki trail.
+- **Volatility targeting:** volatility normal se zyada → lot chhota (max aadha). Kabhi bada nahi.
+- **Spread rule hata diya** (lot pe ab spread ka koi asar nahi). Replay me asli spread cost ki tarah ab bhi gina jata hai.
+- Inputs abhi bhi **sirf 4**. Trade ab bhi **sirf trend direction** me; koi indicator trade ko rokta nahi.
 
 **v1.03 me naya:**
 - **24 ghante trading** – 23:00 wala day close hata diya.
@@ -62,7 +76,9 @@ Baaki sab andar se ATR ke hisaab se chalta hai – har symbol pe khud adjust.
 |---|---|---|
 | **Kalman** | M1 closes pe "local linear trend" filter – price ki asli speed (ATR(M1) per candle). ≥ 0.17 = direction, ≥ 0.30 = tez move | Trade ke against (≤ −0.17) → **half lot** + **tight trail jaldi start**. Shield ka trigger |
 | **Hurst** | 1024 M1 closes, lag 4–64. ≥ 0.55 = trending, ≤ 0.45 = ulta-palta (mean reverting), beech = random | ≥ 0.55 → **wide trail**. ≤ 0.45 → **half lot** |
-| **Spread** | Target 0.6 × ATR(M5) < 3 × spread | **Half lot** (spread profit kha jayega) |
+| **GARCH(1,1)** (v1.04) | M5 log returns (2000 candles), har ghante refit, maximum likelihood. Volatility ka "memory" (beta) aur "jhatka" (alpha) | Agle 30 min ka sigma → **hedge distance**. Volatility ratio (abhi / normal) → **lot** + AI feature |
+| **Cornish-Fisher** (v1.04) | Normal 95% quantile (1.645) ko skew aur fat tail (kurtosis) se sudhaarta hai | Buy aur sell ka hedge distance alag (gold me neeche ke jhatke bade ho to buy ka hedge door) |
+| **Efficiency ratio** (v1.04) | M5 20 candles: seedha move / kul raasta. 1 = bilkul seedha | Trail score + shield trigger |
 | **Kelly** | Learning ke replay se W (average jeet) aur L (average haar) ATR me. f = p − (1 − p) / (W / L) | Lot ka faisla (section 6) |
 
 ## 3. Reaction zones
@@ -128,57 +144,88 @@ Baaki sab andar se ATR ke hisaab se chalta hai – har symbol pe khud adjust.
 ## 5. Learning + AI
 EA load hone ke ~1 minute baad **background me** seekhta hai, phir **roz ek baar** (tester me hafte me).
 - **Replay:** pichhle ~30 din ka M1 data, **wahi rules aur zones** jo us waqt the (Kalman / Hurst bhi wahi).
-- **Har signal ka result EA ke tareeke se:** 0.6 ATR profit (trail shuru) pehle = **WIN**, 2 ATR against (hedge) pehle = **LOSS**.
-  WIN wale ka trail bhi chala ke dekha jata hai kitna booked hota → **W**. Hedge = −2 ATR → **L**. Yahi Kelly me jata hai.
+- **Har signal ka result EA ke tareeke se:** 0.6 ATR profit (trail shuru) pehle = **WIN**, **us signal ka apna maths hedge
+  distance** (GARCH + Cornish-Fisher + zone, us waqt ke data se) against pehle = **LOSS**.
+  WIN wale ka trail bhi chala ke dekha jata hai kitna booked hota → **W**. Hedge = −(hedge distance) → **L**. Yahi Kelly me jata hai.
 - Har tag ka win rate, 5X rule ka win rate.
 - **AI (logistic regression, 71 features):** trend, candle, RSI (M1 + M5), Stoch RSI, MACD, squeeze, Kalman, Hurst,
-  spread, zone weight / confluence / touch count, premium-discount, kill zone, macro time, SMT, SMA200, SMA cross,
+  volatility ratio (v1.04, spread ki jagah), zone weight / confluence / touch count, premium-discount, kill zone, macro time, SMT, SMA200, SMA cross,
   D1 trend, OHLC phase, H4 sweep, A+, aur saare 36 tags.
   Naye 20% data pe test – plain win rate se behtar tabhi **AI ON**. Live trades se bhi seekhta hai.
 - **ONNX (optional):** `python MT5\Python\DDR_TrainONNX.py` (pip: `numpy pandas scikit-learn skl2onnx onnx`).
   Script ab features khud ginta hai (71). **Purana v1.02 ONNX model (25 features) v1.03 me nahi chalega** – script dobara
   chalao, warna EA khud built-in AI pe chalta hai (log me message aata hai).
+  **v1.04:** feature 17 ab spread nahi, volatility ratio hai → v1.04 ki pehli learning ke baad script **dobara chalao**.
 
 ## 6. Lot ka faisla (trade kabhi block nahi – sirf lot)
 1. **Kelly:** f = p − (1 − p) / (W / L)
    - Learning abhi nahi hui → **1X**
    - f ≤ 0 → **0.5X**
    - f > 0 → **1X**; 5X rule + proven (5X rule ke 30+ signal, win rate ≥ normal) ho to 1X se **5X tak** (f = 0.20 pe poora 5X)
-2. Phir ye **multiply** hote hain: Kalman against × 0.5, Hurst ≤ 0.45 × 0.5, spread bada × 0.5.
-3. Kabhi **0.25X se kam nahi**.
+2. Phir ye **multiply** hote hain: Kalman against × 0.5, Hurst ≤ 0.45 × 0.5, **volatility targeting**
+   × (normal / abhi ki volatility, 0.5 se 1 tak). Spread ka rule **ab nahi** (v1.04).
+3. Kabhi **0.25X se kam nahi**. Trades ki koi limit nahi – risk engine sirf lot chhota-bada karta hai, trade kabhi nahi rokta.
 
 ## 7. News filter (MT5 economic calendar)
-- USD (aur symbol ki currencies) ki **high-impact** news: 15 min pehle → 30 min baad naye scalp aur shield band.
-- News se pehle profit wale scalp book. Hedge / recovery chalti rehti hai. Tester me calendar nahi → filter OFF.
+- USD (aur symbol ki currencies) ki **high-impact** news: 15 min pehle → 30 min baad naye scalp aur DCA leg band.
+- News se pehle profit wale scalp (aur profit wala DCA basket) book. Hedge, recovery aur **shield chalte rehte hain**. Tester me calendar nahi → filter OFF.
 
-## 8. Exit – sirf profit, 4 trail level
-| Level | Kab | Distance |
-|---|---|---|
-| **TIGHT** | Trend ulta / gaya, Kalman against, CHoCH ya reversal pattern trade ke against (15 min) | 0.15 ATR (trail **0.25 ATR** pe hi start) |
-| **NORMAL** | Default | 0.35 ATR ya peak ka 10% |
-| **WIDE** | Strong trend **ya** Hurst ≥ 0.55 | 0.6 ATR ya peak ka 20% |
-| **SUPER** | Strong + Hurst trending + Kalman saath | 0.9 ATR ya peak ka 30% |
+## 8. Exit – sirf profit, trend-score trail (v1.04)
+**Trend score T (0 se 1):** 0.30 × EMA21–50 gap + 0.25 × Kalman + 0.15 × Hurst + 0.15 × efficiency ratio + 0.15 × H4 side.
+- Kuch bhi against (EMA trend ulta, Kalman against, CHoCH / reversal) → **TIGHT**: 0.15 ATR, trail **0.25 ATR** pe hi start.
+- M5 palta par H1 abhi nahi → T × 0.6. Strong trend → T kam se kam 0.5.
 
-- Trail **0.6 ATR** profit ke baad start. Chalu hone ke baad kam se kam **0.15 ATR** (peak ka max aadha) bachta hai.
-- Profit **commission ke baad** gina jata hai.
+| T | Panel naam | Trail start | Distance |
+|---|---|---|---|
+| 0 – 0.25 | NORMAL- | ~0.45 ATR | 0.20–0.40 ATR ya peak ka 8–14% |
+| 0.25 – 0.5 | NORMAL | ~0.5 ATR | 0.40–0.60 ATR ya peak ka 14–20% |
+| 0.5 – 0.75 | WIDE | ~0.55 ATR | 0.60–0.80 ATR ya peak ka 20–27% |
+| 0.75 – 1 | SUPER | 0.6 ATR | 0.80–1.00 ATR ya peak ka 27–33% |
 
-## 9. Trend against jaye to
+Formula: start = 0.45 + 0.15 × T ATR, distance = max((0.20 + 0.80 T) × ATR, (0.08 + 0.25 T) × peak).
+Chalu hone ke baad kam se kam **0.15 ATR** (peak ka max aadha) bachta hai. Profit **commission ke baad**.
+
+**Group profit (v1.04):** apne scalp + hedge (3 ya zyada, kam se kam ek loss me) ka **net** profit ≥ 0.10 ATR per lot →
+peak track. Net peak ka **30% wapas** gaya (abhi bhi profit me) → **sab ek saath band** → pool. Naya profit purane loss
+ko turant cover karta hai. Shield aur main EA ke trade isme nahi. Group badla (trade khula / band) → peak naye sire se.
+
+## 9. Trend against jaye to – maths hedge + auto DCA (v1.04)
 1. Profit me hai → tight trail, book.
-2. 2 ATR (M5) ulta → **same lot hedge** (`DDRH<ticket>`), hedge profit me book → pool, re-hedge, group exit – v1.02 jaisa.
-3. Naye scalp sirf naye trend ki direction me.
+2. **Maths hedge distance (har naye scalp pe entry ke time save):**
+   - GARCH(1,1) se agle **30 min (6 M5 candle)** ka sigma × **Cornish-Fisher** 95% quantile (skew + fat tail ke saath).
+   - 1.5 se 4 ATR(M5) ke beech. Model ready nahi → 2 ATR.
+   - Is distance ke paas (0.7× se +0.6 ATR tak) koi **strong zone** (weight 3+: OB, SD, breaker, FIB, QM, liquidity, CRT,
+     IFVG, FVG, HLOC, trendline) ho → hedge us zone ke **0.3 ATR paar** (max 4.5 ATR). Zone pe bounce = hedge ki zaroorat nahi.
+   - Panel `Risk` line pe buy / sell ka hedge distance aur CF z dikhta hai.
+3. **Auto DCA:** scalp against gaya aur **trend abhi bhi saath** (EMA trend, Kalman against nahi, reversal nahi):
+   - Leg 1 / 2 / 3 hedge distance ke **0.382 / 0.618 / 0.786** pe (paas me zone ho to ±0.25 ATR me us pe snap).
+   - Har leg **same lot** (Lot × volatility factor) – **martingale nahi**. Ek minute me max ek leg.
+   - **Trend palta → us side ka DCA turant band.** Spike / news / Friday / group close me bhi DCA nahi.
+   - Scalp + legs = **basket**: average price (VWAP) pe ek trade ki tarah trend-score trail; hit → pehle legs, phir scalp band.
+   - Leg comment `DDRD<ticket>`.
+4. Hedge distance (basket ke pehle scalp se) pahuncha → **har member ko same lot hedge** (`DDRH<ticket>`). Phir hedge profit
+   me book → pool, re-hedge (live distance), group exit – pehle jaisa.
+5. Naye scalp sirf naye trend ki direction me.
 
-## 10. Recovery + Trend Shield
+## 10. Recovery + Survival Shield (v1.04)
 - **Pool:** har booked profit ka 100% → **sabse purane loss wale trade** ka utna hissa close (2% slippage bacha ke).
-  Pool roz ka. Naya scalp kabhi nahi kata jata.
-- **First-Last**, scalp hedge, group exit – v1.02 jaisa.
-- **TREND SHIELD (naya, magic+1, comment `DDR|SHIELD`):** is symbol pe floating loss **aur** price net position ke
-  against tez chal raha (**Kalman ≥ 0.30 + Hurst ≥ 0.55 + EMA trend** usi taraf) → net lot ka **60%** trend ki side,
-  **DD ka wait nahi**. Account DD ≥ 15% pe bhi (trend side, comment `DDR|DDHEDGE`).
-  - Ek time pe ek. Band hone ke baad **5 min cooldown**.
-  - News / spike pause me naya shield nahi.
-  - ATR(M15) pe trail, profit me book → pool.
-- **Spike pause:** M1 candle > 3 × ATR → naye scalp / shield band. Volatility normal (aakhri 3 candles chhoti) hote hi
-  khatam – **kam se kam 5, zyada se zyada 15 min**.
+  Pool roz ka. Naya scalp / DCA basket kabhi nahi kata jata (hedge book hone ke baad hi).
+- **First-Last**, scalp hedge, group exit – pehle jaisa.
+- **SURVIVAL SHIELD (magic+1, comment `DDR|SHIELD<layer>|<wajah>`):** is symbol pe floating loss **aur** price net position ke
+  against. Trigger (koi ek):
+  - **MOVE:** M5 EMA stack + Kalman ≥ 0.30 + (Hurst ≥ 0.55 **ya** efficiency ≥ 0.5) – ab H1 ka wait nahi.
+  - **SHOCK:** 30 min me 3 × ATR(M15) ka move, ya spike candle usi taraf, ya volatility 2× + Kalman.
+  - **MARGIN:** margin level < 300% (0.5) / < 150% (1.0), ya stop-out sirf 6 / 3 ATR(M15) door.
+  - **DD:** account DD ≥ 15% (move ki side).
+- **Size:** net lot (shield chhod ke) ka **60%**, shock / margin danger me **100% tak** (full lock):
+  ratio = 0.6 + 0.4 × max(shock, margin) + 0.2 × layer.
+- **Ladder:** max 3 layer; agla layer pichhle se **1.5 × ATR(M15)** aur against jaane pe.
+- **Spike aur news pause me bhi chalta hai** (bade move tabhi aate hain).
+- ATR(M15) pe shield-trend-score trail. Trail hit par move abhi bhi chal raha (Kalman saath / shock) → **aadha book**, baaki
+  naye peak se trail. Warna poora book → pool.
+- **Cooldown:** band hone ke baad 5 min; shock me sirf 1 min; margin danger me koi cooldown nahi.
+- Panel `Survival` line: margin level, **stop-out kitne ATR(M15) door**, SHOCK / MARGIN DANGER.
+- **Spike pause:** M1 candle > 3 × ATR → naye scalp / DCA band (shield nahi). Volatility normal hote hi khatam – 5 se 15 min.
 
 ## 11. 24 ghante trading + Friday rule
 - EA **24 ghante** chalta hai – raat ko koi stop nahi, koi zabardasti booking nahi. Har trade apne trail se band hota hai.
@@ -195,17 +242,18 @@ EA load hone ke ~1 minute baad **background me** seekhta hai, phir **roz ek baar
 - Panel status: `FRIDAY 20:00+ : no new scalps, winners booked (weekend)`. EA load hone pe log me "Friday rule ON / OFF".
 - Har close profit me + pool roz ka (00:00 server pe 0) → din ka booked P/L minus nahi hota (Max DD / badi slippage chhod ke).
 
-## 12. Panel (18 line)
+## 12. Panel (20 line)
 | Line | Kya dikhata hai |
 |---|---|
-| Trend | BUY / SELL / NO TREND, strong, trail level |
-| **Maths** | Kalman slope (up / down / flat), Hurst (trending / random / mean-rev), reversal seen |
-| Scalps / **Shield** / Main | lots, net; shield ready / cooldown |
-| Pool / DD / Status | pool, aaj ka booked, recovered, DD, status |
-| AI | learning % ya signals, win rate, AI ON / no edge, ONNX |
-| **Kelly** | W / L, b, aakhri f, lot multiplier |
-| Signal / Live / News | aakhri signal + lot ki wajah, live results, agli news |
-| Above / Below / Last | nearest zone, aakhri action; footer me zones ki ginti aur SMT symbol |
+| Trend | BUY / SELL / NO TREND, strong, trail naam + **T score** + distance |
+| **Maths** | Kalman slope, Hurst, **efficiency ratio**, **H4 side**, reversal seen |
+| **Risk** | GARCH alpha / beta, 30 min sigma (ATR me), volatility × → lot ×, **hedge buy / sell distance** + CF z |
+| Scalps | scalps, **DCA baskets (legs)**, hedges, net |
+| **Shield** | layer / 3, lots, net ka kitna % lock; ready / cooldown |
+| **Survival** | margin level, **stop-out kitne ATR(M15) door**, SHOCK / MARGIN DANGER |
+| Main / Pool / DD / Status | main EA lots, pool, aaj ka booked, recovered (GROUP PROFIT CLOSE), DD, status |
+| AI / Kelly / Signal / Live / News | learning, W / L, aakhri signal + lot ki wajah, live results, agli news |
+| Above / Below / Last | nearest zone, aakhri action; footer me DCA legs, zones, SMT |
 
 ## 13. v1.02 ke bug fix
 - Algo Trading OFF ke time entry "pending" reh jati thi → ON karte hi purane candle pe entry. **Fix:** OFF pe pending clear.
@@ -218,6 +266,9 @@ EA load hone ke ~1 minute baad **background me** seekhta hai, phir **roz ek baar
 
 ## Risk (zaroor padho)
 - **No SL.** Max DD 0 = OFF matlab koi rok nahi. Main EA + ye EA dono ke hedge / shield milke margin kha sakte hain.
+- **DCA risk badhata hai:** ek scalp + 3 leg = 4 guna lot hedge distance tak. Lot soch ke rakho. Hedge aur shield protection
+  dete hain par **margin** lete hain – panel ki `Survival` line dekhte raho.
+- GARCH / Cornish-Fisher **pichhle data** ka model hai – future ke jhatke (news gap, flash crash) isse bade ho sakte hain.
 - 5X lot BTC / Oil pe bahut bada hota hai – lot soch ke rakho.
 - **Learning / AI / Kelly future ki guarantee nahi.** Sirf pichhle ~30 din ke data se lot chhota-bada hota hai.
 - Chart patterns, QM, three drives, compression jaise setup code me **approximation** hain (insaan ki aankh jaisa perfect nahi).

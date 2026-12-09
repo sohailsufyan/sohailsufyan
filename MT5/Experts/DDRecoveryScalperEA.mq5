@@ -21,7 +21,7 @@
 //   action below only ADDS setups (any one is enough), AI features and lot
 //   size - none of them is a condition that blocks a trade.
 //
-//  MATHS (v1.03)
+//  MATHS (v1.03 + v1.04)
 //   * Kalman filter (local linear trend on M1 closes, lambda 3e-4): slope in
 //     ATR(M1) per candle. >= 0.17 = direction, >= 0.30 = strong move.
 //   * Hurst exponent (M1, 1024 closes, lags 4..64): >= 0.55 trending,
@@ -29,8 +29,29 @@
 //   * Kelly: W / L (average win / loss in ATR) come from replaying the smart
 //     trail on history; f = p - (1 - p) / (W / L). f <= 0 -> half lot;
 //     f > 0 -> 1X, up to 5X only for the proven 5X rule (full at f = 0.20).
-//   * Lot factors multiply: Kalman against x0.5, Hurst <= 0.45 x0.5, target
-//     (0.6 ATR M5) < 3 x spread x0.5. Never below 0.25X.
+//   * GARCH(1,1) on M5 log returns (2000 candles, refitted every hour,
+//     maximum likelihood, variance targeting): sigma of the next 30 min and
+//     the volatility ratio now / normal. Skew + fat tails of the residuals.
+//   * Volatility targeting: lot x clip(normal / current volatility, 0.5, 1).
+//   * Lot factors multiply: Kalman against x0.5, Hurst <= 0.45 x0.5,
+//     volatility. Never below 0.25X. Lot size only - nothing blocks a trade.
+//     No spread rule (the replay still pays the real spread as a cost).
+//
+//  MATHS HEDGE (v1.04)
+//   Hedge distance = Cornish-Fisher 95% tail quantile (normal z 1.645 bent
+//   by skew / kurtosis) x GARCH sigma of the next 30 min, 1.5 .. 4 x ATR(M5).
+//   A strong point of interest (weight 3+) just inside it moves the hedge
+//   just beyond that zone (zone + 0.3 ATR, max 4.5 ATR): a bounce at the zone
+//   needs no hedge, a break through it means the move is real. Stored on the
+//   scalp at entry; learning replays every signal with its own distance.
+//
+//  AUTO DCA (v1.04)
+//   A fresh scalp that moves against it adds equal-lot legs (no martingale)
+//   at 0.382 / 0.618 / 0.786 of its hedge distance, each snapped to a zone.
+//   Only while the trend is still with it: EMA trend turned, Kalman against
+//   or a reversal -> DCA stops on that side at once. Not in spike / news /
+//   Friday pauses. The basket (scalp + legs) trails as ONE trade on its
+//   average price; at the hedge distance every member gets its hedge.
 //
 //  REACTION ZONES (slow: every H1 bar; fast: every M5 bar)
 //   H4 last 5 / D / 3D / W / 1M / 3M / 6M / Y HLOC, sessions, M15 + H1 + H4
@@ -62,8 +83,8 @@
 //
 //  NEWS FILTER (MT5 economic calendar, live only - off in the Strategy Tester)
 //   High-impact news of USD (and the symbol's currencies): no new scalps /
-//   shield from 15 min before to 30 min after; winning scalps are booked
-//   before the news. Hedges for protection and recovery keep running.
+//   DCA legs from 15 min before to 30 min after; winning scalps are booked
+//   before the news. Hedges and the survival shield keep running.
 //
 //  LEARNING (in the background: starts ~1 min after loading, again every day)
 //   Replay of the last ~30 days of M1 with the same rules and zones; every
@@ -74,26 +95,33 @@
 //   optional ONNX model (MT5\Python\DDR_TrainONNX.py). Until the first
 //   learning run is done: 1X.
 //
-//  EXITS (profit only, no fixed $ amount anywhere) - 4 trail levels
-//   TIGHT  0.15 ATR: trend against / gone, Kalman against, CHoCH or a
-//          reversal pattern against the trade (trail also starts at 0.25 ATR)
-//   NORMAL 0.35 ATR or 10% of the peak
-//   WIDE   0.6 ATR or 20% of the peak: strong trend or Hurst trending
-//   SUPER  0.9 ATR or 30% of the peak: strong + Hurst trending + Kalman with
-//   Trail starts at 0.6 ATR profit; at least 0.15 ATR (max half the peak)
-//   is kept. Profit is counted after commission.
+//  EXITS (profit only, no fixed $ amount anywhere) - trend-score trail
+//   T = 0.30 EMA gap + 0.25 Kalman + 0.15 Hurst + 0.15 efficiency ratio
+//       + 0.15 H4 side (0 when anything is against, x0.6 while H1 lags,
+//       >= 0.5 in a strong trend). The better the trend, the wider the trail:
+//   starts at 0.45 .. 0.6 ATR, distance max((0.20 + 0.80 T) ATR,
+//   (0.08 + 0.25 T) x peak); TIGHT 0.15 ATR (start 0.25) when against.
+//   At least 0.15 ATR (max half the peak) is kept. Commission counted.
+//   GROUP PROFIT: own scalps + hedges (3+, one losing) in net profit -> the
+//   peak is tracked; 30% given back -> all closed together (new profit
+//   pays the old losses at once).
 //
 //  RECOVERY
 //   * Pool: 100% of every booked profit cuts the OLDEST losing trade on the
-//     symbol (daily pool, 2% kept for slippage). A fresh scalp is never cut.
-//   * First-Last, scalp hedge (2 x ATR M5 against), group exit - as v1.02.
-//   * TREND SHIELD (magic+1): this symbol in floating loss and price moving
-//     hard against the net position (Kalman >= 0.30 + Hurst >= 0.55 + EMA
-//     trend the same way) -> 60% of the net lot on the trend side, without
-//     waiting for DD. Also at account DD >= 15% (trend side only). One at a
-//     time, 5 min pause after it is booked, trails on ATR(M15), books in
-//     profit into the pool.
-//   * Spike pause: M1 candle > 3 x ATR(M1) -> no new scalps / shield; ends
+//     symbol (daily pool, 2% kept for slippage). A fresh scalp / DCA basket
+//     is never cut.
+//   * First-Last, scalp hedge (maths distance), group exit - as before.
+//   * SURVIVAL SHIELD (magic+1): this symbol in floating loss and price
+//     moving against the net position. Triggers: strong move (M5 stack +
+//     Kalman >= 0.30 + Hurst >= 0.55 or efficiency >= 0.5), SHOCK (3 x ATR
+//     M15 within 30 min, spike candle, or volatility 2x + Kalman), MARGIN
+//     danger (level < 300% / 150%, stop-out < 6 / 3 ATR M15 away), DD >= 15%.
+//     Works in spike and news pauses. Size 60% of the net lots, up to 100%
+//     (full lock) in a shock / margin danger; ladder of 3 layers, each after
+//     a further 1.5 x ATR(M15). Trails on ATR(M15); trail hit while the move
+//     still runs -> half booked, the rest trails on. 5 min pause after it is
+//     gone (skipped in a shock / margin danger).
+//   * Spike pause: M1 candle > 3 x ATR(M1) -> no new scalps / DCA; ends
 //     when volatility is normal again (min 5, max 15 min).
 //   * Runs 24 hours: no daily stop. Only the news and spike pauses stop new scalps for a short time.
 //   * Friday: from 20:00 server no new scalps and winning scalps are booked before the weekend gap -
@@ -103,8 +131,8 @@
 //  Hedging account required. Nothing here guarantees profit - demo first.
 //+------------------------------------------------------------------+
 #property copyright "DDRecoveryScalperEA"
-#property version   "1.03"
-#property description "Trend scalper on its own chart: profit-only smart trailing, profits pay down the oldest losing trades. Kalman / Hurst / Kelly maths, trend shield, price-action zones, self-learning AI lot sizing."
+#property version   "1.04"
+#property description "Trend scalper on its own chart: profit-only trend-score trailing, group profit, auto DCA, GARCH + Cornish-Fisher maths hedge, survival shield (shock / margin / ladder), profits pay down the oldest losing trades. Kalman / Hurst / Kelly, price-action zones, self-learning AI lot sizing."
 
 #include <Trade/Trade.mqh>
 
@@ -115,21 +143,48 @@ input double InpMaxDD        = 0.0;     // Max DD % -> close this EA's trades + 
 input long   InpMagic        = 990200;  // Magic (shield / DD hedge = Magic+1) - different on every chart
 
 //--- managed inside
-#define TRAIL_START      0.6    // trail starts at this x ATR profit
-#define TRAIL_SUPER      0.9    // super trend: x ATR ...
-#define TRAIL_SUPER_PK   0.30   // ... or this part of the peak
-#define TRAIL_STRONG     0.6    // wide (strong trend / Hurst trending)
-#define TRAIL_STRONG_PK  0.20
-#define TRAIL_NORMAL     0.35
+#define TRAIL_START      0.6    // trail starts at this x ATR profit (best trend) ...
+#define TRAIL_START_LO   0.45   // ... down to this (weak trend)
+#define TR_A0            0.20   // trail distance = max((TR_A0 + TR_A1 x T) x ATR, (TR_P0 + TR_P1 x T) x peak),
+#define TR_A1            0.80   //   T = trend score 0..1: the better the trend, the wider the trail
+#define TR_P0            0.08
+#define TR_P1            0.25
+#define TRAIL_NORMAL     0.35   // replay (learning) trail
 #define TRAIL_NORMAL_PK  0.10
 #define TRAIL_TIGHT      0.15   // trend / Kalman / structure against
 #define TRAIL_START_FLIP 0.25   // something turned against the trade: trail starts this early (x ATR)
 #define TRAIL_LOCK       0.15   // once trailing, at least this x ATR profit is kept (max half the peak)
 #define FAIL_COOL_SEC    10     // a failed order / close waits this long before a retry
-#define HEDGE_ATR        2.0    // scalp hedge after this x ATR(M5) against
+#define HEDGE_ATR        2.0    // scalp hedge distance (x ATR M5) until the volatility model is ready
+//--- maths hedge (GARCH + Cornish-Fisher) and DCA
+#define HD_H             6      // hedge horizon: M5 candles (30 min)
+#define HD_Z             1.645  // 95% one-sided normal quantile (skew / fat tails added by Cornish-Fisher)
+#define HD_MIN           1.5    // hedge distance clamp (x ATR M5)
+#define HD_MAX           4.0
+#define HD_CAP           4.5    // after the move past a strong zone
+#define GAP_SEC          900    // M5 returns over a gap longer than this are skipped (weekend / session break)
+#define GA_BARS          2000   // M5 candles the GARCH model is fitted on
+#define DCA_LEGS         3      // DCA legs per scalp (0.382 / 0.618 / 0.786 of the hedge distance)
+#define DCA_GAP_SEC      60     // at most one DCA leg per minute per basket
+#define VOL_MIN_F        0.5    // volatility targeting: lot x clip(normal vol / current vol, 0.5, 1)
+#define ER_TREND         0.5    // Kaufman efficiency ratio >= this = clean move
+//--- survival (trend shield)
 #define DPH_DD           15.0   // account DD % that arms the shield too
-#define DPH_PCT          0.60   // shield = this part of the net lot imbalance
-#define SHIELD_COOL_SEC  300    // no new shield this long after one was booked
+#define DPH_PCT          0.60   // shield = this part of the net lot imbalance (rises to 1.0 in a shock / margin danger)
+#define SHIELD_COOL_SEC  300    // no new shield this long after one was booked (skipped in a shock / margin danger)
+#define SHOCK_BARS       30     // shock: a move of SHOCK_ATR x ATR(M15) against the net position within this many M1 candles
+#define SHOCK_ATR        3.0
+#define SH_LAYERS        3      // shield ladder: up to 3 layers ...
+#define SH_STEP          1.5    // ... the next one after a further 1.5 x ATR(M15) against
+#define ML_LOW           300.0  // margin level % -> shield severity 0.5
+#define ML_CRIT          150.0  // margin level % -> severity 1.0 (full lock)
+#define SO_ATR_LOW       6.0    // stop-out this many ATR(M15) away -> severity 0.5
+#define SO_ATR_CRIT      3.0    // ... this many -> 1.0
+//--- group profit
+#define GP_MIN_N         3      // own scalps + hedges open (at least one losing) ...
+#define GP_MIN_ATR       0.10   // ... net profit peak >= this x ATR(M5) per lot ...
+#define GP_GIVE          0.30   // ... gives back this part of the peak -> all closed together in profit
+#define GX_SEC           120    // a group close keeps closing the rest this long
 #define SPIKE_ATR        3.0    // M1 candle range > this x ATR(M1) = spike
 #define PAUSE_SEC        900    // spike pause: at most 15 min ...
 #define PAUSE_MIN_SEC    300    // ... at least 5 min
@@ -141,7 +196,7 @@ input long   InpMagic        = 990200;  // Magic (shield / DD hedge = Magic+1) -
 #define ALL_MAX          640    // all zones of one candle
 #define LN_MAX           16     // trendlines / pattern lines
 #define SW_MAX           60     // swings kept per timeframe
-#define PANEL_LINES      18
+#define PANEL_LINES      20
 //--- maths
 #define KAL_LAMBDA       0.0003 // Kalman local-linear-trend: process / measurement noise
 #define KAL_DIR          0.17   // |slope| >= this x ATR(M1) per candle = Kalman direction
@@ -150,7 +205,6 @@ input long   InpMagic        = 990200;  // Magic (shield / DD hedge = Magic+1) -
 #define HURST_WIN        1024   // M1 closes for the Hurst exponent
 #define HURST_HI         0.55
 #define HURST_LO         0.45
-#define SPREAD_X         3.0    // 0.6 ATR(M5) target < this x spread -> half lot
 #define KELLY_FULL       0.20   // Kelly f where the 5X cap is reached
 #define LOT_FLOOR        0.25   // lot never below this x Lot
 #define REV_SEC          900    // a CHoCH / reversal pattern against a trade keeps its trail tight this long
@@ -261,6 +315,16 @@ struct KF           // Kalman local linear trend
    bool   on;
   };
 
+struct GP           // GARCH(1,1) on M5 log returns + shape of the standardized residuals
+  {
+   double a;        // alpha (news / shock reaction)
+   double b;        // beta (volatility memory)
+   double v;        // long-run variance per M5 candle
+   double s;        // skew of the standardized residuals
+   double k;        // excess kurtosis (fat tails)
+   bool   ok;
+  };
+
 // Everything one setup check needs - filled live from the chart, or from history in the replay.
 // (The M5 / M15 / H4 / D1 candles are separate arrays: g_m5 ... live, r_m5 ... in the replay.)
 struct SigCtx
@@ -287,7 +351,9 @@ struct SigCtx
    int      nd1;
    double   ks;             // Kalman slope / ATR(M1)
    double   hurst;          // -1 = not known
-   double   spr;            // spread (price)
+   double   spr;            // spread (price) - the replay pays it as a cost; no rule uses it
+   double   vr;             // volatility ratio: GARCH sigma now / long-run sigma (1 = normal)
+   double   sgH;            // GARCH sigma over the next HD_H M5 candles (price, 0 = not known)
    double   rsi5;           // M5 RSI (0 = not known)
    double   s10[4];         // M5 SMA 10 / 20 (closed candles, newest first), SMA 200
    double   s20[4];
@@ -331,6 +397,14 @@ struct DP
    ulong  parent;   // scalp hedge: its scalp
    ulong  cpar;     // parent ticket read from the hedge comment (backup of the GV link)
    int    hIdx;     // scalp: index of its live hedge (-1 none)
+   bool   anch;     // scalp: anchored (its hedge was booked before / orphan)
+   ulong  dpar;     // DCA leg: its basket's first scalp (0 = not a leg)
+   int    par;      // DCA leg: index of that scalp (-1 none)
+   int    nLeg;     // basket parent: live DCA legs
+   double bVol;     // basket parent: lots / money / average price of parent + legs
+   double bMoney;
+   double bPx;
+   bool   bHedged;  // basket parent: a member is hedged or anchored -> members are managed one by one
   };
 
 CTrade   trade;
@@ -362,6 +436,20 @@ bool     g_nyClose = false;              // tester: server assumed New-York clos
 bool     g_friRule = true;               // Friday rule: false on symbols that trade on Saturday (24/7 crypto)
 string   g_smt = "";                     // correlated symbol for SMT ("" = none)
 double   g_lastF = 0, g_lastM = 1;       // last Kelly f and lot multiplier
+//--- v1.04: trend score, volatility model, maths hedge, survival
+int      g_m5Dir = 0;                    // M5 EMA 9/21/50 stack alone (shield / trail: H1 not needed)
+double   g_er = 0;                       // Kaufman efficiency ratio, M5 20 candles, signed (+ up)
+int      g_h4Dir = 0;                    // H4 close vs SMA20 of H4
+GP       g_gp;                           // live GARCH model (refitted every hour)
+double   g_vr = 1.0;                     // GARCH sigma now / long-run sigma
+double   g_sgH = 0;                      // GARCH sigma over the next 30 min (price)
+double   g_hd[2] = {0, 0};               // hedge distance for a new buy [0] / sell [1] (price)
+double   g_zcf[2] = {0, 0};              // Cornish-Fisher quantile used for it
+int      g_spDir = 0;                    // direction of the last spike candle
+double   g_hi30 = 0, g_lo30 = 0;         // high / low of the last SHOCK_BARS closed M1 candles
+double   g_newHD = 0;                    // SendSplit: hedge distance stored on the new scalp
+ulong    g_newPar = 0;                   // SendSplit: basket of the new DCA leg
+datetime g_lastGa = 0;                   // hour of the last GARCH fit
 
 LevelSet g_L;                            // live zones: slow (H1) and fast (M5)
 LevelSet g_F;
@@ -414,6 +502,8 @@ double   L_spRef = 0;
 bool     L_warned = false;
 KF       L_kf;
 double   L_hurst = -1;
+GP       L_gp;                           // GARCH fitted on the M5 history before the replay window
+double   L_vr = 1.0, L_sgH = 0;
 LevelSet r_L;
 LevelSet r_F;
 LineSet  r_TL;
@@ -513,6 +603,7 @@ void   GSet(const string k, const double v)   { GlobalVariableSet(k, v); }
 double Pool(void)                { return GGet(GS("POOL"), 0.0); }
 void   PoolAdd(const double m)   { GSet(GS("POOL"), MathMax(0.0, Pool() + m)); }
 void   DayAdd(const string k, const double m) { GSet(GS(k), GGet(GS(k), 0.0) + m); }
+bool   GroupClosing(void)        { return (GGet(GS("GX"), 0.0) > (double)TimeCurrent()); }   // group profit close running
 
 // Symbol name usable as a file name.
 string SymSafe(void)
@@ -549,11 +640,14 @@ int ClosedShiftS(const string sym, const ENUM_TIMEFRAMES tf, const datetime t)
 
 int ClosedShift(const ENUM_TIMEFRAMES tf, const datetime t) { return ClosedShiftS(_Symbol, tf, t); }
 
+// Per-trade GVs: P trail peak, H hedge -> scalp, A anchor, D DCA leg -> basket, HD hedge distance,
+// BP basket peak, BX basket closing, DT last DCA time, DN DCA legs opened, SP shield half booked.
+#define GV_TAGS 10
+string   GVT[GV_TAGS] = {"P", "H", "A", "D", "HD", "BP", "BX", "DT", "DN", "SP"};
+
 void DelGV(const ulong tk)
   {
-   GlobalVariableDel(GK("P", tk));
-   GlobalVariableDel(GK("H", tk));
-   GlobalVariableDel(GK("A", tk));
+   for(int t = 0; t < GV_TAGS; t++) GlobalVariableDel(GK(GVT[t], tk));
   }
 
 void DayCheck(void)
@@ -579,10 +673,9 @@ void DayCheck(void)
 
 void CleanupGV(void)
   {
-   string tags[3] = {"P", "H", "A"};
-   for(int t = 0; t < 3; t++)
+   for(int t = 0; t < GV_TAGS; t++)
      {
-      string pre = "DDR_" + IntegerToString(InpMagic) + "_" + tags[t] + "_";
+      string pre = "DDR_" + IntegerToString(InpMagic) + "_" + GVT[t] + "_";
       for(int i = GlobalVariablesTotal() - 1; i >= 0; i--)
         {
          string nm = GlobalVariableName(i);
@@ -726,6 +819,140 @@ void HurstLive(void)
    if(n < HURST_WIN) return;
    double h = HurstR(r, n - 1, HURST_WIN);
    if(h > 0.0) g_hurst = h;
+  }
+
+//+------------------------------------------------------------------+
+//| Maths: GARCH(1,1) volatility + Cornish-Fisher tail quantile      |
+//+------------------------------------------------------------------+
+// GARCH(1,1) on M5 log returns of r[from .. to] (oldest-first array):
+//   h(t+1) = w + a r(t)^2 + b h(t),  w = V (1 - a - b)  (variance targeting: V = sample variance)
+// a / b by maximum likelihood on a grid (a 0.02..0.16, b 0.80..0.97, a + b < 0.995). Returns over a gap
+// (weekend, session break) are skipped. Skew / excess kurtosis of r / sqrt(h) describe the tails left
+// after the volatility clustering is taken out.
+bool GarchFit(const MqlRates &r[], const int from, const int to, GP &g)
+  {
+   g.ok = false;
+   int nr = to - from;
+   if(from < 0 || to >= ArraySize(r) || nr < 300) return false;
+   double ret[];
+   ArrayResize(ret, nr);
+   int    n = 0;
+   double m = 0.0;
+   for(int t = from + 1; t <= to; t++)
+     {
+      if(r[t].close <= 0.0 || r[t - 1].close <= 0.0) continue;
+      if((long)r[t].time - (long)r[t - 1].time > GAP_SEC) continue;
+      ret[n] = MathLog(r[t].close / r[t - 1].close);
+      m += ret[n];
+      n++;
+     }
+   if(n < 300) return false;
+   m /= n;
+   double V = 0.0;
+   for(int t = 0; t < n; t++) { ret[t] -= m; V += ret[t] * ret[t]; }
+   V /= n;
+   if(V <= 0.0) return false;
+   double bestL = -DBL_MAX, ba = 0.05, bb = 0.90;
+   for(int ia = 0; ia <= 7; ia++)
+     {
+      double a = 0.02 + 0.02 * ia;
+      for(int ib = 0; ib <= 17; ib++)
+        {
+         double b = 0.80 + 0.01 * ib;
+         if(a + b >= 0.995) continue;
+         double w = V * (1.0 - a - b), h = V, L = 0.0;
+         for(int t = 0; t < n; t++)
+           {
+            L -= 0.5 * (MathLog(h) + ret[t] * ret[t] / h);
+            h  = w + a * ret[t] * ret[t] + b * h;
+           }
+         if(L > bestL) { bestL = L; ba = a; bb = b; }
+        }
+     }
+   //--- shape of the standardized residuals
+   double wz = V * (1.0 - ba - bb), hz = V, s2 = 0.0, s3 = 0.0, s4 = 0.0;
+   for(int t = 0; t < n; t++)
+     {
+      double z = ret[t] / MathSqrt(hz);
+      s2 += z * z; s3 += z * z * z; s4 += z * z * z * z;
+      hz = wz + ba * ret[t] * ret[t] + bb * hz;
+     }
+   s2 /= n; s3 /= n; s4 /= n;
+   if(s2 <= 0.0) return false;
+   g.a  = ba;
+   g.b  = bb;
+   g.v  = V;
+   g.s  = Clip(s3 / MathPow(s2, 1.5), -1.0, 1.0);
+   g.k  = Clip(s4 / (s2 * s2) - 3.0, 0.0, 8.0);
+   g.ok = true;
+   return true;
+  }
+
+// Variance of the sum of the next H returns, h1 = next-candle variance:
+//   sigma^2(H) = sum k=1..H of [ V + (a + b)^(k-1) (h1 - V) ]   (mean reversion to the long-run V)
+double GarchVarH(const GP &g, const double h1, const int H)
+  {
+   double p = g.a + g.b, f = 1.0, s = 0.0;
+   for(int k = 1; k <= H; k++) { s += g.v + f * (h1 - g.v); f *= p; }
+   return MathMax(0.0, s);
+  }
+
+// GARCH state on closed M5 candles (newest first): sigma over the next HD_H candles (price) and the volatility
+// ratio now / long-run. No model yet: ratio from the M5 ranges (last 12 vs last 100), sigma 0 (ATR fallback).
+void VolState(const MqlRates &m[], const int n, const GP &g, double &sgH, double &vr)
+  {
+   sgH = 0.0;
+   vr  = 1.0;
+   if(n < 30) return;
+   if(g.ok && g.v > 0.0)
+     {
+      double h = g.v, w = g.v * (1.0 - g.a - g.b);
+      for(int j = MathMin(n, 100) - 2; j >= 0; j--)                  // oldest -> newest
+        {
+         if(m[j].close <= 0.0 || m[j + 1].close <= 0.0) continue;
+         if((long)m[j].time - (long)m[j + 1].time > GAP_SEC) continue;
+         double r = MathLog(m[j].close / m[j + 1].close);
+         h = w + g.a * r * r + g.b * h;
+        }
+      sgH = MathSqrt(GarchVarH(g, h, HD_H)) * m[0].close;
+      vr  = Clip(MathSqrt(h / g.v), 0.3, 4.0);
+      return;
+     }
+   double s12 = 0.0, sAll = 0.0;
+   int    nA  = MathMin(n, 100);
+   for(int j = 0; j < nA; j++) { double rg = m[j].high - m[j].low; sAll += rg; if(j < 12) s12 += rg; }
+   if(sAll > 0.0) vr = Clip((s12 / 12.0) / (sAll / nA), 0.3, 4.0);
+  }
+
+// Cornish-Fisher quantile: the normal z corrected for skew S and excess kurtosis K,
+//   z + (z^2 - 1) S / 6 + (z^3 - 3z) K / 24 - (2z^3 - 5z) S^2 / 36
+double CornishFisher(const double z, const double S, const double K)
+  {
+   return z + (z * z - 1.0) * S / 6.0 + (z * z * z - 3.0 * z) * K / 24.0 - (2.0 * z * z * z - 5.0 * z) * S * S / 36.0;
+  }
+
+// Tail quantile for an ADVERSE move of HD_H candles against a trade in direction dir.
+// (A buy loses on a down move: skew of -returns = -S. Over H candles skew ~ S / sqrt(H), kurtosis ~ K / H.)
+double TailZ(const int dir, const GP &g)
+  {
+   if(!g.ok) return HD_Z;
+   double sh = MathSqrt((double)HD_H);
+   return Clip(CornishFisher(HD_Z, -dir * g.s / sh, g.k / HD_H), 1.2, 3.5);
+  }
+
+// Live: refit the GARCH model on the last GA_BARS closed M5 candles (every hour).
+bool GarchLive(void)
+  {
+   MqlRates r[];
+   int n = CopyRates(_Symbol, PERIOD_M5, 1, GA_BARS, r);          // oldest first
+   if(n < 400) return false;
+   GP g;
+   if(!GarchFit(r, 0, n - 1, g)) return false;
+   bool first = !g_gp.ok;
+   g_gp = g;
+   if(first) PrintFormat("GARCH(1,1) M5: alpha %.2f beta %.2f, long-run sigma %.4f%% per M5, skew %+.2f, excess kurtosis %.2f",
+                         g.a, g.b, MathSqrt(g.v) * 100.0, g.s, g.k);
+   return true;
   }
 
 //+------------------------------------------------------------------+
@@ -1042,6 +1269,8 @@ bool SendSplit(const long magic, const int dir, const double lot, const string c
       ulong tk = SendOne(magic, dir, v, cmt, chkMargin);
       if(tk == 0) break;
       if(g_recX) FxAdd(tk);                                  // scalp: remember its features for the live result
+      if(g_newHD > 0.0) GSet(GK("HD", tk), g_newHD);         // scalp: its maths hedge distance (from its open)
+      if(g_newPar > 0)  GSet(GK("D", tk), (double)g_newPar); // DCA leg: its basket
       any = true;
       rest -= v;
      }
@@ -1098,6 +1327,14 @@ void ReadAll(void)
       p.parent = 0;
       p.cpar   = 0;
       p.hIdx   = -1;
+      p.anch   = false;
+      p.dpar   = 0;
+      p.par    = -1;
+      p.nLeg   = 0;
+      p.bVol   = 0.0;
+      p.bMoney = 0.0;
+      p.bPx    = 0.0;
+      p.bHedged = false;
       string cm = PositionGetString(POSITION_COMMENT);
       if(StringFind(cm, "DDRH") == 0 && StringLen(cm) > 4) p.cpar = (ulong)StringToInteger(StringSubstr(cm, 4));
       if(p.mg == InpMagic)          p.kind = GlobalVariableCheck(GK("H", tk)) ? 2 : 1;
@@ -1105,6 +1342,16 @@ void ReadAll(void)
       else if(StringFind(cm, "DDR") == 0) { p.kind = -1; g_foreign++; }   // another DDRecovery chart
       else                          p.kind = 0;
       if(p.kind == 2) p.parent = (ulong)GlobalVariableGet(GK("H", tk));
+      if(p.kind == 1)
+        {
+         p.anch = GlobalVariableCheck(GK("A", tk));
+         if(GlobalVariableCheck(GK("D", tk))) p.dpar = (ulong)GlobalVariableGet(GK("D", tk));
+         else if(StringFind(cm, "DDRD") == 0 && StringLen(cm) > 4)       // GV lost: link from the leg comment
+           {
+            p.dpar = (ulong)StringToInteger(StringSubstr(cm, 4));
+            if(p.dpar > 0) GSet(GK("D", tk), (double)p.dpar);
+           }
+        }
       if(p.kind > 0) p.money += 2.0 * CommPerLot(p.pid) * p.vol;    // own trades: open + close commission
       g_p[g_n] = p;
       g_n++;
@@ -1134,9 +1381,47 @@ void ReadAll(void)
          if(!GlobalVariableCheck(GK("A", g_p[i].tk))) GSet(GK("A", g_p[i].tk), (g_p[i].dir > 0) ? bid : ask);
          g_p[i].kind = 1;
          g_p[i].parent = 0;
+         g_p[i].anch = true;
          continue;
         }
       g_p[o].hIdx = i;
+     }
+   //--- DCA baskets: leg -> its first scalp. An orphan leg (basket scalp gone) becomes a normal scalp,
+   //    anchored at the current price (its own hedge distance from here, the pool can cut it).
+   for(int i = 0; i < g_n; i++)
+     {
+      if(g_p[i].kind != 1 || g_p[i].dpar == 0) continue;
+      int o = -1;
+      for(int j = 0; j < g_n; j++)
+         if(j != i && g_p[j].kind == 1 && g_p[j].dpar == 0 && g_p[j].tk == g_p[i].dpar && g_p[j].dir == g_p[i].dir) { o = j; break; }
+      if(o < 0)
+        {
+         GlobalVariableDel(GK("D", g_p[i].tk));
+         if(!g_p[i].anch) GSet(GK("A", g_p[i].tk), (g_p[i].dir > 0) ? bid : ask);
+         g_p[i].anch = true;
+         g_p[i].dpar = 0;
+         continue;
+        }
+      g_p[i].par = o;
+      g_p[o].nLeg++;
+     }
+   for(int o = 0; o < g_n; o++)
+     {
+      if(g_p[o].kind != 1 || g_p[o].nLeg == 0) continue;
+      double v = g_p[o].vol, m = g_p[o].money, pv = g_p[o].vol * g_p[o].open;
+      bool   hd = (g_p[o].hIdx >= 0 || g_p[o].anch);
+      for(int i = 0; i < g_n; i++)
+        {
+         if(g_p[i].par != o) continue;
+         v  += g_p[i].vol;
+         m  += g_p[i].money;
+         pv += g_p[i].vol * g_p[i].open;
+         if(g_p[i].hIdx >= 0 || g_p[i].anch) hd = true;
+        }
+      g_p[o].bVol    = v;
+      g_p[o].bMoney  = m;
+      g_p[o].bPx     = (v > 0.0) ? pv / v : g_p[o].open;
+      g_p[o].bHedged = hd;
      }
   }
 
@@ -1170,6 +1455,7 @@ void CalcTrend(void)
    double h1e = Buf(hE50_60, 1), h1c = iClose(_Symbol, PERIOD_H1, 1);
    double m15e = Buf(hE50_15, 1), m15c = iClose(_Symbol, PERIOD_M15, 1);
    TrendCore(e9, e21, e50, h1e, h1c, m15e, m15c, g_atr5, g_tDir, g_tLvl);
+   g_m5Dir = (e50 <= 0.0) ? 0 : ((e9 > e21 && e21 > e50) ? 1 : ((e9 < e21 && e21 < e50) ? -1 : 0));
    g_gs  = (e21 > 0.0 && e50 > 0.0) ? e21 - e50 : 0.0;
    g_gf  = (e9 > 0.0 && e21 > 0.0) ? e9 - e21 : 0.0;
    g_h1d = (h1e > 0.0 && h1c > 0.0) ? h1c - h1e : 0.0;
@@ -1184,51 +1470,81 @@ bool EarlyStart(const int dir)
    return false;
   }
 
-// Trail level for a trade in direction dir: 0 TIGHT, 1 NORMAL, 2 WIDE, 3 SUPER.
-int TrailLevel(const int dir)
+// The shield's view: the M5 stack or the Kalman slope against it (it does not wait for H1).
+bool ShieldAgainst(const int dir)
   {
-   if(g_tDir != dir || EarlyStart(dir)) return 0;
-   bool hT = (g_hurst >= HURST_HI);
-   if(g_tLvl == 2 && hT && g_ks * dir >= KAL_DIR) return 3;
-   if(g_tLvl == 2 || hT) return 2;
-   return 1;
+   return (g_m5Dir == -dir || g_ks * dir <= -KAL_DIR);
   }
 
-// Trail distance (no fixed money anywhere).
-double TrailDist(const int dir, const double atr, const double peak)
+// Trend score 0..1 for a trade in direction dir: the better the trend, the wider the trail.
+//   T = 0.30 EMA gap + 0.25 Kalman + 0.15 Hurst + 0.15 efficiency ratio + 0.15 H4 side
+//   scalps: 0 when anything is against, x0.6 while H1 has not turned yet, >= 0.5 in a strong trend.
+//   shield: no H1 / trend-level gate (M5 stack or Kalman with it is enough).
+double TrendScore(const int dir, const bool shield)
   {
-   int lv = TrailLevel(dir);
-   if(lv == 3) return MathMax(TRAIL_SUPER * atr, TRAIL_SUPER_PK * peak);
-   if(lv == 2) return MathMax(TRAIL_STRONG * atr, TRAIL_STRONG_PK * peak);
-   if(lv == 1) return MathMax(TRAIL_NORMAL * atr, TRAIL_NORMAL_PK * peak);
-   return TRAIL_TIGHT * atr;
+   if(dir == 0) return 0.0;
+   double gap = (g_atr5 > 0.0) ? Clip(dir * g_gs / (STRONG_GAP * g_atr5), 0.0, 1.0) : 0.0;
+   double kal = Clip(dir * g_ks / KAL_SHIELD, 0.0, 1.0);
+   double hur = (g_hurst > 0.0) ? Clip((g_hurst - HURST_LO) / 0.15, 0.0, 1.0) : 0.3;
+   double er  = Clip((dir * g_er - 0.2) / (ER_TREND - 0.2), 0.0, 1.0);
+   double h4  = (g_h4Dir == dir) ? 1.0 : 0.0;
+   double T   = 0.30 * gap + 0.25 * kal + 0.15 * hur + 0.15 * er + 0.15 * h4;
+   if(shield)
+     {
+      if(ShieldAgainst(dir)) return 0.0;
+      if(g_m5Dir != dir && g_ks * dir < KAL_DIR) T *= 0.5;
+      return Clip(T, 0.0, 1.0);
+     }
+   if(EarlyStart(dir)) return 0.0;
+   if(g_tDir != dir)
+     {
+      if(g_m5Dir != dir) return Clip(T * 0.3, 0.0, 1.0);
+      T *= 0.6;                                                       // M5 turned, H1 not yet
+     }
+   else if(g_tLvl == 2) T = MathMax(T, 0.5);
+   return Clip(T, 0.0, 1.0);
   }
 
-// Updates the peak; true when the trail is hit with the trade still in profit.
-bool TrailHit(const DP &p, const double atr)
+// Continuous smart trail. key = GV of the peak (trade or basket). Updates the peak; true when the trail is hit
+// with the trade still in profit. No fixed money anywhere.
+//   start    = 0.45 .. 0.6 x ATR (0.25 when something turned against it)
+//   distance = max((0.20 + 0.80 T) x ATR, (0.08 + 0.25 T) x peak), 0.15 x ATR when against
+//   at least 0.15 x ATR (max half the peak) is kept
+bool TrailHitK(const string key, const int dir, const double dist, const double money, const double atr, const bool shield)
   {
    if(atr <= 0.0) return false;
-   string k = GK("P", p.tk);
-   double pk = GGet(k, 0.0);
-   if(p.dist > pk) { pk = p.dist; GSet(k, pk); }
-   if(pk < (EarlyStart(p.dir) ? TRAIL_START_FLIP : TRAIL_START) * atr) return false;
-   if(p.dist <= 0.0 || p.money <= 0.0) return false;
-   double lvl = MathMax(pk - TrailDist(p.dir, atr, pk), MathMin(TRAIL_LOCK * atr, 0.5 * pk));
-   return (p.dist <= lvl);
+   double pk = GGet(key, 0.0);
+   if(dist > pk) { pk = dist; GSet(key, pk); }
+   double T   = TrendScore(dir, shield);
+   bool   ag  = shield ? ShieldAgainst(dir) : EarlyStart(dir);
+   double st  = ag ? TRAIL_START_FLIP : TRAIL_START_LO + (TRAIL_START - TRAIL_START_LO) * T;
+   if(pk < st * atr) return false;
+   if(dist <= 0.0 || money <= 0.0) return false;
+   double d   = ag ? TRAIL_TIGHT * atr : MathMax((TR_A0 + TR_A1 * T) * atr, (TR_P0 + TR_P1 * T) * pk);
+   double lvl = MathMax(pk - d, MathMin(TRAIL_LOCK * atr, 0.5 * pk));
+   return (dist <= lvl);
   }
 
-string TrailName(const int lv)
+bool TrailHit(const DP &p, const double atr, const bool shield)
   {
-   if(lv == 3) return "SUPER";
-   if(lv == 2) return "WIDE";
-   if(lv == 1) return "NORMAL";
-   return "TIGHT";
+   return TrailHitK(GK("P", p.tk), p.dir, p.dist, p.money, atr, shield);
+  }
+
+string TrailName(const double T, const bool against)
+  {
+   if(against)   return "TIGHT";
+   if(T < 0.25)  return "NORMAL-";
+   if(T < 0.50)  return "NORMAL";
+   if(T < 0.75)  return "WIDE";
+   return "SUPER";
   }
 
 string TrailMode(void)
   {
-   if(g_tDir == 0) return "TIGHT (no trend)";
-   return TrailName(TrailLevel(g_tDir));
+   int d = (g_tDir != 0) ? g_tDir : g_m5Dir;
+   if(d == 0) return "TIGHT (no trend)";
+   double T = TrendScore(d, false);
+   return StringFormat("%s (T %.2f, %.2f ATR)", TrailName(T, EarlyStart(d)), T, EarlyStart(d) ? TRAIL_TIGHT : TR_A0 + TR_A1 * T);
   }
 
 //+------------------------------------------------------------------+
@@ -2261,6 +2577,70 @@ bool IsPOI(const int ty)
            ty == ZT_CRT || ty == ZT_IFVG || ty == ZT_FVGZ || ty == ZT_HL || ty == ZT_TL);
   }
 
+//+------------------------------------------------------------------+
+//| Maths hedge distance and DCA levels                              |
+//+------------------------------------------------------------------+
+// Hedge distance for a trade in direction dir opened at px (price units):
+//   D = Cornish-Fisher tail quantile x GARCH sigma of the next 30 min (95%: a move this big against the trade
+//       is rare unless the market really turned), clamped to 1.5 .. 4 x ATR(M5). No model yet: 2 x ATR(M5).
+//   Snap: the strongest point of interest (weight 3+) on the adverse side within [0.7 D, D + 0.6 ATR] ->
+//       the hedge goes just BEYOND it (zone + 0.3 ATR, max 4.5 ATR): a bounce at the zone needs no hedge,
+//       a break through it means the move is real.
+double HedgeDistCore(const int dir, const double px, const double a5, const double sig, const double zq, const ZoneSet &z)
+  {
+   if(a5 <= 0.0 || px <= 0.0) return 0.0;
+   double D = (sig > 0.0 && zq > 0.0) ? zq * sig : HEDGE_ATR * a5;
+   D = Clip(D, HD_MIN * a5, HD_MAX * a5);
+   double best = -1.0;
+   int    bw   = 0;
+   for(int i = 0; i < z.n; i++)
+     {
+      if(z.w[i] < 3 || !IsPOI(z.ty[i]) || z.dr[i] == -dir) continue;
+      double ds = (dir > 0) ? px - z.p[i] : z.p[i] - px;              // zone on the adverse side
+      if(ds < 0.7 * D || ds > D + 0.6 * a5) continue;
+      if(z.w[i] > bw || (z.w[i] == bw && ds > best)) { bw = z.w[i]; best = ds; }
+     }
+   if(best > 0.0) D = MathMin(best + 0.3 * a5, HD_CAP * a5);
+   return D;
+  }
+
+// DCA leg k (0, 1, 2) of a basket opened at op with hedge distance hd: 0.382 / 0.618 / 0.786 of hd,
+// snapped to a point of interest within +-0.25 x ATR(M5) of that level. Distance from op (price units).
+double DcaLevelDist(const int dir, const double op, const double hd, const int k, const double a5, const ZoneSet &z)
+  {
+   double fr[3] = {0.382, 0.618, 0.786};
+   double base = fr[MathMax(0, MathMin(2, k))] * hd;
+   double tp   = op - dir * base;
+   double best = base, bd = DBL_MAX;
+   int    bw   = 0;
+   for(int i = 0; i < z.n; i++)
+     {
+      if(z.w[i] < 2 || !IsPOI(z.ty[i]) || z.dr[i] == -dir) continue;
+      double off = MathAbs(z.p[i] - tp);
+      if(off > 0.25 * a5) continue;
+      if(z.w[i] > bw || (z.w[i] == bw && off < bd)) { bw = z.w[i]; bd = off; best = (dir > 0) ? op - z.p[i] : z.p[i] - op; }
+     }
+   return Clip(best, 0.2 * hd, 0.95 * hd);
+  }
+
+// Live (every new M1 candle): hedge distances for a new buy / sell.
+void HedgeCalc(void)
+  {
+   for(int s = 0; s < 2; s++)
+     {
+      int d = (s == 0) ? 1 : -1;
+      g_zcf[s] = TailZ(d, g_gp);
+      g_hd[s]  = HedgeDistCore(d, (d > 0) ? Ask() : Bid(), g_atr5, g_sgH, g_zcf[s], g_Z);
+     }
+  }
+
+// Hedge distance for a trade in direction d right now (fallback 2 x ATR(M5)).
+double HedgeLive(const int d)
+  {
+   double h = g_hd[(d > 0) ? 0 : 1];
+   return (h > 0.0) ? h : HEDGE_ATR * g_atr5;
+  }
+
 // Candle patterns on M1: grouped candles (last 2 / 3 as one) forming a pin bar, morning / evening star,
 // tweezer bottom / top, piercing line / dark cloud. (Engulfing and the single pin bar are checked apart.)
 bool CdlPattern(const int d, const SigCtx &c)
@@ -2627,7 +3007,7 @@ void EvalCore(const SigCtx &c, const MqlRates &m5[], const MqlRates &m15[], cons
    x[14] = MathCos(2.0 * M_PI * hr / 24.0);
    x[15] = Clip(d * c.ks, -3.0, 3.0);
    x[16] = (c.hurst > 0.0) ? Clip(c.hurst - 0.5, -0.5, 0.5) : 0.0;
-   x[17] = (c.spr > 0.0) ? Clip(c.spr / (0.6 * c.a5), 0.0, 3.0) : 0.0;
+   x[17] = Clip(c.vr, 0.0, 4.0);                                       // GARCH volatility ratio (v1.04: spread out)
    x[18] = (c.rsi5 > 0.0 && c.rsi5 <= 100.0) ? d * (c.rsi5 - 50.0) / 50.0 : 0.0;
    x[19] = d * (srK - 0.5) * 2.0;
    x[20] = Clip(d * hist0 / c.a1, -5.0, 5.0);
@@ -2677,6 +3057,8 @@ bool FillLive(const int d)
    g_sc.ks    = g_ks;
    g_sc.hurst = g_hurst;
    g_sc.spr   = MathMax(0.0, Ask() - Bid());
+   g_sc.vr    = g_vr;
+   g_sc.sgH   = g_sgH;
    return true;
   }
 
@@ -2698,6 +3080,23 @@ void LiveM5(void)
    SmtCalc(TimeCurrent(), g_m5, g_sc.n5, g_sc.smtB, g_sc.smtS);
    Analyze(g_sc, g_m5, g_m15, g_h4, g_d1, g_F, g_PL, TimeCurrent());
    if(g_sc.rev != 0) { g_revDir = g_sc.rev; g_revUntil = TimeCurrent() + REV_SEC; }
+   //--- v1.04: volatility model state, efficiency ratio, H4 side
+   VolState(g_m5, g_sc.n5, g_gp, g_sgH, g_vr);
+   g_er = 0.0;
+   if(g_sc.n5 >= 21)
+     {
+      double path = 0.0;
+      for(int j = 0; j < 20; j++) path += MathAbs(g_m5[j].close - g_m5[j + 1].close);
+      if(path > 0.0) g_er = (g_m5[0].close - g_m5[20].close) / path;
+     }
+   g_h4Dir = 0;
+   if(g_sc.nh4 >= 20)
+     {
+      double sm = 0.0;
+      for(int j = 0; j < 20; j++) sm += g_h4[j].close;
+      sm /= 20.0;
+      g_h4Dir = (g_h4[0].close > sm) ? 1 : ((g_h4[0].close < sm) ? -1 : 0);
+     }
   }
 
 void Evaluate(const int d, string &tags, bool &hp, double &x[])
@@ -2760,8 +3159,11 @@ double SignalProb(const double &x[], string &src)
    return t;
   }
 
-// Kelly lot multiplier x the maths factors. Never below LOT_FLOOR.
-double LotMult(const bool hp, const double p, const double ksd, const double hurst, const double spr, const double a5, string &why)
+// Volatility targeting (as funds size by risk): volatility above normal -> smaller lot, never bigger.
+double VolFactor(const double vr) { return (vr > 0.0) ? Clip(1.0 / vr, VOL_MIN_F, 1.0) : 1.0; }
+
+// Kelly lot multiplier x the maths factors. Never below LOT_FLOOR. Only sizes the lot - never blocks a trade.
+double LotMult(const bool hp, const double p, const double ksd, const double hurst, const double vr, string &why)
   {
    double m = 1.0;
    g_lastF = 0.0;
@@ -2783,7 +3185,8 @@ double LotMult(const bool hp, const double p, const double ksd, const double hur
      }
    if(ksd <= -KAL_DIR)                             { m *= 0.5; why += " | Kalman against x0.5"; }
    if(hurst > 0.0 && hurst <= HURST_LO)           { m *= 0.5; why += " | Hurst mean-rev x0.5"; }
-   if(spr > 0.0 && a5 > 0.0 && 0.6 * a5 < SPREAD_X * spr) { m *= 0.5; why += " | spread x0.5"; }
+   double vf = VolFactor(vr);
+   if(vf < 0.999)                                 { m *= vf;  why += StringFormat(" | vol x%.2f", vf); }
    if(m < LOT_FLOOR) m = LOT_FLOOR;
    g_lastM = m;
    return m;
@@ -2797,6 +3200,7 @@ void TryEntry(void)
    string nw = "";
    if(NewsPhase(nw) > 0)             { g_state = "news pause"; return; }
    if(FridayWindow(TimeCurrent()))   { g_state = "Friday close - no new scalps (weekend)"; return; }
+   if(GroupClosing())                { g_state = "group profit close running"; return; }
    string tags = "";
    bool   hp   = false;
    double x[NF];
@@ -2805,7 +3209,7 @@ void TryEntry(void)
    if(tags == "") { g_state = "waiting for setup"; return; }
    string src = "", why = "";
    double p    = SignalProb(x, src);
-   double mult = LotMult(hp, p, g_ks * g_tDir, g_hurst, g_sc.spr, g_atr5, why);
+   double mult = LotMult(hp, p, g_ks * g_tDir, g_hurst, g_vr, why);
    double lot  = InpLot * mult;
    string ps   = (p >= 0.0) ? StringFormat("p%d|", (int)MathRound(p * 100.0)) : "";
    string mk   = (mult > 1.0) ? "HP|" : ((mult < 1.0) ? "LO|" : "");
@@ -2813,12 +3217,16 @@ void TryEntry(void)
    g_sig = StringFormat("%s %s | %s | %s", (g_tDir > 0 ? "BUY" : "SELL"), tags,
                         (p >= 0.0 ? StringFormat("p %.0f%% (%s)", p * 100.0, src) : "p -"), why);
    ArrayCopy(g_curX, x);
-   g_recX = true;
+   double hd = HedgeLive(g_tDir);
+   g_recX  = true;
+   g_newHD = hd;
    bool ok = SendSplit(InpMagic, g_tDir, lot, cmt, true);
-   g_recX = false;
+   g_recX  = false;
+   g_newHD = 0.0;
    if(ok)
      {
-      g_last  = StringFormat("%s %.2f (x%.2f) %s", (g_tDir > 0 ? "BUY" : "SELL"), FloorLot(lot), mult, tags);
+      g_last  = StringFormat("%s %.2f (x%.2f) %s | hedge %.1f ATR", (g_tDir > 0 ? "BUY" : "SELL"), FloorLot(lot), mult, tags,
+                             (g_atr5 > 0.0 ? hd / g_atr5 : 0.0));
       g_state = "scalp sent";
       PrintFormat("Scalp: %s | %s", g_last, g_sig);
      }
@@ -2852,6 +3260,13 @@ bool LearnLoad(void)
    L_hurst = -1.0;
    KfReset(L_kf);
    r_L.n = 0; r_F.n = 0; r_TL.n = 0; r_PL.n = 0; r_Z.n = 0;
+   //--- GARCH model as it was before the replay window (no look-ahead); else the live one
+   L_gp.ok = false;
+   L_vr = 1.0; L_sgH = 0.0;
+   int s5 = ClosedShift(PERIOD_M5, rM1[LEARN_WARM].time);
+   MqlRates g5[];
+   int n5 = (s5 >= 1) ? CopyRates(_Symbol, PERIOD_M5, s5, GA_BARS, g5) : 0;   // oldest first
+   if(n5 < 400 || !GarchFit(g5, 0, n5 - 1, L_gp)) L_gp = g_gp;
    PrintFormat("Learning: replaying %d M1 candles (%s .. %s) ...", rN - LEARN_WARM, TimeToString(rM1[LEARN_WARM].time), TimeToString(t1));
    return true;
   }
@@ -2908,18 +3323,19 @@ bool ReplayHTF(const datetime te, const int i)
    r_sc.s200 = Buf(hS200_5, s5);
    SmtCalc(te, r_m5, r_sc.n5, r_sc.smtB, r_sc.smtS);
    Analyze(r_sc, r_m5, r_m15, r_h4, r_d1, r_F, r_PL, te);
+   VolState(r_m5, r_sc.n5, L_gp, L_sgH, L_vr);
    L_ok = (L_a5 > 0.0 && L_a15 > 0.0);
    return L_ok;
   }
 
 // A replayed scalp, managed the EA's way (spread included):
-//  2 ATR against before the trail starts = hedge -> y 0, R -2;
+//  the maths hedge distance hd against before the trail starts = hedge -> y 0, R = -hd / ATR;
 //  0.6 ATR in profit = trail on, then the NORMAL trail books it -> y 1, R = booked profit / ATR;
 //  4 hours over: trailing -> y 1 (R = open profit), never started -> y 0 (R = open result). -1 = too recent.
-int SimTrade(const int i, const int d, const double a5, const double pt, double &R)
+int SimTrade(const int i, const int d, const double a5, const double pt, const double hd, double &R)
   {
    R = 0.0;
-   if(a5 <= 0.0) return -1;
+   if(a5 <= 0.0 || hd <= 0.0) return -1;
    double entry = (d > 0) ? rM1[i].close + rM1[i].spread * pt : rM1[i].close;   // buy at ask, sell at bid
    int    last  = MathMin(rN - 1, i + LEARN_HORIZON);
    bool   on    = false;
@@ -2931,7 +3347,7 @@ int SimTrade(const int i, const int d, const double a5, const double pt, double 
       double adv = (d > 0) ? entry - rM1[j].low : (rM1[j].high + sp) - entry;
       if(!on)
         {
-         if(adv >= HEDGE_ATR * a5) { R = -HEDGE_ATR; return 0; }       // hedge first (both in one candle = worst case)
+         if(adv >= hd) { R = -hd / a5; return 0; }                     // hedge first (both in one candle = worst case)
          if(fav >= TRAIL_START * a5) { on = true; pkv = fav; }
          continue;
         }
@@ -3022,14 +3438,18 @@ void LearnScan(void)
       r_sc.ks    = L_kf.s / rA1[i];
       r_sc.hurst = L_hurst;
       r_sc.spr   = k.spread * pt;
+      r_sc.vr    = L_vr;
+      r_sc.sgH   = L_sgH;
       string tags = "";
       bool   hp   = false;
       double x[NF];
       ArrayInitialize(x, 0.0);
       EvalCore(r_sc, r_m5, r_m15, r_Z, tags, hp, x);
       if(tags == "") continue;
+      double ent = (L_dir > 0) ? k.close + k.spread * pt : k.close;
+      double hd  = HedgeDistCore(L_dir, ent, L_a5, L_sgH, TailZ(L_dir, L_gp), r_Z);
       double R = 0.0;
-      int    y = SimTrade(i, L_dir, L_a5, pt, R);
+      int    y = SimTrade(i, L_dir, L_a5, pt, hd, R);
       if(y < 0) continue;
       AddSample(x, y, R, hp);
      }
@@ -3141,6 +3561,9 @@ void LearnCommit(void)
    PrintFormat("Learning done: %d signals, plain win rate %.1f%%, 5X rule %.1f%% (n %d), Kelly W %.2f / L %.2f ATR. AI %s (test: %+.1f%% vs plain rate, top picks %.0f%% of %d vs %.0f%%).",
                S_n, g_base * 100.0, g_hpR * 100.0, g_hpN, g_W, g_L2, (g_mOk ? "ON" : "no edge - setup stats used"),
                g_lift, g_vTop * 100.0, g_vTopN, g_vAll * 100.0);
+   if(L_gp.ok)
+      PrintFormat("Learning: replay hedge = GARCH(1,1) alpha %.2f beta %.2f + Cornish-Fisher (skew %+.2f, kurtosis %.2f): z buy %.2f / sell %.2f.",
+                  L_gp.a, L_gp.b, L_gp.s, L_gp.k, TailZ(1, L_gp), TailZ(-1, L_gp));
    //--- samples for the optional ONNX model (MT5\Python\DDR_TrainONNX.py)
    E_i = 0;
    E_h = INVALID_HANDLE;
@@ -3292,17 +3715,33 @@ bool Book(const int i, const string why)
    return true;
   }
 
-// Book an unhedged scalp; one that never needed a hedge counts as a clean win.
+// Book part of a trade into the pool (the rest keeps running).
+bool BookPart(const int i, const double v, const string why)
+  {
+   if(Cooling(g_p[i].tk)) return false;
+   double real = 0.0;
+   if(!CloseVol(i, v, why, true, real)) return false;
+   PoolAdd(real);
+   if(real >= 0.0) DayAdd("DB", real); else DayAdd("DR", -real);
+   g_last = StringFormat("%s: #%I64u %.2f lots %+.2f -> pool", why, g_p[i].tk, v, real);
+   return true;
+  }
+
+// Book an unhedged scalp; one that never needed a hedge and is booked in profit counts as a clean win
+// (DCA legs are not counted).
 bool BookScalp(const int i, const string why)
   {
    ulong tk    = g_p[i].tk;
-   bool  clean = !GlobalVariableCheck(GK("A", tk));
+   bool  clean = !g_p[i].anch && g_p[i].dpar == 0 && g_p[i].money > 0.0;
    if(!Book(i, why)) return false;
    if(clean) LiveResult(tk, 1);
    return true;
   }
 
-// Scalp 2 ATR against -> one same-lot hedge.
+// Maths hedge: a scalp the hedge distance against -> one same-lot hedge.
+//   fresh scalp: its own distance (GARCH + Cornish-Fisher + zone, stored at entry) from its open;
+//   DCA leg: the basket's distance from the basket's first scalp (the whole basket is hedged at one price);
+//   anchored scalp (hedge booked before): the live distance from the anchor.
 bool ScalpHedges(void)
   {
    if(g_halted || g_atr5 <= 0.0) return false;
@@ -3310,32 +3749,41 @@ bool ScalpHedges(void)
    for(int i = 0; i < g_n; i++)
      {
       if(g_p[i].kind != 1 || g_p[i].hIdx >= 0) continue;
-      double anchor  = GGet(GK("A", g_p[i].tk), g_p[i].open);
-      double against = (g_p[i].dir > 0) ? anchor - bid : ask - anchor;
-      if(against < HEDGE_ATR * g_atr5) continue;
-      bool  first = !GlobalVariableCheck(GK("A", g_p[i].tk));   // its first hedge = a live "loss" for learning
-      ulong htk = SendOne(InpMagic, -g_p[i].dir, g_p[i].vol, "DDRH" + IntegerToString((long)g_p[i].tk), false);
+      int    d = g_p[i].dir;
+      double base, hd;
+      if(g_p[i].anch)                { base = GGet(GK("A", g_p[i].tk), g_p[i].open); hd = HedgeLive(d); }
+      else if(g_p[i].par >= 0)
+        {
+         int o = g_p[i].par;
+         base = g_p[o].anch ? GGet(GK("A", g_p[o].tk), g_p[o].open) : g_p[o].open;
+         hd   = g_p[o].anch ? HedgeLive(d) : GGet(GK("HD", g_p[o].tk), HedgeLive(d));
+        }
+      else                           { base = g_p[i].open; hd = GGet(GK("HD", g_p[i].tk), HedgeLive(d)); }
+      double against = (d > 0) ? base - bid : ask - base;
+      if(hd <= 0.0 || against < hd) continue;
+      bool  first = !g_p[i].anch && g_p[i].dpar == 0;          // its first hedge = a live "loss" for learning
+      ulong htk = SendOne(InpMagic, -d, g_p[i].vol, "DDRH" + IntegerToString((long)g_p[i].tk), false);
       if(htk == 0) continue;
       GSet(GK("H", htk), (double)g_p[i].tk);
       GlobalVariableDel(GK("P", htk));
       GlobalVariableDel(GK("P", g_p[i].tk));          // the scalp's trail restarts after the hedge
       if(first) LiveResult(g_p[i].tk, 0);
-      g_last = StringFormat("hedge %.2f for #%I64u (%.2f against)", g_p[i].vol, g_p[i].tk, against);
+      g_last = StringFormat("hedge %.2f for #%I64u (%.2f against = %.1f ATR maths distance)", g_p[i].vol, g_p[i].tk, against, hd / g_atr5);
       Print(g_last);
       return true;
      }
    return false;
   }
 
-// Pool -> cut the OLDEST losing trade: other trades on the symbol, the DD hedge, or a scalp whose
-// hedge was already booked (anchor set). A fresh scalp is never cut - it gets its own trail / hedge.
+// Pool -> cut the OLDEST losing trade: other trades on the symbol, the shield, or a scalp whose
+// hedge was already booked (anchor set). A fresh scalp / DCA basket is never cut - it gets its own trail / hedge.
 int OldestLoser(void)
   {
    int o = -1;
    for(int i = 0; i < g_n; i++)
      {
       bool cand = (g_p[i].kind == 0) || (g_p[i].kind == 3) ||
-                  (g_p[i].kind == 1 && g_p[i].hIdx < 0 && GlobalVariableCheck(GK("A", g_p[i].tk)));
+                  (g_p[i].kind == 1 && g_p[i].hIdx < 0 && g_p[i].anch);
       if(!cand || g_p[i].money >= 0.0 || g_p[i].vol <= 0.0 || Cooling(g_p[i].tk)) continue;
       if(o < 0 || g_p[i].tmsc < g_p[o].tmsc) o = i;
      }
@@ -3436,12 +3884,60 @@ bool GroupExit(void)
    return false;
   }
 
-// Scalp hedges and the shield trail and book in profit.
+//--- survival: shock, margin, stop-out
+// Shock severity 0..1 of a move in direction mdir (against a net position on the other side):
+//   price moved >= 3 x ATR(M15) within the last 30 M1 candles (0.5 at 3x, 1.0 at 4.5x), or
+//   a spike candle that way (0.7), or volatility >= 2x normal with the Kalman slope that way (0.6).
+double ShockSev(const int mdir)
+  {
+   double s = 0.0;
+   if(g_atr15 > 0.0 && g_hi30 > 0.0 && g_lo30 > 0.0)
+     {
+      double mv = (mdir > 0) ? Bid() - g_lo30 : g_hi30 - Bid();
+      if(mv >= SHOCK_ATR * g_atr15) s = Clip(mv / (SHOCK_ATR * g_atr15) - 0.5, 0.5, 1.0);
+     }
+   if(g_spDir == mdir && TimeCurrent() < g_pauseUntil) s = MathMax(s, 0.7);
+   if(g_vr >= 2.0 && g_ks * mdir >= KAL_DIR)          s = MathMax(s, 0.6);
+   return s;
+  }
+
+double MarginLevel(void)
+  {
+   double mg = AccountInfoDouble(ACCOUNT_MARGIN);
+   return (mg > 0.0) ? AccountInfoDouble(ACCOUNT_EQUITY) / mg * 100.0 : 0.0;   // 0 = no margin used
+  }
+
+// How far price can move against the net lots on this symbol before the broker's stop-out (x ATR M15).
+// -1 = not known / nothing open net.
+double StopOutAtr(const double netLots)
+  {
+   double tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE), ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double mg = AccountInfoDouble(ACCOUNT_MARGIN), eq = AccountInfoDouble(ACCOUNT_EQUITY), so = AccountInfoDouble(ACCOUNT_MARGIN_SO_SO);
+   if(MathAbs(netLots) < 1e-9 || tv <= 0.0 || ts <= 0.0 || g_atr15 <= 0.0 || mg <= 0.0) return -1.0;
+   double soEq = ((ENUM_ACCOUNT_STOPOUT_MODE)AccountInfoInteger(ACCOUNT_MARGIN_SO_MODE) == ACCOUNT_STOPOUT_MODE_PERCENT) ? mg * so / 100.0 : so;
+   double room = eq - soEq;
+   if(room <= 0.0) return 0.0;
+   return room / (MathAbs(netLots) * tv / ts) / g_atr15;
+  }
+
+// Margin danger 0..1: margin level < 300% -> 0.5, < 150% -> 1.0; stop-out < 6 ATR(M15) away -> 0.5, < 3 -> 1.0.
+double MarginSev(const double netLots)
+  {
+   double s = 0.0, ml = MarginLevel(), so = StopOutAtr(netLots);
+   if(ml > 0.0) { if(ml < ML_CRIT) s = 1.0; else if(ml < ML_LOW) s = 0.5; }
+   if(so >= 0.0) { if(so < SO_ATR_CRIT) s = 1.0; else if(so < SO_ATR_LOW) s = MathMax(s, 0.5); }
+   return s;
+  }
+
+// Scalp hedges trail and book in profit. The shield trails on ATR(M15) with the shield trend score; when its
+// trail is hit while the move is still going (Kalman with it or a shock), only HALF is booked and the rest
+// trails on from a fresh peak (once per shield).
 bool HedgeTrails(void)
   {
+   double mn = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
    for(int i = 0; i < g_n; i++)
      {
-      if(g_p[i].kind == 2 && TrailHit(g_p[i], g_atr5))
+      if(g_p[i].kind == 2 && TrailHit(g_p[i], g_atr5, false))
         {
          ulong par = g_p[i].parent;
          int   o   = -1;
@@ -3450,23 +3946,53 @@ bool HedgeTrails(void)
          if(o >= 0) GSet(GK("A", par), (g_p[o].dir > 0) ? Bid() : Ask());   // next hedge needs a fresh move
          return true;
         }
-      if(g_p[i].kind == 3 && TrailHit(g_p[i], g_atr15))
+      if(g_p[i].kind == 3 && TrailHit(g_p[i], g_atr15, true))
         {
+         int  d      = g_p[i].dir;
+         bool going  = (g_ks * d >= KAL_DIR || ShockSev(d) > 0.0);
+         double half = FloorLot(g_p[i].vol * 0.5);
+         if(going && !GlobalVariableCheck(GK("SP", g_p[i].tk)) && half >= mn - 1e-9 && g_p[i].vol - half >= mn - 1e-9)
+           {
+            if(!BookPart(i, half, "shield half booked")) return false;
+            GSet(GK("SP", g_p[i].tk), 1.0);
+            GlobalVariableDel(GK("P", g_p[i].tk));                        // the rest trails from a fresh peak
+            Print(g_last);
+            return true;
+           }
          if(!Book(i, "shield booked")) return false;
-         GSet(GS("SHC"), (double)(TimeCurrent() + SHIELD_COOL_SEC));
-         return true;
+         return true;                                                     // cooldown: ShieldTrack
         }
      }
    return false;
   }
 
-// A shield that went away any other way (pool cut, closed by hand) also starts the cooldown.
+// Shield layers: when the last shield is gone (booked, pool cut, closed by hand) the ladder resets and the
+// cooldown starts - skipped while a shock or margin danger is on.
 void ShieldTrack(void)
   {
    static bool had = false;
-   bool has = false;
-   for(int i = 0; i < g_n; i++) if(g_p[i].kind == 3) { has = true; break; }
-   if(had && !has && GGet(GS("SHC"), 0.0) < (double)TimeCurrent()) GSet(GS("SHC"), (double)(TimeCurrent() + SHIELD_COOL_SEC));
+   bool   has = false;
+   double net = 0.0;
+   for(int i = 0; i < g_n; i++)
+     {
+      if(g_p[i].kind == 3) has = true;
+      else if(g_p[i].kind >= 0) net += g_p[i].dir * g_p[i].vol;
+     }
+   if(had && !has)
+     {
+      GSet(GS("SHN"), 0.0);
+      int  mdir  = (net > 0.0) ? -1 : 1;
+      bool open  = (MathAbs(net) > 1e-9);
+      bool marD  = (open && MarginSev(net) > 0.0);                 // margin danger: no pause at all
+      bool shock = (open && ShockSev(mdir) > 0.0);                 // shock: 1 min pause only
+      int  cool  = marD ? 0 : (shock ? 60 : SHIELD_COOL_SEC);
+      if(cool > 0 && GGet(GS("SHC"), 0.0) < (double)TimeCurrent())
+        {
+         GSet(GS("SHC"), (double)(TimeCurrent() + cool));
+         GSet(GS("SHK"), shock ? 1.0 : 0.0);                       // a new shock may skip a calm pause, not this one
+        }
+     }
+   if(!has && GGet(GS("SHN"), 0.0) != 0.0) GSet(GS("SHN"), 0.0);
    had = has;
   }
 
@@ -3476,43 +4002,183 @@ int ShieldCoolMin(void)
    return (until > (double)TimeCurrent()) ? (int)((until - (double)TimeCurrent()) / 60.0) + 1 : 0;
   }
 
-// TREND SHIELD: this symbol in floating loss and price moving hard against the net position
-// (Kalman >= 0.30 + Hurst >= 0.55 + EMA trend the same way) -> 60% of the net lot on the trend side.
-// Also at account DD >= 15% (trend side only). One at a time, cooldown after it is gone.
+// TREND SHIELD (survival): this symbol in floating loss and price moving against the net position.
+// Triggers (any one): strong move (M5 stack + Kalman >= 0.30 + Hurst >= 0.55 or efficiency >= 0.5), shock,
+// margin / stop-out danger, account DD >= 15% (move side only). Runs in spike / news pauses too (that is
+// when big moves happen). Size = ratio x net lots (shields not counted):
+//   ratio = 0.6 + 0.4 x max(shock, margin severity), + 0.2 per ladder layer, max 1.0 (full lock).
+// Ladder: up to 3 layers, the next after a further 1.5 x ATR(M15) against with a trigger still on.
 bool OpenShield(void)
   {
-   if(g_halted || TimeCurrent() < g_pauseUntil) return false;
-   string nw = "";
-   if(NewsPhase(nw) > 0) return false;
-   for(int i = 0; i < g_n; i++) if(g_p[i].kind == 3) return false;
-   if(ShieldCoolMin() > 0) return false;
-   double net = 0.0, sym = 0.0;
+   if(g_halted || g_atr15 <= 0.0) return false;
+   double netX = 0.0, sym = 0.0, shV = 0.0;
+   int    shDir = 0;
    for(int i = 0; i < g_n; i++)
      {
       if(g_p[i].kind < 0) continue;                           // another DDRecovery chart's trades: not ours
-      net += g_p[i].dir * g_p[i].vol;
       sym += g_p[i].money;
+      if(g_p[i].kind == 3) { shV += g_p[i].vol; shDir = g_p[i].dir; continue; }
+      netX += g_p[i].dir * g_p[i].vol;
      }
-   if(sym >= 0.0 || MathAbs(net) < 1e-9) return false;        // DD comes from other symbols / nothing to shield
-   int hdir = (net > 0.0) ? -1 : 1;
-   if(g_tDir != hdir) return false;                            // trend side only
-   bool dd = (DDPct() >= DPH_DD);
-   bool mv = (g_ks * hdir >= KAL_SHIELD && g_hurst >= HURST_HI);
-   if(!dd && !mv) return false;
-   double v = FloorLot(MathAbs(net) * DPH_PCT);
+   double netAll = netX + shDir * shV;                         // what the account really holds net (stop-out)
+   if(sym >= 0.0 || MathAbs(netX) < 1e-9) return false;       // DD comes from other symbols / nothing to shield
+   int hdir = (netX > 0.0) ? -1 : 1;
+   if(shV > 0.0 && shDir != hdir) return false;               // old shield on the other side: its trail handles it
+   double shock = ShockSev(hdir), mar = MarginSev(netAll);
+   bool   danger = (shock > 0.0 || mar >= 1.0 || (mar > 0.0 && (g_ks * hdir >= KAL_DIR || g_m5Dir == hdir)));
+   bool   mv = (g_m5Dir == hdir && g_ks * hdir >= KAL_SHIELD && (g_hurst >= HURST_HI || g_er * hdir >= ER_TREND));
+   bool   dd = (DDPct() >= DPH_DD && (g_tDir == hdir || g_m5Dir == hdir || g_ks * hdir >= KAL_DIR));
+   int    lay = (shV > 0.0) ? (int)MathMax(1.0, GGet(GS("SHN"), 1.0)) : 0;
+   if(lay >= SH_LAYERS) return false;
+   if(lay == 0)
+     {
+      if(!mv && !danger && !dd) return false;
+      bool skipCool = (mar > 0.0 || (shock > 0.0 && GGet(GS("SHK"), 0.0) == 0.0));
+      if(!skipCool && ShieldCoolMin() > 0) return false;
+     }
+   else
+     {
+      double last = GGet(GS("SHP"), 0.0);
+      double adv  = (last > 0.0) ? ((hdir > 0) ? Bid() - last : last - Bid()) : 0.0;
+      if(adv < SH_STEP * g_atr15) return false;
+      if(!mv && !danger && !dd && g_ks * hdir < KAL_DIR) return false;
+     }
+   double ratio = MathMin(1.0, DPH_PCT + 0.4 * MathMax(shock, mar) + 0.2 * lay);
+   double v = FloorLot(ratio * MathAbs(netX) - shV);
    if(v < SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN)) return false;
-   if(!SendSplit(InpMagic + 1, hdir, v, mv ? "DDR|SHIELD" : "DDR|DDHEDGE", false)) return false;
-   g_last = StringFormat("shield %s %.2f (%s, net %.2f lots, Kalman %.2f, Hurst %.2f, DD %.1f%%)", (hdir > 0 ? "BUY" : "SELL"), v,
-                         mv ? "strong move against" : "DD", net, g_ks, g_hurst, DDPct());
+   string why = (shock > 0.0) ? "SHOCK" : ((mar > 0.0) ? "MARGIN" : (mv ? "MOVE" : "DD"));
+   if(!SendSplit(InpMagic + 1, hdir, v, "DDR|SHIELD" + IntegerToString(lay + 1) + "|" + why, false)) return false;
+   GSet(GS("SHN"), (double)(lay + 1));
+   GSet(GS("SHP"), Bid());
+   g_last = StringFormat("shield L%d %s %.2f (%s: ratio %.0f%%, net %.2f lots, shock %.1f, margin %.1f, Kalman %+.2f, DD %.1f%%)",
+                         lay + 1, (hdir > 0 ? "BUY" : "SELL"), v, why, ratio * 100.0, netX, shock, mar, g_ks, DDPct());
    Print(g_last);
    return true;
   }
 
-// Unhedged scalps: smart trail, book in profit.
+// Unhedged single scalps: smart trail, book in profit. (DCA baskets trail as one - BasketExit.)
 bool ScalpTrails(void)
   {
    for(int i = 0; i < g_n; i++)
-      if(g_p[i].kind == 1 && g_p[i].hIdx < 0 && TrailHit(g_p[i], g_atr5)) return BookScalp(i, "scalp booked");
+     {
+      if(g_p[i].kind != 1 || g_p[i].hIdx >= 0) continue;
+      if(g_p[i].par >= 0 && !g_p[g_p[i].par].bHedged) continue;           // basket leg
+      if(g_p[i].nLeg > 0 && !g_p[i].bHedged) continue;                   // basket parent
+      if(TrailHit(g_p[i], g_atr5, false)) return BookScalp(i, "scalp booked");
+     }
+   return false;
+  }
+
+// GROUP PROFIT: own scalps + hedges (3+, at least one losing) are in net profit -> the peak is tracked; when
+// the net gives back 30% of it (still > 0) all of them are closed together: the new profit pays the old
+// losses at once. (Shields and the main EA's trades are not part of it.)
+bool BookGroup(void)
+  {
+   double tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE), ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   int    n = 0, nl = 0;
+   double net = 0.0, lots = 0.0;
+   for(int i = 0; i < g_n; i++)
+     {
+      if(g_p[i].kind != 1 && g_p[i].kind != 2) continue;
+      n++;
+      net  += g_p[i].money;
+      lots += g_p[i].vol;
+      if(g_p[i].money < 0.0) nl++;
+     }
+   if(GroupClosing())
+     {
+      if(n == 0) { GSet(GS("GX"), 0.0); return false; }
+      bool any = false;
+      for(int pass = 0; pass < 2; pass++)                                 // losers first, then winners
+         for(int i = 0; i < g_n; i++)
+           {
+            if(g_p[i].kind != 1 && g_p[i].kind != 2) continue;
+            if((pass == 0) != (g_p[i].money < 0.0)) continue;
+            bool ok = (g_p[i].kind == 1) ? BookScalp(i, "group profit") : Book(i, "group profit");
+            if(ok) any = true;
+           }
+      return any;
+     }
+   if(n < GP_MIN_N || nl == 0 || tv <= 0.0 || ts <= 0.0 || g_atr5 <= 0.0 || net <= 0.0)
+     {
+      if(GGet(GS("GPK"), 0.0) != 0.0) GSet(GS("GPK"), 0.0);
+      return false;
+     }
+   double minPk = GP_MIN_ATR * g_atr5 * (tv / ts) * lots;
+   double pk = GGet(GS("GPK"), 0.0);
+   if(GGet(GS("GPN"), 0.0) != (double)n) { GSet(GS("GPN"), (double)n); pk = 0.0; }   // group changed: peak restarts
+   if(net > pk) { pk = net; GSet(GS("GPK"), pk); }
+   if(pk < minPk || net > (1.0 - GP_GIVE) * pk) return false;
+   GSet(GS("GX"), (double)(TimeCurrent() + GX_SEC));
+   GSet(GS("GPK"), 0.0);
+   g_last = StringFormat("GROUP PROFIT: %d trades (%d losing) net %+.2f (peak %.2f) - closing all together", n, nl, net, pk);
+   Print(g_last);
+   return true;
+  }
+
+// DCA BASKET EXIT: first scalp + its legs trail as ONE trade on the average price (VWAP of the basket) with
+// the trend-score trail; hit in profit -> the legs, then the first scalp, are closed (GV BX keeps it going).
+bool BasketExit(void)
+  {
+   double bid = Bid(), ask = Ask();
+   for(int o = 0; o < g_n; o++)
+     {
+      if(g_p[o].kind != 1 || g_p[o].dpar != 0) continue;
+      string bx = GK("BX", g_p[o].tk);
+      bool closing = GlobalVariableCheck(bx);
+      if(!closing)
+        {
+         if(g_p[o].nLeg == 0 || g_p[o].bHedged) continue;
+         int    d    = g_p[o].dir;
+         double dist = (d > 0) ? bid - g_p[o].bPx : g_p[o].bPx - ask;
+         if(!TrailHitK(GK("BP", g_p[o].tk), d, dist, g_p[o].bMoney, g_atr5, false)) continue;
+         GSet(bx, 1.0);
+         PrintFormat("basket #%I64u: %d legs, %.2f lots, %+.2f - trail hit, closing", g_p[o].tk, g_p[o].nLeg, g_p[o].bVol, g_p[o].bMoney);
+        }
+      for(int i = 0; i < g_n; i++)                                        // legs first (a hedged leg stays with its hedge)
+         if(g_p[i].par == o && g_p[i].hIdx < 0) return Book(i, "basket booked");
+      if(g_p[o].hIdx >= 0) { GlobalVariableDel(bx); continue; }           // first scalp hedged meanwhile: stays with its hedge
+      return BookScalp(o, "basket booked");
+     }
+   return false;
+  }
+
+// AUTO DCA: a fresh scalp (not hedged / anchored) that moved against it adds equal-lot legs (no martingale:
+// Lot x volatility factor) at 0.382 / 0.618 / 0.786 of its maths hedge distance, each snapped to a point of
+// interest. Only while the trend is still with it: the EMA trend turned, Kalman against or a reversal ->
+// no more DCA on that side. Not in a spike / news pause, Friday close or a group close. One leg a minute.
+bool AutoDCA(void)
+  {
+   if(g_halted || g_atr5 <= 0.0 || TimeCurrent() < g_pauseUntil || FridayWindow(TimeCurrent()) || GroupClosing()) return false;
+   string nw = "";
+   if(NewsPhase(nw) > 0) return false;
+   double bid = Bid(), ask = Ask(), mn = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   for(int i = 0; i < g_n; i++)
+     {
+      if(g_p[i].kind != 1 || g_p[i].dpar != 0 || g_p[i].hIdx >= 0 || g_p[i].anch || g_p[i].bHedged) continue;
+      int d = g_p[i].dir;
+      if(g_tDir != d || EarlyStart(d)) continue;                          // trend flipped: DCA stops on this side
+      ulong tk = g_p[i].tk;
+      if(GlobalVariableCheck(GK("BX", tk))) continue;
+      int dn = (int)GGet(GK("DN", tk), 0.0);
+      if(dn >= DCA_LEGS) continue;
+      if((double)TimeCurrent() < GGet(GK("DT", tk), 0.0) + DCA_GAP_SEC) continue;
+      double hd      = GGet(GK("HD", tk), HedgeLive(d));
+      double against = (d > 0) ? g_p[i].open - bid : ask - g_p[i].open;
+      double lv      = DcaLevelDist(d, g_p[i].open, hd, dn, g_atr5, g_Z);
+      if(against < lv || against >= hd) continue;
+      double lot = MathMax(FloorLot(InpLot * VolFactor(g_vr)), mn);
+      g_newPar = tk;
+      bool ok = SendSplit(InpMagic, d, lot, "DDRD" + IntegerToString((long)tk), true);
+      g_newPar = 0;
+      if(!ok) return false;
+      GSet(GK("DN", tk), (double)(dn + 1));
+      GSet(GK("DT", tk), (double)TimeCurrent());
+      g_last = StringFormat("DCA leg %d/%d %s %.2f for #%I64u (%.1f ATR against, hedge at %.1f ATR)", dn + 1, DCA_LEGS,
+                            (d > 0 ? "BUY" : "SELL"), lot, tk, against / g_atr5, hd / g_atr5);
+      Print(g_last);
+      return true;
+     }
    return false;
   }
 
@@ -3527,8 +4193,30 @@ bool FirstLast(void)
    if(!loser) return false;                                   // nothing to recover: leave it to its own EA
    DP q = g_p[nw];                                            // judged net of open + close commission
    q.money += 2.0 * CommPerLot(q.pid) * q.vol;
-   if(!TrailHit(q, g_atr5)) return false;
+   if(!TrailHit(q, g_atr5, false)) return false;
    return Book(nw, "first-last");
+  }
+
+// Winning single scalps are booked; a DCA basket in net profit is closed as one (BasketExit).
+bool BookWinners(const string why)
+  {
+   for(int i = 0; i < g_n; i++)
+     {
+      if(g_p[i].kind != 1 || g_p[i].hIdx >= 0) continue;
+      if(g_p[i].nLeg > 0 && !g_p[i].bHedged)
+        {
+         if(g_p[i].bMoney > 0.0 && !GlobalVariableCheck(GK("BX", g_p[i].tk)))
+           {
+            GSet(GK("BX", g_p[i].tk), 1.0);
+            g_last = StringFormat("%s: basket #%I64u %+.2f closing", why, g_p[i].tk, g_p[i].bMoney);
+            return true;
+           }
+         continue;
+        }
+      if(g_p[i].par >= 0 && !g_p[g_p[i].par].bHedged) continue;          // basket leg: closed with its basket
+      if(g_p[i].money > 0.0 && g_p[i].dist > 0.0) return BookScalp(i, why);
+     }
+   return false;
   }
 
 // A high-impact news is due: winning scalps are booked before it.
@@ -3536,9 +4224,7 @@ bool NewsBook(void)
   {
    string nw = "";
    if(NewsPhase(nw) != 1) return false;
-   for(int i = 0; i < g_n; i++)
-      if(g_p[i].kind == 1 && g_p[i].hIdx < 0 && g_p[i].money > 0.0 && g_p[i].dist > 0.0) return BookScalp(i, "news ahead");
-   return false;
+   return BookWinners("news ahead");
   }
 
 // Friday evening (symbols that close for the weekend): winning scalps are booked, no weekend gap on them.
@@ -3546,20 +4232,22 @@ bool NewsBook(void)
 bool FridayBook(void)
   {
    if(!FridayWindow(TimeCurrent())) return false;
-   for(int i = 0; i < g_n; i++)
-      if(g_p[i].kind == 1 && g_p[i].hIdx < 0 && g_p[i].money > 0.0 && g_p[i].dist > 0.0) return BookScalp(i, "weekend close");
-   return false;
+   return BookWinners("weekend close");
   }
 
+// One action per tick, then everything is read again.
 bool Manage(void)
   {
    ShieldTrack();
-   if(ScalpHedges()) return true;      // protection first
-   if(PayDown())     return true;      // fast recovery
+   if(ScalpHedges()) return true;      // protection first: maths hedge ...
+   if(OpenShield())  return true;      // ... and the survival shield
+   if(BookGroup())   return true;      // group profit: new profit pays the old losses at once
+   if(PayDown())     return true;      // pool -> oldest loser
+   if(BasketExit())  return true;      // DCA basket trails as one
    if(GroupExit())   return true;
    if(HedgeTrails()) return true;
-   if(OpenShield())  return true;
    if(ScalpTrails()) return true;
+   if(AutoDCA())     return true;
    if(FirstLast())   return true;
    if(NewsBook())    return true;
    if(FridayBook())  return true;
@@ -3589,7 +4277,7 @@ void CreatePanel(void)
    ObjectSetInteger(0, bg, OBJPROP_CORNER, CORNER_LEFT_UPPER);
    ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, 8);
    ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, 22);
-   ObjectSetInteger(0, bg, OBJPROP_XSIZE, 740);
+   ObjectSetInteger(0, bg, OBJPROP_XSIZE, 900);
    ObjectSetInteger(0, bg, OBJPROP_YSIZE, 17 * PANEL_LINES + 12);
    ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, C'18,22,30');
    ObjectSetInteger(0, bg, OBJPROP_BORDER_TYPE, BORDER_FLAT);
@@ -3655,15 +4343,18 @@ void UpdatePanel(void)
    if(now - last < 500) return;
    last = now;
 
-   int    ns = 0, nh = 0, nd = 0;
-   double sl = 0, sNet = 0, dl = 0, dNet = 0, mb = 0, ms = 0, mNet = 0;
+   int    ns = 0, nh = 0, nd = 0, nb = 0, nlg = 0;
+   double sl = 0, sNet = 0, dl = 0, dNet = 0, mb = 0, ms = 0, mNet = 0, netX = 0;
    for(int i = 0; i < g_n; i++)
      {
-      if(g_p[i].kind == 1) { ns++; sl += g_p[i].vol; sNet += g_p[i].money; }
+      if(g_p[i].kind == 1) { ns++; sl += g_p[i].vol; sNet += g_p[i].money; if(g_p[i].nLeg > 0) { nb++; nlg += g_p[i].nLeg; } }
       if(g_p[i].kind == 2) { nh++; sNet += g_p[i].money; }
       if(g_p[i].kind == 3) { nd++; dl += g_p[i].vol; dNet += g_p[i].money; }
       if(g_p[i].kind == 0) { if(g_p[i].dir > 0) mb += g_p[i].vol; else ms += g_p[i].vol; mNet += g_p[i].money; }
+      if(g_p[i].kind >= 0 && g_p[i].kind != 3) netX += g_p[i].dir * g_p[i].vol;
      }
+   double netAll = netX;
+   for(int i = 0; i < g_n; i++) if(g_p[i].kind == 3) netAll += g_p[i].dir * g_p[i].vol;
    //--- nearest zones above / below
    double px = Bid(), up = DBL_MAX, dn = -DBL_MAX;
    string upN = "-", dnN = "-";
@@ -3697,36 +4388,55 @@ void UpdatePanel(void)
    string kel   = (g_W > 0.0 && g_L2 > 0.0) ? StringFormat("Kelly    : W %.2f / L %.2f ATR (b %.2f) | last f %.2f -> lot x%.2f", g_W, g_L2, g_W / g_L2, g_lastF, g_lastM)
                                             : StringFormat("Kelly    : learning ... (1X until then) | last lot x%.2f", g_lastM);
 
-   PL(0,  StringFormat("DD RECOVERY SCALPER v1.03  [%s]  %s", g_symTag, _Symbol), clrGold);
+   //--- v1.04: volatility model, maths hedge, survival
+   string gaS = g_gp.ok ? StringFormat("GARCH a %.2f b %.2f", g_gp.a, g_gp.b) : "GARCH fitting ...";
+   string sgS = (g_sgH > 0.0 && g_atr5 > 0.0) ? StringFormat("sigma30m %.2f ATR", g_sgH / g_atr5) : "sigma30m -";
+   string hdS = (g_atr5 > 0.0) ? StringFormat("hedge buy %.1f / sell %.1f ATR (CF z %.2f / %.2f)", HedgeLive(1) / g_atr5, HedgeLive(-1) / g_atr5,
+                                              (g_zcf[0] > 0.0 ? g_zcf[0] : HD_Z), (g_zcf[1] > 0.0 ? g_zcf[1] : HD_Z)) : "hedge -";
+   double ml  = MarginLevel(), soA = StopOutAtr(netAll);
+   int    mdir = (netX > 0.0) ? -1 : 1;
+   double shk = (MathAbs(netX) > 1e-9) ? ShockSev(mdir) : 0.0, msv = (MathAbs(netX) > 1e-9) ? MarginSev(netAll) : 0.0;
+   string mlS = (ml > 0.0) ? StringFormat("margin %.0f%%", ml) : "margin -";
+   string soS = (soA >= 0.0) ? StringFormat("stop-out %.1f ATR15 away", soA) : "stop-out -";
+   string shkS = (shk > 0.0) ? StringFormat(" | SHOCK %.1f", shk) : "";
+   string msvS = (msv > 0.0) ? StringFormat(" | MARGIN DANGER %.1f", msv) : "";
+   color  svC = (shk > 0.0 || msv >= 1.0) ? clrTomato : (msv > 0.0 ? clrOrange : clrWhiteSmoke);
+   string shL = (nd > 0) ? StringFormat("Shield   : L%d/%d, %d pos %.2f lots (%.0f%% of net %.2f) | net %.2f", (int)GGet(GS("SHN"), 1.0), SH_LAYERS,
+                                        nd, dl, (MathAbs(netX) > 1e-9 ? dl / MathAbs(netX) * 100.0 : 0.0), netX, dNet)
+                         : ((shc > 0) ? StringFormat("Shield   : cooldown %d min (skipped in a shock / margin danger)", shc)
+                                      : "Shield   : ready (move / shock / margin / DD against net; works in spike + news pauses)");
+
+   PL(0,  StringFormat("DD RECOVERY SCALPER v1.04  [%s]  %s", g_symTag, _Symbol), clrGold);
    PL(1,  "Trend    : " + tr + " | trail " + TrailMode(), (g_tDir > 0) ? clrDodgerBlue : (g_tDir < 0) ? clrOrange : clrSilver);
-   PL(2,  "Maths    : Kalman " + ks + " | Hurst " + hs + rv, clrSilver);
-   PL(3,  StringFormat("Scalps   : %d open %.2f lots | hedges %d | net %.2f", ns, sl, nh, sNet), sNet >= 0 ? clrLimeGreen : clrTomato);
-   PL(4,  (nd > 0) ? StringFormat("Shield   : %d x %.2f lots | net %.2f", nd, dl, dNet)
-                   : ((shc > 0) ? StringFormat("Shield   : cooldown %d min", shc)
-                                : StringFormat("Shield   : ready (Kalman %.2f + Hurst %.2f against net, or DD %.0f%%)", KAL_SHIELD, HURST_HI, DPH_DD)), clrWhiteSmoke);
-   PL(5,  StringFormat("Main     : buy %.2f / sell %.2f lots | net %.2f %s", mb, ms, mNet, cur), mNet >= 0 ? clrLimeGreen : clrTomato);
-   PL(6,  StringFormat("Pool     : %.2f | Today booked +%.2f | recovered %.2f", Pool(), GGet(GS("DB"), 0.0), GGet(GS("DR"), 0.0)), clrLimeGreen);
-   PL(7,  StringFormat("DD       : %.2f%% | Max DD %s", DDPct(), (InpMaxDD > 0.0 ? StringFormat("%.1f%%", InpMaxDD) : "OFF")),
+   PL(2,  "Maths    : Kalman " + ks + " | Hurst " + hs + StringFormat(" | ER %+.2f | H4 %s", g_er, (g_h4Dir > 0 ? "up" : (g_h4Dir < 0 ? "down" : "-"))) + rv, clrSilver);
+   PL(3,  StringFormat("Risk     : %s | %s | vol x%.2f -> lot x%.2f | %s", gaS, sgS, g_vr, VolFactor(g_vr), hdS), clrSilver);
+   PL(4,  StringFormat("Scalps   : %d open %.2f lots | DCA baskets %d (%d legs) | hedges %d | net %.2f", ns, sl, nb, nlg, nh, sNet), sNet >= 0 ? clrLimeGreen : clrTomato);
+   PL(5,  shL, (nd > 0) ? clrOrange : clrWhiteSmoke);
+   PL(6,  "Survival : " + mlS + " | " + soS + shkS + msvS, svC);
+   PL(7,  StringFormat("Main     : buy %.2f / sell %.2f lots | net %.2f %s", mb, ms, mNet, cur), mNet >= 0 ? clrLimeGreen : clrTomato);
+   PL(8,  StringFormat("Pool     : %.2f | Today booked +%.2f | recovered %.2f%s", Pool(), GGet(GS("DB"), 0.0), GGet(GS("DR"), 0.0),
+                       (GroupClosing() ? " | GROUP PROFIT CLOSE" : "")), clrLimeGreen);
+   PL(9,  StringFormat("DD       : %.2f%% | Max DD %s", DDPct(), (InpMaxDD > 0.0 ? StringFormat("%.1f%%", InpMaxDD) : "OFF")),
           g_halted ? clrTomato : clrWhiteSmoke);
    string stt = g_state;
-   if(FridayWindow(TimeCurrent())) stt = StringFormat("FRIDAY %d:00+ : no new scalps, winners booked (weekend)", FRI_HOUR);
+   if(FridayWindow(TimeCurrent())) stt = StringFormat("FRIDAY %d:00+ : no new scalps / DCA, winners booked (weekend)", FRI_HOUR);
    if(nwPh > 0)       stt = "NEWS PAUSE: " + nwTxt;
    if(pauseMin > 0)   stt = StringFormat("spike pause (max %d min, ends early when calm)", pauseMin);
    if(g_foreign > 0)  stt = StringFormat("WARNING: %d trades of another DDRecovery chart here", g_foreign);
    if(g_algoOff)      stt = "Algo Trading OFF - nothing sent";
    if(g_halted)       stt = "HALTED (Max DD)";
-   PL(8,  "Status   : " + stt, (g_algoOff || g_halted || g_foreign > 0) ? clrTomato : (nwPh > 0 ? clrOrange : clrSilver));
-   PL(9,  AiLine(), g_mOk ? clrAqua : clrSilver);
-   PL(10, kel, clrSilver);
-   PL(11, "Signal   : " + g_sig, clrSilver);
-   PL(12, StringFormat("Live     : %.0f clean / %.0f hedged%s | best setup %s | 5X rule %s", lw, lh,
+   PL(10, "Status   : " + stt, (g_algoOff || g_halted || g_foreign > 0) ? clrTomato : (nwPh > 0 ? clrOrange : clrSilver));
+   PL(11, AiLine(), g_mOk ? clrAqua : clrSilver);
+   PL(12, kel, clrSilver);
+   PL(13, "Signal   : " + g_sig, clrSilver);
+   PL(14, StringFormat("Live     : %.0f clean / %.0f hedged%s | best setup %s | 5X rule %s", lw, lh,
                        (lw + lh > 0.0 ? StringFormat(" (%.0f%%)", lw * 100.0 / (lw + lh)) : ""), best, hpS), clrSilver);
-   PL(13, NewsLine(), (nwPh > 0) ? clrOrange : clrSilver);
-   PL(14, (up < DBL_MAX)  ? StringFormat("Above    : %s %s (+%s)", upN, DoubleToString(up, _Digits), DoubleToString(up - px, _Digits)) : "Above    : -", clrSilver);
-   PL(15, (dn > -DBL_MAX) ? StringFormat("Below    : %s %s (-%s)", dnN, DoubleToString(dn, _Digits), DoubleToString(px - dn, _Digits)) : "Below    : -", clrSilver);
-   PL(16, "Last     : " + g_last, clrSilver);
-   PL(17, StringFormat("Lot %.2f | 5X x%.1f (proven + Kelly) | Magic %I64d (+1 shield) | zones %d%s", InpLot, InpHighProbMult, InpMagic, g_Z.n,
-                       (g_smt != "" ? " | SMT " + g_smt : "")), clrDimGray);
+   PL(15, NewsLine(), (nwPh > 0) ? clrOrange : clrSilver);
+   PL(16, (up < DBL_MAX)  ? StringFormat("Above    : %s %s (+%s)", upN, DoubleToString(up, _Digits), DoubleToString(up - px, _Digits)) : "Above    : -", clrSilver);
+   PL(17, (dn > -DBL_MAX) ? StringFormat("Below    : %s %s (-%s)", dnN, DoubleToString(dn, _Digits), DoubleToString(px - dn, _Digits)) : "Below    : -", clrSilver);
+   PL(18, "Last     : " + g_last, clrSilver);
+   PL(19, StringFormat("Lot %.2f | 5X x%.1f (proven + Kelly) | DCA %d legs | Magic %I64d (+1 shield) | zones %d%s", InpLot, InpHighProbMult, DCA_LEGS,
+                       InpMagic, g_Z.n, (g_smt != "" ? " | SMT " + g_smt : "")), clrDimGray);
    ChartRedraw(0);
   }
 
@@ -3800,6 +4510,9 @@ int OnInit(void)
    g_halted = false;
    g_lastM1 = 0; g_lastH1 = 0; g_lastM5 = 0; g_pend = false; g_pauseUntil = 0; g_spT = 0; g_spRef = 0.0;
    g_ks = 0.0; g_hurst = -1.0; g_revDir = 0; g_revUntil = 0;
+   g_m5Dir = 0; g_er = 0.0; g_h4Dir = 0; g_gp.ok = false; g_vr = 1.0; g_sgH = 0.0; g_lastGa = 0;
+   g_hd[0] = 0.0; g_hd[1] = 0.0; g_zcf[0] = 0.0; g_zcf[1] = 0.0; g_spDir = 0; g_hi30 = 0.0; g_lo30 = 0.0;
+   g_newHD = 0.0; g_newPar = 0;
    g_L.n = 0; g_F.n = 0; g_TL.n = 0; g_PL.n = 0; g_Z.n = 0;
    g_sc.n5 = 0; g_sc.n15 = 0; g_sc.nh4 = 0; g_sc.nd1 = 0;
    GmtOffset();
@@ -3818,9 +4531,11 @@ int OnInit(void)
    L_failMsg = false;
    OnnxTryLoad();
    EventSetMillisecondTimer(TIMER_MS);
-   PrintFormat("DDRecoveryScalperEA v1.03 on %s [%s]: lot %.2f, 5X x%.1f (proven + Kelly), Max DD %s, magic %I64d, SMT %s, Friday rule %s. Learning starts in the background.",
+   PrintFormat("DDRecoveryScalperEA v1.04 on %s [%s]: lot %.2f, 5X x%.1f (proven + Kelly), Max DD %s, magic %I64d, SMT %s, Friday rule %s. Learning starts in the background.",
                _Symbol, g_symTag, InpLot, InpHighProbMult, (InpMaxDD > 0.0 ? DoubleToString(InpMaxDD, 1) + "%" : "OFF"), InpMagic,
                (g_smt != "" ? g_smt : "off"), (g_friRule ? StringFormat("ON (from %d:00 server)", FRI_HOUR) : "OFF (trades on Saturday)"));
+   PrintFormat("v1.04: GARCH(1,1) + Cornish-Fisher hedge (95%%, 30 min, zone snap), auto DCA %d legs (trend side only), group profit, trend-score trail, survival shield (shock / margin / %d-layer ladder).",
+               DCA_LEGS, SH_LAYERS);
    return INIT_SUCCEEDED;
   }
 
@@ -3863,9 +4578,20 @@ void OnTick(void)
       CalcVWAP();
       datetime h1 = iTime(_Symbol, PERIOD_H1, 0);
       if(h1 != 0 && h1 != g_lastH1 && BuildLevels(g_L, g_TL, now, g_atr15)) { g_lastH1 = h1; CleanupGV(); GmtOffset(); }
+      if(h1 != 0 && h1 != g_lastGa && GarchLive()) { g_lastGa = h1; g_lastM5 = 0; }   // refit -> volatility state again now
       datetime m5 = iTime(_Symbol, PERIOD_M5, 0);
       if(m5 != 0 && m5 != g_lastM5) { g_lastM5 = m5; LiveM5(); }
       BuildAll(g_Z, g_L, g_F, g_TL, g_PL, g_vwap, Bid(), now);
+      HedgeCalc();                                            // maths hedge distances for new scalps
+      //--- shock window: high / low of the last SHOCK_BARS closed M1 candles
+      g_hi30 = 0.0; g_lo30 = 0.0;
+      for(int j = 1; j <= SHOCK_BARS; j++)
+        {
+         double hh = iHigh(_Symbol, PERIOD_M1, j), ll = iLow(_Symbol, PERIOD_M1, j);
+         if(hh <= 0.0 || ll <= 0.0) continue;
+         if(g_hi30 == 0.0 || hh > g_hi30) g_hi30 = hh;
+         if(g_lo30 == 0.0 || ll < g_lo30) g_lo30 = ll;
+        }
       //--- spike pause: starts on a spike, ends when volatility is normal again (min 5, max 15 min)
       double rng = iHigh(_Symbol, PERIOD_M1, 1) - iLow(_Symbol, PERIOD_M1, 1);
       double ref = Buf(hATR_1, 2);                            // ATR before the spike candle
@@ -3875,7 +4601,9 @@ void OnTick(void)
          g_pauseUntil = now + PAUSE_SEC;
          g_spT        = now;
          g_spRef      = ref;
-         g_last = StringFormat("spike %.2f (> %.1f x ATR) - new trades paused until calm (5-15 min)", rng, SPIKE_ATR);
+         g_spDir      = (iClose(_Symbol, PERIOD_M1, 1) >= iOpen(_Symbol, PERIOD_M1, 1)) ? 1 : -1;
+         g_last = StringFormat("spike %.2f %s (> %.1f x ATR) - new scalps / DCA paused until calm (5-15 min), shield stays armed",
+                               rng, (g_spDir > 0 ? "UP" : "DOWN"), SPIKE_ATR);
         }
       else if(now < g_pauseUntil && now >= g_spT + PAUSE_MIN_SEC && g_spRef > 0.0)
         {
