@@ -370,4 +370,6 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
   none of them a condition); AI on 71 features (kill zones, macros, SMT, premium / discount, OHLC phase, D1 trend);
   fixes: no stale entry after Algo Trading OFF, shield cooldown, foreign trades out of the shield sum
 - **24 hours:** the 23:00 day close (no new scalps, winners booked) is removed; only news / spike pauses stop new scalps
+- **Friday rule:** on symbols that close for the weekend (Gold, Oil) no new scalps from Friday 20:00 server and winning
+  scalps are booked before the weekend gap; symbols that trade on Saturday (BTC, ETH) keep trading
 

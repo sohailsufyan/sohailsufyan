@@ -96,6 +96,8 @@
 //   * Spike pause: M1 candle > 3 x ATR(M1) -> no new scalps / shield; ends
 //     when volatility is normal again (min 5, max 15 min).
 //   * Runs 24 hours: no daily stop. Only the news and spike pauses stop new scalps for a short time.
+//   * Friday: from 20:00 server no new scalps and winning scalps are booked before the weekend gap -
+//     only on symbols that close for the weekend (Gold, Oil). 24/7 symbols (BTC, ETH) keep trading.
 //
 //  RISK: no stop-loss. Floating loss is capped only by Max DD (0 = off).
 //  Hedging account required. Nothing here guarantees profit - demo first.
@@ -132,6 +134,7 @@ input long   InpMagic        = 990200;  // Magic (shield / DD hedge = Magic+1) -
 #define PAUSE_SEC        900    // spike pause: at most 15 min ...
 #define PAUSE_MIN_SEC    300    // ... at least 5 min
 #define SPIKE_CALM       1.5    // volatility normal again: last 3 M1 ranges <= this x pre-spike ATR(M1)
+#define FRI_HOUR         20     // Friday from this server hour: no new scalps, winners booked (weekend-closed symbols)
 #define STRONG_GAP       1.0    // EMA21-EMA50 gap (x ATR M5) for a strong trend
 #define SLIPPAGE_PTS     500
 #define LV_MAX           300    // stored levels (slow or fast set)
@@ -355,6 +358,7 @@ string   g_symTag = "";
 double   g_round = 0;
 long     g_gmtOff = 0;                   // server time - GMT (seconds)
 bool     g_nyClose = false;              // tester: server assumed New-York close (NY + 7 h)
+bool     g_friRule = true;               // Friday rule: false on symbols that trade on Saturday (24/7 crypto)
 string   g_smt = "";                     // correlated symbol for SMT ("" = none)
 double   g_lastF = 0, g_lastM = 1;       // last Kelly f and lot multiplier
 
@@ -625,6 +629,22 @@ double CommPerLot(const long pid)
   }
 
 bool Cooling(const ulong tk) { return (tk == g_coolTk && TimeCurrent() < g_coolUntil); }
+
+// Symbols that trade on Saturday (24/7 crypto) have no weekend gap: no Friday rule for them.
+void FridayInit(void)
+  {
+   datetime f = 0, t = 0;
+   g_friRule = !(SymbolInfoSessionTrade(_Symbol, SATURDAY, 0, f, t) && t > f);
+  }
+
+// Friday from FRI_HOUR (server time) on a symbol that closes for the weekend.
+bool FridayWindow(const datetime t)
+  {
+   if(!g_friRule) return false;
+   MqlDateTime d;
+   TimeToStruct(t, d);
+   return (d.day_of_week == 5 && d.hour >= FRI_HOUR);
+  }
 
 //+------------------------------------------------------------------+
 //| Maths: Kalman filter, Hurst exponent                             |
@@ -2764,6 +2784,7 @@ void TryEntry(void)
    if(TimeCurrent() < g_pauseUntil)  { g_state = "spike pause"; return; }
    string nw = "";
    if(NewsPhase(nw) > 0)             { g_state = "news pause"; return; }
+   if(FridayWindow(TimeCurrent()))   { g_state = "Friday close - no new scalps (weekend)"; return; }
    string tags = "";
    bool   hp   = false;
    double x[NF];
@@ -2957,6 +2978,7 @@ void LearnScan(void)
          if(calm) L_pause = 0;
         }
       if(te < L_pause) continue;
+      if(FridayWindow(te)) continue;                          // Friday close window: no new scalps
       if(!ReplayHTF(te, i) || L_dir == 0) continue;
       if(!((L_dir > 0) ? (k.close > k.open) : (k.close < k.open))) continue;
       if(rA1[i] <= 0.0) continue;
@@ -3507,6 +3529,16 @@ bool NewsBook(void)
    return false;
   }
 
+// Friday evening (symbols that close for the weekend): winning scalps are booked, no weekend gap on them.
+// Losing scalps, hedges and the shield stay (they protect each other over the weekend).
+bool FridayBook(void)
+  {
+   if(!FridayWindow(TimeCurrent())) return false;
+   for(int i = 0; i < g_n; i++)
+      if(g_p[i].kind == 1 && g_p[i].hIdx < 0 && g_p[i].money > 0.0 && g_p[i].dist > 0.0) return BookScalp(i, "weekend close");
+   return false;
+  }
+
 bool Manage(void)
   {
    ShieldTrack();
@@ -3518,6 +3550,7 @@ bool Manage(void)
    if(ScalpTrails()) return true;
    if(FirstLast())   return true;
    if(NewsBook())    return true;
+   if(FridayBook())  return true;
    return false;
   }
 
@@ -3664,6 +3697,7 @@ void UpdatePanel(void)
    PL(7,  StringFormat("DD       : %.2f%% | Max DD %s", DDPct(), (InpMaxDD > 0.0 ? StringFormat("%.1f%%", InpMaxDD) : "OFF")),
           g_halted ? clrTomato : clrWhiteSmoke);
    string stt = g_state;
+   if(FridayWindow(TimeCurrent())) stt = StringFormat("FRIDAY %d:00+ : no new scalps, winners booked (weekend)", FRI_HOUR);
    if(nwPh > 0)       stt = "NEWS PAUSE: " + nwTxt;
    if(pauseMin > 0)   stt = StringFormat("spike pause (max %d min, ends early when calm)", pauseMin);
    if(g_foreign > 0)  stt = StringFormat("WARNING: %d trades of another DDRecovery chart here", g_foreign);
@@ -3758,6 +3792,7 @@ int OnInit(void)
    g_sc.n5 = 0; g_sc.n15 = 0; g_sc.nh4 = 0; g_sc.nd1 = 0;
    GmtOffset();
    SmtInit();
+   FridayInit();
    DayCheck();
    CleanupGV();
    CreatePanel();
@@ -3771,9 +3806,9 @@ int OnInit(void)
    L_failMsg = false;
    OnnxTryLoad();
    EventSetMillisecondTimer(TIMER_MS);
-   PrintFormat("DDRecoveryScalperEA v1.03 on %s [%s]: lot %.2f, 5X x%.1f (proven + Kelly), Max DD %s, magic %I64d, SMT %s. Learning starts in the background.",
+   PrintFormat("DDRecoveryScalperEA v1.03 on %s [%s]: lot %.2f, 5X x%.1f (proven + Kelly), Max DD %s, magic %I64d, SMT %s, Friday rule %s. Learning starts in the background.",
                _Symbol, g_symTag, InpLot, InpHighProbMult, (InpMaxDD > 0.0 ? DoubleToString(InpMaxDD, 1) + "%" : "OFF"), InpMagic,
-               (g_smt != "" ? g_smt : "off"));
+               (g_smt != "" ? g_smt : "off"), (g_friRule ? StringFormat("ON (from %d:00 server)", FRI_HOUR) : "OFF (trades on Saturday)"));
    return INIT_SUCCEEDED;
   }
 

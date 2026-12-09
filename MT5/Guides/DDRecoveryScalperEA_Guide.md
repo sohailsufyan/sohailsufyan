@@ -6,6 +6,7 @@ trend me scalping karke profit kamana, aur **har profit se sabse purane loss wal
 
 **v1.03 me naya:**
 - **24 ghante trading** – 23:00 wala day close hata diya.
+- **Friday rule** – Gold / Oil pe Friday 20:00 server ke baad naye scalp band, profit wale book (BTC / ETH 24/7 pe OFF).
 - **Maths:** Kalman filter (trend ki speed), Hurst exponent (market trending hai ya ulta-palta), Kelly (lot kitna).
 - **Trend Shield:** price net position ke against tezi se chale to DD ka wait kiye bina 60% shield.
 - **4 trail level:** TIGHT / NORMAL / WIDE / SUPER.
@@ -179,10 +180,19 @@ EA load hone ke ~1 minute baad **background me** seekhta hai, phir **roz ek baar
 - **Spike pause:** M1 candle > 3 × ATR → naye scalp / shield band. Volatility normal (aakhri 3 candles chhoti) hote hi
   khatam – **kam se kam 5, zyada se zyada 15 min**.
 
-## 11. 24 ghante trading
+## 11. 24 ghante trading + Friday rule
 - EA **24 ghante** chalta hai – raat ko koi stop nahi, koi zabardasti booking nahi. Har trade apne trail se band hota hai.
 - Naye scalp sirf thodi der rukte hain: **news** (15 min pehle → 30 min baad) aur **spike pause** (5–15 min).
 - Market band ho (Gold ka daily break, weekend) to broker ticks nahi deta – EA bas intezaar karta hai.
+
+**Friday rule (weekend gap se bachav):**
+- Sirf un symbols pe jo **weekend band** hote hain (Gold, Oil). EA khud check karta hai – jo symbol **Saturday ko bhi
+  trade** hota hai (BTC, ETH 24/7) uspe Friday rule **OFF**, wo normal chalta rehta hai.
+- **Friday 20:00 server** ke baad: **naye scalp band**, aur **profit wale scalp book** → pool (weekend gap profit na kha jaye).
+- Loss wale scalp, hedge aur shield **khule rehte hain** (no SL rule – loss me kuch band nahi hota; hedge / shield
+  weekend pe protection dete hain).
+- Monday market khulte hi sab normal.
+- Panel status: `FRIDAY 20:00+ : no new scalps, winners booked (weekend)`. EA load hone pe log me "Friday rule ON / OFF".
 - Har close profit me + pool roz ka (00:00 server pe 0) → din ka booked P/L minus nahi hota (Max DD / badi slippage chhod ke).
 
 ## 12. Panel (18 line)
