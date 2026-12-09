@@ -359,4 +359,14 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
   every setup and of the 5X rule; built-in AI (logistic regression, 25 features, tested on the newest 20% and used only
   if it beats the plain win rate; live trades teach it too); optional ONNX model trained by `Python/DDR_TrainONNX.py`
   from the samples the EA saves in `Common\Files\DDR`; lot: 5X only when proven, half lot on weak setups, else 1X
+- **v1.03 (maths + price action):** Kalman slope + Hurst exponent (half lot against / mean-reverting, wider trail when
+  trending), Kelly lot from the replayed trail's W / L (0.5X when f <= 0, up to 5X only for the proven 5X rule, floor
+  0.25X), spread check; 4 trail levels TIGHT / NORMAL / WIDE / SUPER (tight + early start on Kalman / CHoCH / reversal
+  against); TREND SHIELD (60% of the net lot on the trend side when Kalman >= 0.30 + Hurst >= 0.55 move against the
+  net position, or DD >= 15%; 5 min cooldown); spike pause ends when calm (5-15 min); zones: Fibonacci (M15/H1/H4 legs +
+  3M range, OTE), H1/H4 swing S/R + flip, range, OB "A", supply / demand bases, breakers, IFVG, FVG, QML / MPL, EQH / EQL,
+  CRT, trendlines, volume profile POC / HVN, chart patterns, broken structure, touch count + confluence; setups SRSI,
+  SQZ, FIB, BOS, CISD, RSITL, MAX, PAT, TRI, TBS, CDL (grouped candles), WK, CP, FO, 3D, ABS, HTF and more (36 tags,
+  none of them a condition); AI on 71 features (kill zones, macros, SMT, premium / discount, OHLC phase, D1 trend);
+  fixes: no stale entry after Algo Trading OFF, shield cooldown, foreign trades out of the shield sum
 

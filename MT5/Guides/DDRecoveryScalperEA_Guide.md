@@ -1,11 +1,19 @@
-# DDRecoveryScalperEA v1.02 – Guide (Hinglish)
+# DDRecoveryScalperEA v1.03 – Guide (Hinglish)
 
 Ye EA **alag chart** pe chalta hai, us symbol ke main EA (SMCTrendHedgeEA) ke saath. Kaam:
 trend me scalping karke profit kamana, aur **har profit se sabse purane loss wale trade ko kaatna**.
 **No SL, no TP.** Har close sirf profit me hota hai.
 
-**v1.02 me naya:** news filter (MT5 economic calendar), purane data se seekhna (replay), har setup ka score,
-AI model (logistic regression) aur optional ONNX AI model (Python se). Inputs abhi bhi sirf 4.
+**v1.03 me naya:**
+- **Maths:** Kalman filter (trend ki speed), Hurst exponent (market trending hai ya ulta-palta), Kelly (lot kitna).
+- **Trend Shield:** price net position ke against tezi se chale to DD ka wait kiye bina 60% shield.
+- **4 trail level:** TIGHT / NORMAL / WIDE / SUPER.
+- **Bahut saare naye zones aur setups** (Fibonacci, order block A, supply/demand, breaker, IFVG, QML, CRT,
+  liquidity, trendline, volume profile, chart patterns, BOS / CHoCH, CISD, SMT, kill zones …).
+- **AI ab 71 cheezein dekhta hai** (pehle 25). Inputs abhi bhi sirf 4.
+
+> **Shart koi nahi:** koi indicator ya pattern trade ko **rokta nahi**. Trend ki direction me koi bhi **ek** setup
+> kaafi hai. Baaki sab sirf (1) setup ke tag, (2) AI ke features aur (3) lot size ke liye hai.
 
 ---
 
@@ -23,166 +31,183 @@ AI model (logistic regression) aur optional ONNX AI model (Python se). Inputs ab
 
 4. Algo Trading ON. Hedging account chahiye. VPS best (laptop band = EA band).
 5. **History:** Tools → Options → Charts → "Max bars in chart" kam se kam **100000** rakho (learning ko M1 ka
-   ~30 din ka data chahiye). Load files v1.01 wali hi hain – values same.
+   ~30 din ka data chahiye).
+6. **SMT ke liye (optional):** Gold chart ke liye **XAGUSD**, BTC ke liye **ETHUSD**, ETH ke liye **BTCUSD** Market Watch
+   me ho (EA khud select karta hai; na mile to SMT bas OFF – kuch rukta nahi).
 
-**Zaroori:** har chart ka magic alag ho (DD hedge `magic+1` use karta hai). Main EA ke magic (770100 / 770200 …) se kabhi same mat rakhna.
+**Zaroori:** har chart ka magic alag ho (shield `magic+1` use karta hai). Main EA ke magic (770100 / 770200 …) se kabhi same mat rakhna.
 
 ## Inputs (sirf 4)
 | Input | Default | Matlab |
 |---|---|---|
-| Lot | 1.00 | Har scalp ka lot |
-| High-probability multiplier | 5.0 | 5X rule poora **aur** learning se setup proven → lot × 5 |
+| Lot | 1.00 | Har scalp ka base lot (1X) |
+| High-probability multiplier | 5.0 | 5X rule poora **aur** learning se proven → Kelly ke hisaab se 1X se 5X tak |
 | Max DD % | 0 (OFF) | Account DD itna hua → is EA ke trade band + EA ruk jayega (main EA ke trade nahi chhuta) |
-| Magic | 990200 | Har chart pe alag |
+| Magic | 990200 | Har chart pe alag (set file wala use karo) |
 
 Baaki sab andar se ATR ke hisaab se chalta hai – har symbol pe khud adjust.
 
 ---
 
-## 1. Trend
+## 1. Trend (direction ka akela rule)
 - **M5 EMA 9 / 21 / 50** stack: 9 > 21 > 50 = BUY, ulta = SELL.
 - **H1 confirm:** H1 close EMA50 ke upar = buy side, neeche = sell side. M5 aur H1 alag → **NO TREND** (koi naya scalp nahi).
-- **STRONG:** EMA21–EMA50 ka gap ≥ 1 × ATR(M5) **aur** M15 bhi usi side → 5X rule ke liye ready.
+- **STRONG:** EMA21–EMA50 gap ≥ 1 × ATR(M5) **aur** M15 bhi usi side → 5X rule ke liye ready.
+- Scalp **sirf trend ki direction** me. Ye rule wahi hai.
 
-## 2. Reaction zones (har H1 bar pe naye banate hain)
-- **H4 pichhli 5 candles** ka High / Low / Open / Close.
-- **D, 3D, W, 1M, 3M, 6M, Y** ka High / Low / Open / Close (jitna bada, utna zyada weight).
-- **Support / Resistance:** M15 ke swing jahan price 2+ baar ruka.
-- **Session high / low:** Asia (1–9), London (9–15), NY (15–23) server time – aaj + kal.
-- **Daily VWAP.**
-- **Round numbers:** Gold 10 ($50 wale bade), BTC 1,000, ETH 50, Oil 1.
+## 2. Maths (naya)
+| Cheez | Kya hai | Kahan use |
+|---|---|---|
+| **Kalman** | M1 closes pe "local linear trend" filter – price ki asli speed (ATR(M1) per candle). ≥ 0.17 = direction, ≥ 0.30 = tez move | Trade ke against (≤ −0.17) → **half lot** + **tight trail jaldi start**. Shield ka trigger |
+| **Hurst** | 1024 M1 closes, lag 4–64. ≥ 0.55 = trending, ≤ 0.45 = ulta-palta (mean reverting), beech = random | ≥ 0.55 → **wide trail**. ≤ 0.45 → **half lot** |
+| **Spread** | Target 0.6 × ATR(M5) < 3 × spread | **Half lot** (spread profit kha jayega) |
+| **Kelly** | Learning ke replay se W (average jeet) aur L (average haar) ATR me. f = p − (1 − p) / (W / L) | Lot ka faisla (section 6) |
 
-## 3. Entry (har closed M1 candle pe, sirf trend ki direction me, trades unlimited, spread shart nahi)
+## 3. Reaction zones
+**Slow zones (har H1 bar pe):**
+- H4 pichhli 5 candles, **D, 3D, W, 1M, 3M, 6M, Y** ka High / Low / Open / Close (jitna bada, utna weight).
+- Sessions (Asia / London / NY – aaj + kal), M15 S/R.
+- **H1 / H4 swing S/R** – 2+ reaction wale level. High aur low dono ek jagah = **S/R FLIP** (zyada weight).
+- **H1 range** top / bottom (24 candles 3.5 ATR ke andar).
+- **Fibonacci** 38.2 / 50 / 61.8 / 70.5 / 78.6 / 88.6 – H1 aur H4 ka aakhri leg + **3 mahine ki range**.
+  38.2 kam weight, 61.8 achha, **70.5–88.6 bahut achha (OTE)**.
+- **Order block** H1 / H4 – leg ki shuruaat wala **"A" OB** zyada weight, baad wale (B / C) kam. Edge + 50%.
+- **Supply / Demand** H1 / H4 – base (1–3 chhoti candles) **RBR / DBR / DBD / RBD**. Fresh zone (kabhi test nahi hua) zyada weight.
+- **Breaker** (edge / wick + 50%), **Inverse FVG**, H1 **FVG** (edge + 50%).
+- **QML / MPL** (Quasimodo) – aakhri aur ek swing pehle wala (late retest).
+- **EQH / EQL** – equal highs / lows = liquidity.
+- **CRT** – pichhli H1 / H4 / D1 candle ka High / Low / 50%.
+- **H1 trendlines** (2+ touch). Toot gayi to side badal leti hai (broken TL retest).
+- **Volume profile** – kal ka **POC**, is hafte ka **POC + HVN** (tick volume).
+- Har zone ka **touch count** (kitni baar price aaya) gina jata hai.
+
+**Fast zones (har M5 bar pe):**
+- M15 Fibonacci, M15 CRT, **broken structure** M5 / M15 (purana HH / LL jo toota aur hold hua → pullback zone).
+- M15 EQH/EQL, QML, breaker, IFVG, FVG.
+- **Chart patterns (M15):** double bottom / top (V twin / W / M), H&S + inverse, rectangle, ascending / descending
+  triangle, symmetrical triangle / pennant, falling / rising wedge, flags / channels → neckline / boundary.
+- Plus: daily VWAP, round numbers (Gold 10, BTC 1,000, ETH 50, Oil 1).
+
+**Structure (har M5):** BOS M5 / M15, CHoCH, M5 FVG, M15 range ka fake-out, three drives, H4 sweep, H4 dealing range
+(premium / discount), D1 trend (SMA20), din aur H4 candle ka OHLC / OLHC phase.
+
+## 4. Entry setups (har closed M1 candle, sirf trend ki direction, **koi ek kaafi**)
 | Tag | Setup |
 |---|---|
 | `PB` | M1 EMA9 tak pullback, phir trend ki taraf close |
-| `BO` | Pichhli 5 candles ke High (buy) / Low (sell) ke paar strong close |
-| `LVL` | Zone pe rejection wick ya engulfing |
-| `SWP` | Liquidity sweep: zone ke paar wick, wapas andar close |
+| `BO` | Pichhli 5 candles ke paar strong close |
+| `LVL` | Zone pe rejection (wick / engulfing / candle pattern / wicks / compression) |
+| `SWP` | Liquidity sweep: zone ke paar wick, wapas andar close (POI pe = strong zone) |
 | `BRT` | Zone ka break, phir retest aur paar close |
-| `VWAP` | VWAP pe rejection |
-| `FVG` | M5 fair value gap me reaction |
-| `OB` | M15 order block me reaction |
-| `+DIV` / `+VOL` | RSI divergence / volume spike (extra confirmation) |
+| `VWAP` `FVG` `OB` | VWAP / FVG / order block pe reaction |
+| `FIB` | Fibonacci OTE (61.8–88.6) pe reaction |
+| `SD` `BRK` `IFVG` `QM` `TL` `VP` `STR` `CRT` | Us type ke zone pe reaction / sweep |
+| `PAT` `TRI` | Chart pattern / triangle ka breakout ya retest |
+| `TBS` | Turtle body soup: CRT level ke paar body close, phir wapas andar |
+| `CDL` | Candle pattern zone pe: grouped candles (2–3 candle mil ke pin bar), morning / evening star, tweezer, piercing |
+| `WK` | Ek level pe 2+ wick rejection (2R / 2S) |
+| `CP` | Compression: chhoti candles step-by-step zone ki taraf |
+| `SRSI` | Stoch RSI oversold / overbought se cross |
+| `SQZ` | Bollinger Keltner ke andar (squeeze), phir breakout |
+| `BOS` | M5 / M15 break of structure trend ki taraf |
+| `CISD` | Change in state of delivery (M1 / M5) |
+| `RSITL` | RSI ki trendline break |
+| `MAX` | SMA 10/20 cross ya SMA20 pullback, SMA200 ki sahi side |
+| `FO` | M15 range ka fake-out |
+| `3D` | Three drives ke baad palat |
+| `ABS` | Volume absorption: bada volume par price aage nahi gaya, phir uske paar close |
+| `HTF` | H4 sweep + M5 shift (BOS) + FVG |
+| `+DIV` `+VOL` `+MACD` | Confirmation (RSI divergence / volume spike / MACD) |
 
-- Saamne bilkul paas W ya bada zone ho to entry skip (BO / BRT breakout ho to nahi).
-- **Lot kitna:** neeche section 4 (learning) dekho – 5X, 1X ya half.
-- Order comment: `DDR|HP|p81|LVL+SWP+DIV` jaisa – `HP` = 5X, `LO` = half lot, `p81` = jeetne ki probability 81%.
+- **A+** = sweep + BOS + FIB + OB/SD/breaker, ya `HTF` → 5X rule ka candidate.
+- Saamne bilkul paas W-ya-bada HLOC zone ho to skip (BO / BRT breakout ho to nahi).
+- Order comment: `DDR|HP|p81|LVL+SWP+FIB…` – `HP` = 1X se bada, `LO` = 1X se chhota, `p81` = probability 81%.
 
-## 4. Learning + AI – lot ka faisla (naya)
-EA load hone ke ~1 minute baad **background me** seekhna shuru karta hai, aur phir **roz ek baar** (naya din aate hi)
-dobara – taaki naye market ke hisaab se update rahe. Trading is dauran normal chalti rehti hai.
+## 5. Learning + AI
+EA load hone ke ~1 minute baad **background me** seekhta hai, phir **roz ek baar** (tester me hafte me).
+- **Replay:** pichhle ~30 din ka M1 data, **wahi rules aur zones** jo us waqt the (Kalman / Hurst bhi wahi).
+- **Har signal ka result EA ke tareeke se:** 0.6 ATR profit (trail shuru) pehle = **WIN**, 2 ATR against (hedge) pehle = **LOSS**.
+  WIN wale ka trail bhi chala ke dekha jata hai kitna booked hota → **W**. Hedge = −2 ATR → **L**. Yahi Kelly me jata hai.
+- Har tag ka win rate, 5X rule ka win rate.
+- **AI (logistic regression, 71 features):** trend, candle, RSI (M1 + M5), Stoch RSI, MACD, squeeze, Kalman, Hurst,
+  spread, zone weight / confluence / touch count, premium-discount, kill zone, macro time, SMT, SMA200, SMA cross,
+  D1 trend, OHLC phase, H4 sweep, A+, aur saare 36 tags.
+  Naye 20% data pe test – plain win rate se behtar tabhi **AI ON**. Live trades se bhi seekhta hai.
+- **ONNX (optional):** `python MT5\Python\DDR_TrainONNX.py` (pip: `numpy pandas scikit-learn skl2onnx onnx`).
+  Script ab features khud ginta hai (71). **Purana v1.02 ONNX model (25 features) v1.03 me nahi chalega** – script dobara
+  chalao, warna EA khud built-in AI pe chalta hai (log me message aata hai).
 
-**a) Replay (backtest se seekhna)**
-- Pichhle **~30 din ka M1 data** (Gold ~6 hafte) candle-by-candle dobara chalaya jata hai – **wahi rules, wahi zones**
-  jo us waqt EA ke paas hote.
-- Har signal ka result EA ke tareeke se dekha jata hai (spread ke saath):
-  **WIN** = 0.6 ATR profit (trail shuru) **pehle** aaya, 2 ATR against (hedge) baad me / nahi aaya – 4 ghante ke andar.
-  **LOSS** = pehle hedge wali halat aayi, ya 4 ghante me kuch nahi hua.
+## 6. Lot ka faisla (trade kabhi block nahi – sirf lot)
+1. **Kelly:** f = p − (1 − p) / (W / L)
+   - Learning abhi nahi hui → **1X**
+   - f ≤ 0 → **0.5X**
+   - f > 0 → **1X**; 5X rule + proven (5X rule ke 30+ signal, win rate ≥ normal) ho to 1X se **5X tak** (f = 0.20 pe poora 5X)
+2. Phir ye **multiply** hote hain: Kalman against × 0.5, Hurst ≤ 0.45 × 0.5, spread bada × 0.5.
+3. Kabhi **0.25X se kam nahi**.
 
-**b) Setup score**
-- Har tag (PB, BO, LVL, SWP, …) ka apna win rate, aur **5X rule** ka win rate (kam se kam 30 signal hon tab).
+## 7. News filter (MT5 economic calendar)
+- USD (aur symbol ki currencies) ki **high-impact** news: 15 min pehle → 30 min baad naye scalp aur shield band.
+- News se pehle profit wale scalp book. Hedge / recovery chalti rehti hai. Tester me calendar nahi → filter OFF.
 
-**c) AI model (built-in, Python ki zarurat nahi)**
-- Logistic regression – 25 cheezein dekhta hai: trend gap, H1 doori, candle body / wick / range, volatility,
-  RSI, VWAP doori, zone ka weight, aage kitni jagah (room), volume, ghanta (session), aur saare tags.
-- **Imaandaar test:** pehle purane 80% data pe seekhta hai, phir **naye 20%** (jo usne dekha hi nahi) pe test.
-  Wahan plain win rate se behtar nikla tabhi **AI ON**, warna "AI no edge" → setup score use hota hai.
-- **Live trade se bhi seekhta hai:** scalp bina hedge ke profit me book = win, hedge lagana pada = loss
-  (model thoda sa us taraf adjust hota hai).
+## 8. Exit – sirf profit, 4 trail level
+| Level | Kab | Distance |
+|---|---|---|
+| **TIGHT** | Trend ulta / gaya, Kalman against, CHoCH ya reversal pattern trade ke against (15 min) | 0.15 ATR (trail **0.25 ATR** pe hi start) |
+| **NORMAL** | Default | 0.35 ATR ya peak ka 10% |
+| **WIDE** | Strong trend **ya** Hurst ≥ 0.55 | 0.6 ATR ya peak ka 20% |
+| **SUPER** | Strong + Hurst trending + Kalman saath | 0.9 ATR ya peak ka 30% |
 
-**d) Lot ka faisla (trade kabhi block nahi hota – sirf lot badalta hai)**
-| Halat | Lot |
-|---|---|
-| 5X rule (strong trend + W-ya-bada zone + LVL/SWP/BRT) **+** 5X rule ka win rate ≥ normal **+** probability ≥ normal win rate + 8% (min 60%) | **5X** |
-| Probability ≤ normal win rate − 15% (kamzor setup) | **Half lot** |
-| Baaki sab | **1X** |
-| Learning abhi poori nahi hui | 1X (5X proof ka intezaar karta hai) |
-
-**e) ONNX AI model (optional, zyada powerful – Python se)**
-1. PC / VPS pe Python 3.10+ install karo (python.org, "Add python.exe to PATH" tick).
-2. Command Prompt: `pip install numpy pandas scikit-learn skl2onnx onnx`
-3. EA har learning ke baad data save karta hai: `%APPDATA%\MetaQuotes\Terminal\Common\Files\DDR\<symbol>_samples.csv`
-4. Chalao: `python MT5\Python\DDR_TrainONNX.py` (hafte me ek baar kaafi hai).
-5. Script gradient-boosting model banata hai, naye 20% data pe test karta hai – **edge mila tabhi**
-   `DDR\<symbol>_model.onnx` save karta hai (warna purana model hata deta hai).
-6. EA agli daily learning ke baad (ya EA dobara lagane pe) model load karta hai → panel pe **ONNX ON**.
-   Probability = built-in AI + ONNX ka average.
-
-## 5. News filter (naya – MT5 economic calendar)
-- **USD** (aur symbol ki currencies) ki **high-impact** news: NFP, CPI, FOMC, rate decision, …
-- News se **15 min pehle → 30 min baad** tak naye scalp aur DD hedge band.
-- News se pehle **profit wale scalp book** ho jate hain (news ka jhatka profit na kha jaye).
-- Hedge (protection) aur recovery chalti rehti hai.
-- Panel pe agli news aur kitni der me hai dikhta hai. Strategy Tester me calendar nahi milta → wahan filter OFF.
-
-## 6. Exit – sirf profit, koi fixed $ nahi
-- Trail **0.6 ATR** profit ke baad shuru. Trend trade ke **ulta palat gaya** to **0.25 ATR** pe hi shuru (chhota profit bhi bachta hai).
-- **Strong trend:** wide trail = 0.6 ATR **ya peak ka 20%** (jo bada). Trend $50,000 tak chala to trade bhi chalega.
-- **Normal trend:** 0.35 ATR ya peak ka 10%.
-- **Trend palta / gaya:** **tight 0.15 ATR** – jo profit hai turant book ($500 ho tab bhi).
-- Trail chalu hone ke baad kam se kam **0.15 ATR** (peak ka max aadha) profit bachta hai – trade 0 tak wapas nahi aata.
+- Trail **0.6 ATR** profit ke baad start. Chalu hone ke baad kam se kam **0.15 ATR** (peak ka max aadha) bachta hai.
 - Profit **commission ke baad** gina jata hai.
 
-## 7. Trend against jaye to
+## 9. Trend against jaye to
 1. Profit me hai → tight trail, book.
-2. Loss me 2 ATR (M5) ulta → **same lot hedge** (comment `DDRH<scalp ticket>`). Loss wahin ruk jata hai.
-3. Hedge bhi smart trail se **profit me** band → wo profit recovery pool me.
-4. Price phir 2 ATR ulta → naya hedge (re-hedge).
-5. Scalp + hedge ka net profit me aaya → **dono band** (group exit).
-6. Pair loss me lock hai aur koi purana loser bacha nahi → pool se **dono taraf barabar lot** thoda-thoda band.
-7. Naye scalp sirf naye trend ki direction me.
+2. 2 ATR (M5) ulta → **same lot hedge** (`DDRH<ticket>`), hedge profit me book → pool, re-hedge, group exit – v1.02 jaisa.
+3. Naye scalp sirf naye trend ki direction me.
 
-## 8. Recovery – sabse purane loss ki
-- **Pool:** har booked profit ka **100%** pool me (asli deal ka result, commission ke baad). **Usi tick** pool se
-  **sabse purane loss wale trade** ka utna hissa close hota hai jitna pool cover kare (min lot tak, 2% slippage ke liye bacha ke).
-  Isliye har cut net zero/plus hai.
-- **Kaun kata jata hai:** main EA / manual trade, DD hedge, ya wo scalp jiska hedge book ho chuka. **Naya scalp kabhi nahi** –
-  use apna trail / hedge milta hai.
-- **Pool roz ka hai:** raat 00:00 server pe 0. Kal ka bacha profit aaj ke loss me nahi lagta, isliye har din ka booked P/L ≥ 0.
-- **Recovery ki speed lot pe hai:** jitna bada scalp profit, utna bada cut. Purane trade ka loss per lot bada ho
-  (BTC) to ek cut me 0.01–0.1 lot hi katega – roz thoda-thoda.
-- **First-Last:** main EA ka **sabse naya** trade profit me ho aur trend palte (uska trail hit) → wo book → pool →
-  sabse purana loss kata.
-- **DD hedge (dynamic partial):** account DD ≥ 15% **aur is symbol pe floating loss** → jis side lot zyada hai uske ulta
-  **60%** ka hedge (magic+1), **sirf trend ki direction me**. Pullback pe profit me band → pool. DD phir bhi zyada → phir khulega.
-- **Volatility pause:** M1 candle 3 × ATR se badi (BTC ka $1,000–2,000 spike) → 15 min naye scalp / DD hedge band.
-  Hedge protection aur recovery chalti rehti hai.
+## 10. Recovery + Trend Shield
+- **Pool:** har booked profit ka 100% → **sabse purane loss wale trade** ka utna hissa close (2% slippage bacha ke).
+  Pool roz ka. Naya scalp kabhi nahi kata jata.
+- **First-Last**, scalp hedge, group exit – v1.02 jaisa.
+- **TREND SHIELD (naya, magic+1, comment `DDR|SHIELD`):** is symbol pe floating loss **aur** price net position ke
+  against tez chal raha (**Kalman ≥ 0.30 + Hurst ≥ 0.55 + EMA trend** usi taraf) → net lot ka **60%** trend ki side,
+  **DD ka wait nahi**. Account DD ≥ 15% pe bhi (trend side, comment `DDR|DDHEDGE`).
+  - Ek time pe ek. Band hone ke baad **5 min cooldown**.
+  - News / spike pause me naya shield nahi.
+  - ATR(M15) pe trail, profit me book → pool.
+- **Spike pause:** M1 candle > 3 × ATR → naye scalp / shield band. Volatility normal (aakhri 3 candles chhoti) hote hi
+  khatam – **kam se kam 5, zyada se zyada 15 min**.
 
-## 9. Din profit me band
-- Har close profit me hai (trail, group, pool se cut) aur pool roz ka hai → **din ka booked P/L minus nahi hota**
-  (sirf Max DD pe, ya bahut badi slippage pe thoda ho sakta hai).
-- **23:00 server** ke baad naye scalp band, profit wale scalp book → pool.
-- Purane loss wale trade floating reh sakte hain – EA unhe loss me nahi kaatta, sirf profit se.
+## 11. Din profit me band
+- Har close profit me + pool roz ka → din ka booked P/L minus nahi hota (Max DD / badi slippage chhod ke).
+- **23:00 server** ke baad naye scalp band, profit wale scalp book.
 
-## 10. Panel (chart pe)
+## 12. Panel (18 line)
 | Line | Kya dikhata hai |
 |---|---|
-| Trend | BUY / SELL / NO TREND, strong, trail mode |
-| Scalps / DD hedge / Main | open lot, hedges, net |
-| Pool | pool, aaj ka booked, recovered |
-| DD / Status | DD %, Max DD, status (news pause / spike pause / no trend / day close / Algo Trading OFF) |
-| **AI** | learning % ya: kitne signal, normal win rate, AI ON (test me kitna behtar, top picks ka win rate) / no edge, ONNX ON |
-| **Signal** | aakhri signal: tags, probability (AI / ONNX / setup stats), faisla (5X proven / 1X / half) |
-| **Live** | asli scalps: kitne clean booked / kitne hedge hue, best setup ka win rate, 5X rule ka win rate |
-| **News** | agli high-impact news + kitni der me, ya PAUSE |
-| Above / Below / Last | nearest zone, aakhri action |
+| Trend | BUY / SELL / NO TREND, strong, trail level |
+| **Maths** | Kalman slope (up / down / flat), Hurst (trending / random / mean-rev), reversal seen |
+| Scalps / **Shield** / Main | lots, net; shield ready / cooldown |
+| Pool / DD / Status | pool, aaj ka booked, recovered, DD, status |
+| AI | learning % ya signals, win rate, AI ON / no edge, ONNX |
+| **Kelly** | W / L, b, aakhri f, lot multiplier |
+| Signal / Live / News | aakhri signal + lot ki wajah, live results, agli news |
+| Above / Below / Last | nearest zone, aakhri action; footer me zones ki ginti aur SMT symbol |
 
-## 11. Safety (andar se)
-- Order ya close reject hua → 10 second ruk ke dobara (log spam nahi).
-- Hedge ke liye margin pre-check nahi (hedge me margin kam lagta hai, broker khud decide karta hai). Naye scalp pe check hai.
-- Hedge ka link chart variable ke saath order comment (`DDRH<ticket>`) me bhi hai – terminal crash ke baad bhi hedge pehchana jata hai.
-- Learning chhote-chhote hisson me chalti hai (har 0.2 sec me 40 ms) – EA ticks miss nahi karta.
+## 13. v1.02 ke bug fix
+- Algo Trading OFF ke time entry "pending" reh jati thi → ON karte hi purane candle pe entry. **Fix:** OFF pe pending clear.
+- DD hedge book hote hi turant phir khul sakta tha. **Fix:** 5 min cooldown.
+- DD hedge ke net lot me doosre DDRecovery chart ke trade bhi gine jate the. **Fix:** sirf apne + main EA ke.
+- Learning ka indicator data adhoora ho to chup-chaap retry. **Fix:** log me ek baar message.
 
 ---
 
 ## Risk (zaroor padho)
-- **No SL.** Max DD 0 = OFF matlab koi rok nahi. Main EA + ye EA dono ke hedge milke margin kha sakte hain.
+- **No SL.** Max DD 0 = OFF matlab koi rok nahi. Main EA + ye EA dono ke hedge / shield milke margin kha sakte hain.
 - 5X lot BTC / Oil pe bahut bada hota hai – lot soch ke rakho.
-- **Learning / AI future ki guarantee nahi.** Ye sirf pichhle ~30 din ke hisaab se achhe setup pe bada aur kamzor pe
-  chhota lot lagata hai. Market badla to score bhi galat ho sakta hai (isliye roz dobara seekhta hai).
-- News filter MT5 calendar pe chalta hai – broker / internet se calendar na mile to panel pe dikhega aur filter nahi lagega.
-- Ye EA main EA ke trade bhi close karta hai (sirf recovery cut aur first-last, hamesha net profit me).
-- Ek symbol pe sirf **ek** DDRecovery chart. Doosre DDRecovery chart ke trade ye EA nahi chhedta, panel pe WARNING aata hai.
-- Trade khule hon tab **Magic mat badlo** – purane trade "doosre chart ke" maane jayenge aur manage nahi honge.
-- Compile maine nahi kiya (yahan MetaEditor nahi). F7 pe error aaye to screenshot bhejo. Pehle demo.
+- **Learning / AI / Kelly future ki guarantee nahi.** Sirf pichhle ~30 din ke data se lot chhota-bada hota hai.
+- Chart patterns, QM, three drives, compression jaise setup code me **approximation** hain (insaan ki aankh jaisa perfect nahi).
+- Ye EA main EA ke trade bhi close karta hai (recovery cut aur first-last, hamesha net profit me).
+- Ek symbol pe sirf **ek** DDRecovery chart. Trade khule hon tab **Magic mat badlo**.
+- Compile maine MetaEditor me nahi kiya (yahan MetaEditor nahi) – C++ checker se 0 error / 0 warning check kiya.
+  F7 pe error aaye to screenshot bhejo. **Pehle demo.**

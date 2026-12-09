@@ -4,7 +4,9 @@ DDRecoveryScalperEA - optional ONNX AI model trainer
 
 The EA replays its own setups every day and saves the signals to
     <MT5 Common folder>\\Files\\DDR\\<symbol>_samples.csv
-(25 features + label: 1 = the trail would start before a hedge).
+(f0 .. fN features + label: 1 = the trail would start before a hedge).
+The number of features is read from the file (v1.03: 71), so the same
+script works for every EA version.
 
 This script trains a gradient-boosting model per symbol and saves
     <MT5 Common folder>\\Files\\DDR\\<symbol>_model.onnx
@@ -34,7 +36,6 @@ from sklearn.ensemble import GradientBoostingClassifier
 from sklearn.metrics import log_loss, roc_auc_score
 from skl2onnx import to_onnx
 
-NF = 25          # must match NF in DDRecoveryScalperEA.mq5
 MIN_ROWS = 1000  # fewer signals than this: no model
 EDGE = 0.08      # "top pick" = probability >= plain win rate + this (same as the EA)
 PARAMS = dict(n_estimators=200, max_depth=3, learning_rate=0.05, subsample=0.8, random_state=7)
@@ -72,10 +73,15 @@ def check_onnx(data, clf, X):
 
 def train_one(csv_path, out_path):
     df = pd.read_csv(csv_path)
-    cols = [f"f{i}" for i in range(NF)]
-    if any(c not in df.columns for c in cols) or "label" not in df.columns:
-        print("  columns do not match this trainer (different EA version?) - skipped")
+    # feature columns f0, f1, ... in their number order (the EA's NF decides how many)
+    fcols = [c for c in df.columns if c.startswith("f") and c[1:].isdigit()]
+    fcols.sort(key=lambda c: int(c[1:]))
+    nf = len(fcols)
+    if nf == 0 or "label" not in df.columns or fcols != [f"f{i}" for i in range(nf)]:
+        print("  columns do not match (f0 .. fN + label expected) - skipped")
         return
+    print(f"  {nf} features")
+    cols = fcols
     X = df[cols].to_numpy(dtype=np.float32)
     y = df["label"].to_numpy(dtype=np.int64)
     n = len(y)
