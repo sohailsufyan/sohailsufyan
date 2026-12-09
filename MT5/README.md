@@ -341,3 +341,13 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 | `Experts/GoldLiquidityBlockEA.mq5` | No Man's Land filter + external sweep + liquidity block, liquidity targets | any (M15 analysis) | 880400 |
 
 All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss / equity stop. Presets in `Presets/NewStrategies/`.
+
+## DDRecoveryScalperEA (own chart next to the main EA) – guide: `Guides/DDRecoveryScalperEA_Guide.md`
+- **File:** `Experts/DDRecoveryScalperEA.mq5` – load files `Presets/DDRecovery/` (Gold 990100, BTC 990200, ETH 990300, Oil 990400)
+- **Inputs:** only Lot, 5X multiplier, Max DD %, Magic
+- **Scalper:** M5 EMA trend + H1 confirm; entries at H4 last-5 / D / 3D / W / 1M / 3M / 6M / Y HLOC, S/R, sessions, VWAP,
+  round numbers (rejection, sweep, break-retest), EMA pullback, 5-candle breakout, FVG, OB; 5X on strong trend + big zone
+- **Exits:** profit only, trend-based smart trail (wide in a strong trend, tight when it turns), group exit; no SL/TP
+- **Recovery:** 100% of every profit cuts the oldest losing trade on the symbol; first-last offset; scalp hedge after 2 ATR;
+  DD partial hedge (60% of imbalance at 15% DD, trend side only); spike pause; day closes in profit
+
