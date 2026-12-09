@@ -36,33 +36,45 @@
 //   5X lot: STRONG trend + W-or-bigger zone + LVL / SWP / BRT.
 //
 //  EXITS (profit only, no fixed $ amount anywhere)
-//   Trail starts at 0.6 ATR profit. Strong trend: wide trail (0.6 ATR or
-//   20% of the peak, so a big run keeps running); normal trend: 0.35 ATR or
-//   10% of the peak; trend turned or gone: tight 0.15 ATR.
+//   Trail starts at 0.6 ATR profit (0.25 ATR once the trend turned against
+//   the trade). Strong trend: wide trail (0.6 ATR or 20% of the peak, so a
+//   big run keeps running); normal trend: 0.35 ATR or 10% of the peak; trend
+//   turned or gone: tight 0.15 ATR. At least 0.15 ATR (max half the peak) is
+//   kept. Profit is counted after commission.
 //
 //  RECOVERY
-//   * Pool: 100% of every booked profit; on the same tick it closes as much
-//     of the OLDEST losing trade as the pool pays for (min lot steps).
+//   * Pool: 100% of every booked profit (real deal result, after commission);
+//     on the same tick it closes as much of the OLDEST losing trade as the
+//     pool pays for (min lot steps, 2% kept for slippage): other trades on
+//     the symbol, the DD hedge, or a scalp whose hedge was already booked.
+//     A fresh scalp is never cut. The pool is daily: a cut never spends
+//     yesterday's profit, so every day's booked P/L stays >= 0.
 //   * First-Last: when the newest trade of the main EA is in profit and its
 //     trail is hit (trend turns), it is booked into the pool -> the pool cuts
 //     the oldest loser.
 //   * Scalp hedge: a scalp 2 x ATR(M5) against gets one same-lot hedge. The
 //     hedge trails the same smart way and books in profit; a new hedge needs
-//     a fresh 2 ATR move. Scalp + hedge net in profit -> both closed.
-//   * DD partial hedge: account DD >= 15% -> 60% of the net lot imbalance on
-//     the opposite side (magic+1), only in the trend direction; trails on
-//     ATR(M15) and books in profit into the pool.
+//     a fresh 2 ATR move. Scalp + hedge net in profit -> both closed; a
+//     pair locked in loss is paid down by the pool (same lots from both
+//     legs) once no older loser waits.
+//   * DD partial hedge: account DD >= 15% and this symbol in floating loss
+//     -> 60% of the net lot imbalance on the opposite side (magic+1), only in
+//     the trend direction; trails on ATR(M15) and books in profit into the
+//     pool.
 //   * Spike pause: M1 candle > 3 x ATR(M1) -> no new scalps / DD hedge for
 //     15 min (hedges for protection and recovery keep running).
 //   * Day close: from 23:00 server no new scalps, winning scalps are booked.
 //     All closes are in profit, so the booked day P/L never goes negative
 //     (only Max DD can book a loss).
 //
+//  SAFETY: a rejected order / close waits 10 s (no log spam); hedges skip
+//  the margin pre-check; Algo Trading OFF is shown on the panel.
+//
 //  RISK: no stop-loss. Floating loss is capped only by Max DD (0 = off).
 //  Hedging account required. Nothing here guarantees profit - demo first.
 //+------------------------------------------------------------------+
 #property copyright "DDRecoveryScalperEA"
-#property version   "1.00"
+#property version   "1.01"
 #property description "Trend scalper on its own chart: profit-only smart trailing, profits pay down the oldest losing trades."
 
 #include <Trade/Trade.mqh>
@@ -80,6 +92,9 @@ input long   InpMagic        = 990200;  // Magic (DD hedge = Magic+1) - differen
 #define TRAIL_NORMAL     0.35
 #define TRAIL_NORMAL_PK  0.10
 #define TRAIL_TIGHT      0.15   // trend turned / gone
+#define TRAIL_START_FLIP 0.25   // trend turned against the trade: trail starts this early (x ATR)
+#define TRAIL_LOCK       0.15   // once trailing, at least this x ATR profit is kept (max half the peak)
+#define FAIL_COOL_SEC    10     // a failed order / close waits this long before a retry
 #define HEDGE_ATR        2.0    // scalp hedge after this x ATR(M5) against
 #define DPH_DD           15.0   // account DD % that arms the partial hedge
 #define DPH_PCT          0.60   // partial hedge = this part of the net lot imbalance
@@ -106,14 +121,17 @@ struct DP
   {
    ulong  tk;
    long   mg;
-   int    kind;     // 0 = other trade on this symbol (main EA / manual), 1 = scalp, 2 = scalp hedge, 3 = DD hedge
+   int    kind;     // 0 = other trade on this symbol (main EA / manual), 1 = scalp, 2 = scalp hedge, 3 = DD hedge,
+                    // -1 = trade of another DDRecovery chart (never touched)
    int    dir;
    double vol;
    double open;
    double money;    // profit + swap
    double dist;     // price distance in profit (negative = loss)
    long   tmsc;
+   long   pid;      // position identifier (commission lookup)
    ulong  parent;   // scalp hedge: its scalp
+   ulong  cpar;     // parent ticket read from the hedge comment (backup of the GV link)
    int    hIdx;     // scalp: index of its live hedge (-1 none)
   };
 
@@ -129,6 +147,7 @@ datetime g_lastM1 = 0, g_lastH1 = 0;
 bool     g_pend = false;
 datetime g_pauseUntil = 0;
 bool     g_halted = false;
+bool     g_algoOff = false;              // Algo Trading switched off: nothing is sent
 string   g_last = "-", g_state = "starting";
 string   g_symTag = "";
 double   g_round = 0;
@@ -142,6 +161,12 @@ int      g_na = 0;
 
 DP       g_p[];
 int      g_n = 0;
+int      g_foreign = 0;                  // trades of another DDRecovery chart on this symbol
+ulong    g_cTk[];                        // commission cache: position id -> commission per lot
+double   g_cVal[];
+datetime g_sendCool = 0;                 // after a rejected order
+ulong    g_coolTk = 0;                   // after a rejected close of this ticket
+datetime g_coolUntil = 0;
 
 const string OBJ = "DDRS_";
 
@@ -204,6 +229,7 @@ void DayCheck(void)
       GSet(GS("DAY"), id);
       GSet(GS("DB"), 0.0);
       GSet(GS("DR"), 0.0);
+      GSet(GS("POOL"), 0.0);                                  // pool is daily: a cut never spends yesterday's profit
      }
   }
 
@@ -230,6 +256,37 @@ void Tag(string &tags, const string t)
    tags = (tags == "") ? t : tags + "+" + t;
   }
 
+// Commission + fee per lot of the opening deal(s), <= 0. Cached per position.
+double CommPerLot(const long pid)
+  {
+   int n = ArraySize(g_cTk);
+   for(int i = 0; i < n; i++) if(g_cTk[i] == (ulong)pid) return g_cVal[i];
+   double comm = 0.0, vol = 0.0;
+   if(HistorySelectByPosition(pid))
+     {
+      int deals = HistoryDealsTotal();
+      for(int d = 0; d < deals; d++)
+        {
+         ulong dt = HistoryDealGetTicket(d);
+         if(dt == 0) continue;
+         ENUM_DEAL_ENTRY en = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(dt, DEAL_ENTRY);
+         if(en != DEAL_ENTRY_IN && en != DEAL_ENTRY_INOUT) continue;
+         comm += HistoryDealGetDouble(dt, DEAL_COMMISSION) + HistoryDealGetDouble(dt, DEAL_FEE);
+         vol  += HistoryDealGetDouble(dt, DEAL_VOLUME);
+        }
+     }
+   if(vol <= 0.0) return 0.0;                                 // history not there yet: try again later
+   double cpl = MathMin(0.0, comm / vol);
+   if(n >= 400) { ArrayResize(g_cTk, 0); ArrayResize(g_cVal, 0); n = 0; }
+   ArrayResize(g_cTk, n + 1);
+   ArrayResize(g_cVal, n + 1);
+   g_cTk[n]  = (ulong)pid;
+   g_cVal[n] = cpl;
+   return cpl;
+  }
+
+bool Cooling(const ulong tk) { return (tk == g_coolTk && TimeCurrent() < g_coolUntil); }
+
 //+------------------------------------------------------------------+
 //| Orders                                                           |
 //+------------------------------------------------------------------+
@@ -240,11 +297,13 @@ bool OkRc(void)
   }
 
 // One market order (vol must be <= volume max). Returns the new position ticket or 0.
-ulong SendOne(const long magic, const int dir, const double vol, const string cmt)
+// Hedges skip the margin pre-check (a hedge needs less margin; the broker decides).
+ulong SendOne(const long magic, const int dir, const double vol, const string cmt, const bool chkMargin)
   {
+   if(TimeCurrent() < g_sendCool) return 0;
    double price = (dir > 0) ? Ask() : Bid(), margin = 0.0;
    ENUM_ORDER_TYPE ot = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
-   if(!OrderCalcMargin(ot, _Symbol, vol, price, margin) || margin > AccountInfoDouble(ACCOUNT_MARGIN_FREE))
+   if(chkMargin && (!OrderCalcMargin(ot, _Symbol, vol, price, margin) || margin > AccountInfoDouble(ACCOUNT_MARGIN_FREE)))
      {
       PrintFormat("Not enough free margin for %.2f lots - skipped.", vol);
       return 0;
@@ -254,13 +313,20 @@ ulong SendOne(const long magic, const int dir, const double vol, const string cm
    if(!ok || !OkRc())
      {
       PrintFormat("%s %.2f failed: %u %s", (dir > 0 ? "Buy" : "Sell"), vol, trade.ResultRetcode(), trade.ResultRetcodeDescription());
+      g_sendCool = TimeCurrent() + FAIL_COOL_SEC;
       return 0;
      }
-   return trade.ResultOrder();                // hedging account: position ticket = order ticket
+   ulong deal = trade.ResultDeal();           // position ticket from the deal, order ticket as fallback
+   if(deal > 0 && HistoryDealSelect(deal))
+     {
+      long pid = HistoryDealGetInteger(deal, DEAL_POSITION_ID);
+      if(pid > 0) return (ulong)pid;
+     }
+   return trade.ResultOrder();
   }
 
 // Any volume, split into broker-size chunks. True if at least one chunk was filled.
-bool SendSplit(const long magic, const int dir, const double lot, const string cmt)
+bool SendSplit(const long magic, const int dir, const double lot, const string cmt, const bool chkMargin)
   {
    double vmin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN), vmax = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
    double rest = FloorLot(lot);
@@ -270,7 +336,7 @@ bool SendSplit(const long magic, const int dir, const double lot, const string c
      {
       double v = FloorLot((vmax > 0.0) ? MathMin(rest, vmax) : rest);
       if(v < vmin) break;
-      if(SendOne(magic, dir, v, cmt) == 0) break;
+      if(SendOne(magic, dir, v, cmt, chkMargin) == 0) break;
       any = true;
       rest -= v;
      }
@@ -283,6 +349,7 @@ bool CloseFull(const ulong tk, const string why)
    if(!ok || !OkRc())
      {
       PrintFormat("Close #%I64u (%s) failed: %u %s", tk, why, trade.ResultRetcode(), trade.ResultRetcodeDescription());
+      g_coolTk = tk; g_coolUntil = TimeCurrent() + FAIL_COOL_SEC;
       return false;
      }
    return true;
@@ -294,6 +361,7 @@ bool ClosePart(const ulong tk, const double v, const string why)
    if(!ok || !OkRc())
      {
       PrintFormat("Partial close #%I64u %.2f (%s) failed: %u %s", tk, v, why, trade.ResultRetcode(), trade.ResultRetcodeDescription());
+      g_coolTk = tk; g_coolUntil = TimeCurrent() + FAIL_COOL_SEC;
       return false;
      }
    return true;
@@ -305,6 +373,7 @@ bool ClosePart(const ulong tk, const double v, const string why)
 void ReadAll(void)
   {
    g_n = 0;
+   g_foreign = 0;
    ArrayResize(g_p, PositionsTotal());
    double bid = Bid(), ask = Ask();
    for(int i = PositionsTotal() - 1; i >= 0; i--)
@@ -320,16 +389,35 @@ void ReadAll(void)
       p.money  = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
       p.dist   = (p.dir > 0) ? bid - p.open : p.open - ask;
       p.tmsc   = PositionGetInteger(POSITION_TIME_MSC);
+      p.pid    = PositionGetInteger(POSITION_IDENTIFIER);
       p.parent = 0;
+      p.cpar   = 0;
       p.hIdx   = -1;
+      string cm = PositionGetString(POSITION_COMMENT);
+      if(StringFind(cm, "DDRH") == 0 && StringLen(cm) > 4) p.cpar = (ulong)StringToInteger(StringSubstr(cm, 4));
       if(p.mg == InpMagic)          p.kind = GlobalVariableCheck(GK("H", tk)) ? 2 : 1;
       else if(p.mg == InpMagic + 1) p.kind = 3;
+      else if(StringFind(cm, "DDR") == 0) { p.kind = -1; g_foreign++; }   // another DDRecovery chart
       else                          p.kind = 0;
       if(p.kind == 2) p.parent = (ulong)GlobalVariableGet(GK("H", tk));
+      if(p.kind > 0) p.money += 2.0 * CommPerLot(p.pid) * p.vol;    // own trades: open + close commission
       g_p[g_n] = p;
       g_n++;
      }
-   //--- link scalp hedges; an orphan hedge becomes a normal scalp
+   //--- GV link lost (terminal crash): restore it from the hedge comment while its scalp is open
+   for(int i = 0; i < g_n; i++)
+     {
+      if(g_p[i].kind != 1 || g_p[i].cpar == 0 || GlobalVariableCheck(GK("A", g_p[i].tk))) continue;
+      for(int j = 0; j < g_n; j++)
+         if(j != i && g_p[j].kind == 1 && g_p[j].tk == g_p[i].cpar)
+           {
+            g_p[i].kind = 2;
+            g_p[i].parent = g_p[i].cpar;
+            GSet(GK("H", g_p[i].tk), (double)g_p[i].cpar);
+            break;
+           }
+     }
+   //--- link scalp hedges; an orphan hedge becomes a normal scalp (anchored, so the pool can cut it)
    for(int i = 0; i < g_n; i++)
      {
       if(g_p[i].kind != 2) continue;
@@ -338,6 +426,7 @@ void ReadAll(void)
       if(o < 0 || g_p[o].hIdx >= 0)
         {
          GlobalVariableDel(GK("H", g_p[i].tk));
+         if(!GlobalVariableCheck(GK("A", g_p[i].tk))) GSet(GK("A", g_p[i].tk), (g_p[i].dir > 0) ? bid : ask);
          g_p[i].kind = 1;
          g_p[i].parent = 0;
          continue;
@@ -351,15 +440,16 @@ void ReadAll(void)
 //+------------------------------------------------------------------+
 void CalcTrend(void)
   {
-   g_atr1  = Buf(hATR_1, 1);
-   g_atr5  = Buf(hATR_5, 1);
-   g_atr15 = Buf(hATR_15, 1);
+   double a1 = Buf(hATR_1, 1), a5 = Buf(hATR_5, 1), a15 = Buf(hATR_15, 1);
+   if(a1 > 0.0)  g_atr1  = a1;                                // keep the last good value if a copy fails
+   if(a5 > 0.0)  g_atr5  = a5;
+   if(a15 > 0.0) g_atr15 = a15;
    double e9 = Buf(hE9_5, 1), e21 = Buf(hE21_5, 1), e50 = Buf(hE50_5, 1);
    double h1e = Buf(hE50_60, 1), h1c = iClose(_Symbol, PERIOD_H1, 1);
    double m15e = Buf(hE50_15, 1), m15c = iClose(_Symbol, PERIOD_M15, 1);
    int m5  = (e9 > e21 && e21 > e50) ? 1 : ((e9 < e21 && e21 < e50) ? -1 : 0);
-   int h1  = (h1e <= 0.0) ? 0 : ((h1c > h1e) ? 1 : ((h1c < h1e) ? -1 : 0));
-   int m15 = (m15e <= 0.0) ? 0 : ((m15c > m15e) ? 1 : ((m15c < m15e) ? -1 : 0));
+   int h1  = (h1e <= 0.0 || h1c <= 0.0) ? 0 : ((h1c > h1e) ? 1 : ((h1c < h1e) ? -1 : 0));
+   int m15 = (m15e <= 0.0 || m15c <= 0.0) ? 0 : ((m15c > m15e) ? 1 : ((m15c < m15e) ? -1 : 0));
    if(e50 <= 0.0) m5 = 0;
    g_tDir = (m5 != 0 && m5 == h1) ? m5 : 0;
    g_tLvl = 0;
@@ -385,9 +475,11 @@ bool TrailHit(const DP &p, const double atr)
    string k = GK("P", p.tk);
    double pk = GGet(k, 0.0);
    if(p.dist > pk) { pk = p.dist; GSet(k, pk); }
-   if(pk < TRAIL_START * atr) return false;
+   bool against = (g_tDir == -p.dir);                         // trend turned against it: book small profit too
+   if(pk < (against ? TRAIL_START_FLIP : TRAIL_START) * atr) return false;
    if(p.dist <= 0.0 || p.money <= 0.0) return false;
-   return (p.dist <= pk - TrailDist(p.dir, atr, pk));
+   double lvl = MathMax(pk - TrailDist(p.dir, atr, pk), MathMin(TRAIL_LOCK * atr, 0.5 * pk));
+   return (p.dist <= lvl);
   }
 
 string TrailMode(void)
@@ -461,7 +553,7 @@ void AddSR(void)
    if(n < 50) return;
    double sw[];
    int ns = 0;
-   ArrayResize(sw, n);
+   ArrayResize(sw, 2 * n);
    for(int i = 2; i < n - 2; i++)
      {
       if(m[i].high > m[i-1].high && m[i].high > m[i-2].high && m[i].high >= m[i+1].high && m[i].high >= m[i+2].high) sw[ns++] = m[i].high;
@@ -556,15 +648,15 @@ bool InFVG(const int d, const MqlRates &c)
      {
       if(d > 0)
         {
-         double bot = m[i+1].high, top = m[i-1].low;
-         if(top <= bot) continue;
-         for(int j = 0; j < i - 1; j++) if(m[j].low <= bot) return false;     // newest gap already filled
-         return (c.low <= top && c.close > bot);
+         double gLo = m[i+1].high, gHi = m[i-1].low;
+         if(gHi <= gLo) continue;
+         for(int j = 0; j < i - 1; j++) if(m[j].low <= gLo) return false;     // newest gap already filled
+         return (c.low <= gHi && c.close > gLo);
         }
-      double top = m[i+1].low, bot = m[i-1].high;
-      if(top <= bot) continue;
-      for(int j = 0; j < i - 1; j++) if(m[j].high >= top) return false;
-      return (c.high >= bot && c.close < top);
+      double sHi = m[i+1].low, sLo = m[i-1].high;
+      if(sHi <= sLo) continue;
+      for(int j = 0; j < i - 1; j++) if(m[j].high >= sHi) return false;
+      return (c.high >= sLo && c.close < sHi);
      }
    return false;
   }
@@ -578,7 +670,8 @@ bool InOB(const int d, const MqlRates &c)
    if(n < 20) return false;
    for(int i = 2; i < n; i++)
      {
-      MqlRates b = m[i], x = m[i - 1];                    // b = last opposite candle, x = displacement
+      MqlRates b = m[i];                                  // last opposite candle
+      MqlRates x = m[i - 1];                              // displacement candle
       if(d > 0)
         {
          if(!(b.close < b.open) || x.close - x.open < 1.2 * g_atr15 || x.close <= b.high) continue;
@@ -705,7 +798,7 @@ void TryEntry(void)
    if(tags == "") { g_state = "waiting for setup"; return; }
    double lot = InpLot * (hp ? InpHighProbMult : 1.0);
    string cmt = StringSubstr("DDR|" + (hp ? "HP|" : "") + tags, 0, 30);
-   if(SendSplit(InpMagic, g_tDir, lot, cmt))
+   if(SendSplit(InpMagic, g_tDir, lot, cmt, true))
      {
       g_last  = StringFormat("%s %.2f %s%s", (g_tDir > 0 ? "BUY" : "SELL"), lot, (hp ? "5X " : ""), tags);
       g_state = "scalp sent";
@@ -716,13 +809,41 @@ void TryEntry(void)
 //+------------------------------------------------------------------+
 //| Management (one action per tick, re-read next tick)              |
 //+------------------------------------------------------------------+
+// Real result of the last close: profit + swap + commission + fee of the closing deal
+// (+ the opening commission when asked). Estimate while the deal is not in history yet.
+double LastCloseNet(const double fallback, const double openComm)
+  {
+   ulong deal = trade.ResultDeal();
+   if(deal == 0 || !HistoryDealSelect(deal)) return fallback;
+   return HistoryDealGetDouble(deal, DEAL_PROFIT) + HistoryDealGetDouble(deal, DEAL_SWAP) +
+          HistoryDealGetDouble(deal, DEAL_COMMISSION) + HistoryDealGetDouble(deal, DEAL_FEE) + openComm;
+  }
+
+// Close v lots of position i (all of it when v covers it). real = money it really made / lost.
+bool CloseVol(const int i, const double v, const string why, const bool addOpenComm, double &real)
+  {
+   double st = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(st <= 0.0) st = 0.01;
+   bool   full = (v >= g_p[i].vol - st * 0.5);
+   double part = full ? g_p[i].vol : v;
+   double cpl  = CommPerLot(g_p[i].pid);
+   double est  = (g_p[i].money / g_p[i].vol + ((g_p[i].kind == 0) ? (addOpenComm ? 2.0 : 1.0) * cpl : 0.0)) * part;
+   bool ok = full ? CloseFull(g_p[i].tk, why) : ClosePart(g_p[i].tk, part, why);
+   if(!ok) return false;
+   real = LastCloseNet(est, addOpenComm ? cpl * part : 0.0);
+   if(full) DelGV(g_p[i].tk);
+   return true;
+  }
+
+// Book a whole trade into the pool.
 bool Book(const int i, const string why)
   {
-   double m = g_p[i].money;
-   if(!CloseFull(g_p[i].tk, why)) return false;
-   if(m > 0.0) { PoolAdd(m); DayAdd("DB", m); }
-   DelGV(g_p[i].tk);
-   g_last = StringFormat("%s: #%I64u +%.2f -> pool", why, g_p[i].tk, m);
+   if(Cooling(g_p[i].tk)) return false;
+   double real = 0.0;
+   if(!CloseVol(i, g_p[i].vol, why, true, real)) return false;
+   PoolAdd(real);
+   if(real >= 0.0) DayAdd("DB", real); else DayAdd("DR", -real);
+   g_last = StringFormat("%s: #%I64u %+.2f -> pool", why, g_p[i].tk, real);
    return true;
   }
 
@@ -737,7 +858,7 @@ bool ScalpHedges(void)
       double anchor  = GGet(GK("A", g_p[i].tk), g_p[i].open);
       double against = (g_p[i].dir > 0) ? anchor - bid : ask - anchor;
       if(against < HEDGE_ATR * g_atr5) continue;
-      ulong htk = SendOne(InpMagic, -g_p[i].dir, g_p[i].vol, "DDRH");
+      ulong htk = SendOne(InpMagic, -g_p[i].dir, g_p[i].vol, "DDRH" + IntegerToString((long)g_p[i].tk), false);
       if(htk == 0) continue;
       GSet(GK("H", htk), (double)g_p[i].tk);
       GlobalVariableDel(GK("P", htk));
@@ -749,60 +870,109 @@ bool ScalpHedges(void)
    return false;
   }
 
-// Pool -> cut the OLDEST losing trade (other trades or unhedged scalps).
+// Pool -> cut the OLDEST losing trade: other trades on the symbol, the DD hedge, or a scalp whose
+// hedge was already booked (anchor set). A fresh scalp is never cut - it gets its own trail / hedge.
+int OldestLoser(void)
+  {
+   int o = -1;
+   for(int i = 0; i < g_n; i++)
+     {
+      bool cand = (g_p[i].kind == 0) || (g_p[i].kind == 3) ||
+                  (g_p[i].kind == 1 && g_p[i].hIdx < 0 && GlobalVariableCheck(GK("A", g_p[i].tk)));
+      if(!cand || g_p[i].money >= 0.0 || g_p[i].vol <= 0.0 || Cooling(g_p[i].tk)) continue;
+      if(o < 0 || g_p[i].tmsc < g_p[o].tmsc) o = i;
+     }
+   return o;
+  }
+
 bool PayDown(void)
   {
    double pool = Pool();
    if(pool <= 0.0) return false;
-   int o = -1;
-   for(int i = 0; i < g_n; i++)
-     {
-      bool cand = (g_p[i].kind == 0) || (g_p[i].kind == 1 && g_p[i].hIdx < 0);
-      if(!cand || g_p[i].money >= 0.0 || g_p[i].vol <= 0.0) continue;
-      if(o < 0 || g_p[i].tmsc < g_p[o].tmsc) o = i;
-     }
+   int o = OldestLoser();
    if(o < 0) return false;
    double lpl = -g_p[o].money / g_p[o].vol;                   // loss per lot
+   if(g_p[o].kind == 0) lpl -= CommPerLot(g_p[o].pid);        // + its closing commission
    if(lpl <= 0.0) return false;
    double st = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP), mn = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
    if(st <= 0.0) st = 0.01;
    double vol = g_p[o].vol;
-   double v = FloorLot(pool / lpl);
+   double v = FloorLot(pool / (lpl * 1.02));                  // 2% kept for slippage
    if(v < mn - 1e-9) return false;                            // pool too small yet
-   bool full = (v >= vol - st * 0.5);
-   if(full) v = vol;
+   if(v >= vol - st * 0.5) v = vol;
    else if(vol - v < mn - 1e-9)
      {
       v = FloorLot(vol - mn);                                 // leave a valid remainder
       if(v < mn - 1e-9) return false;
      }
-   bool ok = full ? CloseFull(g_p[o].tk, "recovery cut") : ClosePart(g_p[o].tk, v, "recovery cut");
-   if(!ok) return false;
-   double used = v * lpl;
-   PoolAdd(-used);
-   DayAdd("DR", used);
-   if(full) DelGV(g_p[o].tk);
-   g_last = StringFormat("recovery: cut %.2f of oldest #%I64u (%.2f loss paid)", v, g_p[o].tk, used);
+   double real = 0.0;
+   if(!CloseVol(o, v, "recovery cut", false, real)) return false;
+   PoolAdd(real);
+   if(real < 0.0) DayAdd("DR", -real); else DayAdd("DB", real);
+   g_last = StringFormat("recovery: cut %.2f of oldest #%I64u (%.2f loss paid)", v, g_p[o].tk, -real);
    Print(g_last);
    return true;
   }
 
-// Scalp + its hedge net in profit -> both closed (profit leg first).
+// Scalp + its hedge. Net in profit -> both closed. Locked in loss -> the pool left after the
+// older losers pays it down, the same lots from both legs (profit leg first), so the day stays >= 0.
 bool GroupExit(void)
   {
+   double pool = Pool();
+   int    ol   = OldestLoser();
+   double st = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP), mn = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   if(st <= 0.0) st = 0.01;
    for(int i = 0; i < g_n; i++)
      {
       int h = g_p[i].hIdx;
-      if(g_p[i].kind != 1 || h < 0) continue;
-      double net = g_p[i].money + g_p[h].money;
-      if(net <= 0.0) continue;
-      int a = (g_p[i].money >= g_p[h].money) ? i : h, b = (a == i) ? h : i;
-      if(!CloseFull(g_p[a].tk, "group exit")) return false;
-      DelGV(g_p[a].tk);
-      if(CloseFull(g_p[b].tk, "group exit")) DelGV(g_p[b].tk);
-      PoolAdd(net);
-      DayAdd("DB", net);
-      g_last = StringFormat("group exit #%I64u + hedge: net +%.2f", g_p[i].tk, net);
+      if(g_p[i].kind != 1 || h < 0 || Cooling(g_p[i].tk) || Cooling(g_p[h].tk)) continue;
+      double v      = MathMin(g_p[i].vol, g_p[h].vol);                  // the same lots from both legs
+      double perLot = g_p[i].money / g_p[i].vol + g_p[h].money / g_p[h].vol;
+      if(perLot <= 0.0)
+        {
+         double avail = (ol < 0 || g_p[ol].tmsc > g_p[i].tmsc) ? pool : 0.0;   // older losers are paid first
+         double lpl   = -perLot;
+         if(avail <= 0.0 || lpl <= 0.0) continue;
+         double can = FloorLot(avail / (lpl * 1.02));
+         if(can < mn - 1e-9) continue;
+         if(can < v - st * 0.5)
+           {
+            v = can;
+            if(g_p[i].vol - v < mn - 1e-9 || g_p[h].vol - v < mn - 1e-9)      // both legs keep a valid rest
+              {
+               v = FloorLot(MathMin(g_p[i].vol, g_p[h].vol) - mn);
+               if(v < mn - 1e-9) continue;
+              }
+           }
+        }
+      int a = (g_p[i].money / g_p[i].vol >= g_p[h].money / g_p[h].vol) ? i : h;   // profit leg first
+      int b = (a == i) ? h : i;
+      double va = (g_p[a].vol - v < mn - 1e-9) ? g_p[a].vol : v;          // a rest below the minimum lot goes too
+      double vb = (g_p[b].vol - v < mn - 1e-9) ? g_p[b].vol : v;
+      double ra = 0.0, rb = 0.0;
+      if(!CloseVol(a, va, "group exit", true, ra)) return false;
+      PoolAdd(ra);
+      if(ra >= 0.0) DayAdd("DB", ra); else DayAdd("DR", -ra);
+      if(!CloseVol(b, vb, "group exit", true, rb))
+        {
+         if(g_p[a].vol - va <= st * 0.5)                     // a is gone: b stands alone, anchored (pool cuts it later)
+           {
+            GlobalVariableDel(GK("H", g_p[b].tk));
+            GSet(GK("A", g_p[b].tk), (g_p[b].dir > 0) ? Bid() : Ask());
+           }
+         return true;                                        // else the pair stays linked; retried after the cooldown
+        }
+      PoolAdd(rb);
+      if(rb >= 0.0) DayAdd("DB", rb); else DayAdd("DR", -rb);
+      //--- one leg left over (unequal lots): unlink it and anchor it
+      bool aLeft = (g_p[a].vol - va > st * 0.5), bLeft = (g_p[b].vol - vb > st * 0.5);
+      if(aLeft != bLeft)
+        {
+         int r = aLeft ? a : b;
+         GlobalVariableDel(GK("H", g_p[r].tk));
+         GSet(GK("A", g_p[r].tk), (g_p[r].dir > 0) ? Bid() : Ask());
+        }
+      g_last = StringFormat("group exit #%I64u + hedge: %.2f lots, %+.2f", g_p[i].tk, v, ra + rb);
       Print(g_last);
       return true;
      }
@@ -828,18 +998,20 @@ bool HedgeTrails(void)
    return false;
   }
 
-// Account DD >= 15% -> 60% of the net lot imbalance on the other side, trend direction only.
+// Account DD >= 15% and this symbol in floating loss -> 60% of the net lot imbalance on the
+// other side, trend direction only.
 bool OpenDDHedge(void)
   {
    if(g_halted || TimeCurrent() < g_pauseUntil) return false;
    for(int i = 0; i < g_n; i++) if(g_p[i].kind == 3) return false;   // one DD hedge set at a time
    if(DDPct() < DPH_DD) return false;
-   double net = 0.0;
-   for(int i = 0; i < g_n; i++) net += g_p[i].dir * g_p[i].vol;
+   double net = 0.0, sym = 0.0;
+   for(int i = 0; i < g_n; i++) { net += g_p[i].dir * g_p[i].vol; sym += g_p[i].money; }
+   if(sym >= 0.0) return false;                                       // DD comes from other symbols
    int hdir = (net > 0.0) ? -1 : 1;
    double v = FloorLot(MathAbs(net) * DPH_PCT);
    if(v < SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN) || g_tDir != hdir) return false;
-   if(!SendSplit(InpMagic + 1, hdir, v, "DDR|DDHEDGE")) return false;
+   if(!SendSplit(InpMagic + 1, hdir, v, "DDR|DDHEDGE", false)) return false;
    g_last = StringFormat("DD hedge %s %.2f (DD %.1f%%, net %.2f lots)", (hdir > 0 ? "BUY" : "SELL"), v, DDPct(), net);
    Print(g_last);
    return true;
@@ -862,7 +1034,9 @@ bool FirstLast(void)
    bool loser = false;
    for(int i = 0; i < g_n; i++) if(i != nw && g_p[i].kind == 0 && g_p[i].money < 0.0) { loser = true; break; }
    if(!loser) return false;                                   // nothing to recover: leave it to its own EA
-   if(!TrailHit(g_p[nw], g_atr5)) return false;
+   DP q = g_p[nw];                                            // judged net of open + close commission
+   q.money += 2.0 * CommPerLot(q.pid) * q.vol;
+   if(!TrailHit(q, g_atr5)) return false;
    return Book(nw, "first-last");
   }
 
@@ -893,7 +1067,7 @@ void MaxDDCheck(void)
    if(g_halted || InpMaxDD <= 0.0 || DDPct() < InpMaxDD) return;
    PrintFormat("MAX DD %.2f%% >= %.2f%%: closing this EA's trades, EA stopped until reloaded.", DDPct(), InpMaxDD);
    for(int i = 0; i < g_n; i++)
-      if(g_p[i].kind != 0 && CloseFull(g_p[i].tk, "Max DD")) DelGV(g_p[i].tk);
+      if(g_p[i].kind > 0 && CloseFull(g_p[i].tk, "Max DD")) DelGV(g_p[i].tk);
    g_halted = true;
    g_last = "Max DD hit - stopped";
   }
@@ -911,7 +1085,7 @@ void CreatePanel(void)
    ObjectSetInteger(0, bg, OBJPROP_CORNER, CORNER_LEFT_UPPER);
    ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, 8);
    ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, 22);
-   ObjectSetInteger(0, bg, OBJPROP_XSIZE, 420);
+   ObjectSetInteger(0, bg, OBJPROP_XSIZE, 540);
    ObjectSetInteger(0, bg, OBJPROP_YSIZE, 17 * PANEL_LINES + 12);
    ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, C'18,22,30');
    ObjectSetInteger(0, bg, OBJPROP_BORDER_TYPE, BORDER_FLAT);
@@ -978,7 +1152,12 @@ void UpdatePanel(void)
    PL(5,  StringFormat("Pool     : %.2f | Today booked +%.2f | recovered %.2f", Pool(), GGet(GS("DB"), 0.0), GGet(GS("DR"), 0.0)), clrLimeGreen);
    PL(6,  StringFormat("DD       : %.2f%% | Max DD %s", DDPct(), (InpMaxDD > 0.0 ? StringFormat("%.1f%%", InpMaxDD) : "OFF")),
           g_halted ? clrTomato : clrWhiteSmoke);
-   PL(7,  "Status   : " + (g_halted ? "HALTED (Max DD)" : (pauseMin > 0 ? StringFormat("spike pause %d min", pauseMin) : g_state)), clrSilver);
+   string stt = g_state;
+   if(pauseMin > 0)   stt = StringFormat("spike pause %d min", pauseMin);
+   if(g_foreign > 0)  stt = StringFormat("WARNING: %d trades of another DDRecovery chart here", g_foreign);
+   if(g_algoOff)      stt = "Algo Trading OFF - nothing sent";
+   if(g_halted)       stt = "HALTED (Max DD)";
+   PL(7,  "Status   : " + stt, (g_algoOff || g_halted || g_foreign > 0) ? clrTomato : clrSilver);
    PL(8,  (up < DBL_MAX)  ? StringFormat("Above    : %s %s (+%s)", upN, DoubleToString(up, _Digits), DoubleToString(up - px, _Digits)) : "Above    : -", clrSilver);
    PL(9,  (dn > -DBL_MAX) ? StringFormat("Below    : %s %s (-%s)", dnN, DoubleToString(dn, _Digits), DoubleToString(px - dn, _Digits)) : "Below    : -", clrSilver);
    PL(10, "Last     : " + g_last, clrSilver);
@@ -1061,7 +1240,6 @@ void OnTick(void)
   {
    DayCheck();
    ReadAll();
-   MaxDDCheck();
 
    //--- new M1 bar: trend, VWAP, zones, spike check, entry check queued
    datetime m1 = iTime(_Symbol, PERIOD_M1, 0);
@@ -1074,7 +1252,9 @@ void OnTick(void)
       if(h1 != 0 && h1 != g_lastH1 && BuildLevels()) { g_lastH1 = h1; CleanupGV(); }
       BuildAll();
       double rng = iHigh(_Symbol, PERIOD_M1, 1) - iLow(_Symbol, PERIOD_M1, 1);
-      if(g_atr1 > 0.0 && rng > SPIKE_ATR * g_atr1)
+      double ref = Buf(hATR_1, 2);                        // ATR before the spike candle
+      if(ref <= 0.0) ref = g_atr1;
+      if(ref > 0.0 && rng > SPIKE_ATR * ref)
         {
          g_pauseUntil = TimeCurrent() + PAUSE_SEC;
          g_last = StringFormat("spike %.2f (> %.1f x ATR) - new trades paused 15 min", rng, SPIKE_ATR);
@@ -1082,6 +1262,9 @@ void OnTick(void)
       g_pend = true;
      }
 
+   g_algoOff = (!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED));
+   if(g_algoOff) { UpdatePanel(); return; }                 // analysis and panel keep running
+   MaxDDCheck();
    if(!g_halted && Manage()) { ReadAll(); UpdatePanel(); return; }
    if(g_pend) { g_pend = false; TryEntry(); ReadAll(); }
    UpdatePanel();

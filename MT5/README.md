@@ -350,4 +350,8 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 - **Exits:** profit only, trend-based smart trail (wide in a strong trend, tight when it turns), group exit; no SL/TP
 - **Recovery:** 100% of every profit cuts the oldest losing trade on the symbol; first-last offset; scalp hedge after 2 ATR;
   DD partial hedge (60% of imbalance at 15% DD, trend side only); spike pause; day closes in profit
+- **v1.01 (check pass):** fresh scalps are never cut by the pool; daily pool (a day's booked P/L stays >= 0);
+  real deal results after commission; locked scalp+hedge pairs paid down in equal lots; trail starts at 0.25 ATR
+  when the trend turns and keeps at least 0.15 ATR; DD hedge only when this symbol is in loss; hedge link backed up
+  in the comment; 10 s wait after a rejected order; Algo Trading OFF and a second DDRecovery chart shown on the panel
 
