@@ -214,11 +214,12 @@ struct LevelSet     // stored levels
    int    n;
   };
 
-struct TLine        // sloped line: price = p0 + sl * (t - t0)
+struct TLine        // sloped line: price = p0 + sl * el, el = seconds into the forming candle (t0 = its open)
   {
    long   t0;
    double p0;
    double sl;       // price per second
+   int    tf;       // candle length in seconds (gaps never extend the line past one candle)
    int    w;
    int    ty;
    int    dr;
@@ -1245,10 +1246,11 @@ void AddLv(LevelSet &ls, const double p, const int w, const string nm, const int
    ls.n++;
   }
 
-void AddLine(LineSet &ln, const long t0, const double p0, const double sl, const int w, const int ty, const int dr, const string nm)
+void AddLine(LineSet &ln, const long t0, const int tf, const double p0, const double sl, const int w, const int ty, const int dr, const string nm)
   {
-   if(p0 <= 0.0 || ln.n >= LN_MAX) return;
+   if(p0 <= 0.0 || tf <= 0 || ln.n >= LN_MAX) return;
    ln.l[ln.n].t0 = t0;
+   ln.l[ln.n].tf = tf;
    ln.l[ln.n].p0 = p0;
    ln.l[ln.n].sl = sl;
    ln.l[ln.n].w  = MathMax(1, MathMin(5, w));
@@ -1256,6 +1258,16 @@ void AddLine(LineSet &ln, const long t0, const double p0, const double sl, const
    ln.l[ln.n].dr = dr;
    ln.l[ln.n].nm = nm;
    ln.n++;
+  }
+
+// Line value at time t. The line is built per candle, so a weekend / daily-break gap must not
+// stretch it: past one candle length the position inside the current candle is used instead.
+double LineAt(const TLine &ln, const datetime t)
+  {
+   long el = (long)t - ln.t0;
+   if(ln.tf > 0 && (el < 0 || el >= ln.tf)) el = (long)t % ln.tf;
+   if(el < 0) el = 0;
+   return ln.p0 + ln.sl * (double)el;
   }
 
 void AddHLOC(LevelSet &ls, const string tag, const double o, const double h, const double l, const double c, const int w)
@@ -1793,8 +1805,8 @@ void AddTL(LineSet &tl, const MqlRates &r[], const int n, const SwL &s, const do
         }
       if(touch < 2) continue;
       double v0 = pb + slb * (ib + 1);
-      if(brk < 0)       AddLine(tl, t0, v0, slb / tfSec, w + ((touch >= 3) ? 1 : 0), ZT_TL, dir, nm + ((dir > 0) ? " TL+" : " TL-"));
-      else if(brk <= 12) AddLine(tl, t0, v0, slb / tfSec, w, ZT_TL, -dir, nm + " TL broken");
+      if(brk < 0)       AddLine(tl, t0, tfSec, v0, slb / tfSec, w + ((touch >= 3) ? 1 : 0), ZT_TL, dir, nm + ((dir > 0) ? " TL+" : " TL-"));
+      else if(brk <= 12) AddLine(tl, t0, tfSec, v0, slb / tfSec, w, ZT_TL, -dir, nm + " TL broken");
      }
   }
 
@@ -1843,13 +1855,13 @@ void AddPatterns(LevelSet &fs, LineSet &pl, const MqlRates &r[], const int n, co
    else if(flatL && dH < -f) AddLv(fs, MathMin(pl0, pl1), 3, "TRI DESC", ZT_TRI, -1);
    else if(dH < -f && dL > f)                                   // symmetrical triangle / pennant
      {
-      AddLine(pl, t0, vH, sH / tfSec, 3, ZT_PAT, 1, "PAT SYM H");
-      AddLine(pl, t0, vL, sL / tfSec, 3, ZT_PAT, -1, "PAT SYM L");
+      AddLine(pl, t0, tfSec, vH, sH / tfSec, 3, ZT_PAT, 1, "PAT SYM H");
+      AddLine(pl, t0, tfSec, vL, sL / tfSec, 3, ZT_PAT, -1, "PAT SYM L");
      }
    else if(dH < -f && dL < -f)                                  // falling: wedge (converging) or bull flag / channel
-      AddLine(pl, t0, vH, sH / tfSec, (sH < sL) ? 3 : 2, ZT_PAT, 1, (sH < sL) ? "PAT FWEDGE" : "PAT FLAG+");
+      AddLine(pl, t0, tfSec, vH, sH / tfSec, (sH < sL) ? 3 : 2, ZT_PAT, 1, (sH < sL) ? "PAT FWEDGE" : "PAT FLAG+");
    else if(dH > f && dL > f)                                    // rising: wedge (converging) or bear flag / channel
-      AddLine(pl, t0, vL, sL / tfSec, (sL > sH) ? 3 : 2, ZT_PAT, -1, (sL > sH) ? "PAT RWEDGE" : "PAT FLAG-");
+      AddLine(pl, t0, tfSec, vL, sL / tfSec, (sL > sH) ? 3 : 2, ZT_PAT, -1, (sL > sH) ? "PAT RWEDGE" : "PAT FLAG-");
   }
 
 // Volume profile (tick volume) of [from, to): POC (+ HVN).
@@ -2144,9 +2156,9 @@ void BuildAll(ZoneSet &z, const LevelSet &ls, const LevelSet &fs, const LineSet 
    for(int i = 0; i < ls.n; i++) AddZ(z, ls.lv[i].p, ls.lv[i].w, ls.lv[i].nm, ls.lv[i].ty, ls.lv[i].dr, ls.lv[i].tc);
    for(int i = 0; i < fs.n; i++) AddZ(z, fs.lv[i].p, fs.lv[i].w, fs.lv[i].nm, fs.lv[i].ty, fs.lv[i].dr, fs.lv[i].tc);
    for(int i = 0; i < tl.n; i++)
-      AddZ(z, tl.l[i].p0 + tl.l[i].sl * (double)((long)t - tl.l[i].t0), tl.l[i].w, tl.l[i].nm, tl.l[i].ty, tl.l[i].dr, 2);
+      AddZ(z, LineAt(tl.l[i], t), tl.l[i].w, tl.l[i].nm, tl.l[i].ty, tl.l[i].dr, 2);
    for(int i = 0; i < pl.n; i++)
-      AddZ(z, pl.l[i].p0 + pl.l[i].sl * (double)((long)t - pl.l[i].t0), pl.l[i].w, pl.l[i].nm, pl.l[i].ty, pl.l[i].dr, 2);
+      AddZ(z, LineAt(pl.l[i], t), pl.l[i].w, pl.l[i].nm, pl.l[i].ty, pl.l[i].dr, 2);
    if(vwap > 0.0) AddZ(z, vwap, 2, "VWAP", ZT_VWAP, 0, 0);
    if(g_round > 0.0 && price > 0.0)
      {

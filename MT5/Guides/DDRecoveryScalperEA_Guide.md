@@ -212,6 +212,7 @@ EA load hone ke ~1 minute baad **background me** seekhta hai, phir **roz ek baar
 - DD hedge book hote hi turant phir khul sakta tha. **Fix:** 5 min cooldown.
 - DD hedge ke net lot me doosre DDRecovery chart ke trade bhi gine jate the. **Fix:** sirf apne + main EA ke.
 - Learning ka indicator data adhoora ho to chup-chaap retry. **Fix:** log me ek baar message.
+- H1 trendline / M15 pattern line weekend ya daily break ke baad seconds se aage khinch jati thi (galat level). **Fix:** line ab candle ke hisaab se chalti hai, gap ko nahi ginti.
 
 ---
 
