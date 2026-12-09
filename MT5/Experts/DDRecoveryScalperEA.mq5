@@ -95,7 +95,7 @@
 //     profit into the pool.
 //   * Spike pause: M1 candle > 3 x ATR(M1) -> no new scalps / shield; ends
 //     when volatility is normal again (min 5, max 15 min).
-//   * Day close: from 23:00 server no new scalps, winning scalps are booked.
+//   * Runs 24 hours: no daily stop. Only the news and spike pauses stop new scalps for a short time.
 //
 //  RISK: no stop-loss. Floating loss is capped only by Max DD (0 = off).
 //  Hedging account required. Nothing here guarantees profit - demo first.
@@ -132,7 +132,6 @@ input long   InpMagic        = 990200;  // Magic (shield / DD hedge = Magic+1) -
 #define PAUSE_SEC        900    // spike pause: at most 15 min ...
 #define PAUSE_MIN_SEC    300    // ... at least 5 min
 #define SPIKE_CALM       1.5    // volatility normal again: last 3 M1 ranges <= this x pre-spike ATR(M1)
-#define DAY_END_HOUR     23     // server hour: no new scalps, winners booked
 #define STRONG_GAP       1.0    // EMA21-EMA50 gap (x ATR M5) for a strong trend
 #define SLIPPAGE_PTS     500
 #define LV_MAX           300    // stored levels (slow or fast set)
@@ -2758,13 +2757,6 @@ double LotMult(const bool hp, const double p, const double ksd, const double hur
    return m;
   }
 
-bool DayEndWindow(void)
-  {
-   MqlDateTime t;
-   TimeToStruct(TimeCurrent(), t);
-   return (t.hour >= DAY_END_HOUR);
-  }
-
 void TryEntry(void)
   {
    if(g_halted)                      { g_state = "HALTED (Max DD)"; return; }
@@ -2772,7 +2764,6 @@ void TryEntry(void)
    if(TimeCurrent() < g_pauseUntil)  { g_state = "spike pause"; return; }
    string nw = "";
    if(NewsPhase(nw) > 0)             { g_state = "news pause"; return; }
-   if(DayEndWindow())                { g_state = "day close - no new scalps"; return; }
    string tags = "";
    bool   hp   = false;
    double x[NF];
@@ -2966,9 +2957,6 @@ void LearnScan(void)
          if(calm) L_pause = 0;
         }
       if(te < L_pause) continue;
-      MqlDateTime tm;
-      TimeToStruct(te, tm);
-      if(tm.hour >= DAY_END_HOUR) continue;                   // day close window: no new scalps
       if(!ReplayHTF(te, i) || L_dir == 0) continue;
       if(!((L_dir > 0) ? (k.close > k.open) : (k.close < k.open))) continue;
       if(rA1[i] <= 0.0) continue;
@@ -3509,15 +3497,6 @@ bool FirstLast(void)
    return Book(nw, "first-last");
   }
 
-// From 23:00 server: winning scalps are booked (day closes in profit).
-bool DayEndBook(void)
-  {
-   if(!DayEndWindow()) return false;
-   for(int i = 0; i < g_n; i++)
-      if(g_p[i].kind == 1 && g_p[i].hIdx < 0 && g_p[i].money > 0.0 && g_p[i].dist > 0.0) return BookScalp(i, "day close");
-   return false;
-  }
-
 // A high-impact news is due: winning scalps are booked before it.
 bool NewsBook(void)
   {
@@ -3538,7 +3517,6 @@ bool Manage(void)
    if(OpenShield())  return true;
    if(ScalpTrails()) return true;
    if(FirstLast())   return true;
-   if(DayEndBook())  return true;
    if(NewsBook())    return true;
    return false;
   }

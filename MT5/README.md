@@ -369,4 +369,5 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
   SQZ, FIB, BOS, CISD, RSITL, MAX, PAT, TRI, TBS, CDL (grouped candles), WK, CP, FO, 3D, ABS, HTF and more (36 tags,
   none of them a condition); AI on 71 features (kill zones, macros, SMT, premium / discount, OHLC phase, D1 trend);
   fixes: no stale entry after Algo Trading OFF, shield cooldown, foreign trades out of the shield sum
+- **24 hours:** the 23:00 day close (no new scalps, winners booked) is removed; only news / spike pauses stop new scalps
 
