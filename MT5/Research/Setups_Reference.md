@@ -311,4 +311,8 @@ M5/M15 FVG + order block confluence, daily VWAP pullback, RSI divergence / volum
 5X = strong trend + W-or-bigger level + rejection/sweep. Panel on chart (trend, trail mode, scalps, pool,
 main basket, DD hedge, pause, nearest levels, last action). 4 symbols (XAU, BTC, ETH, USOUSD), one chart each,
 recovers that symbol's main EA trades; presets magic 990100 / 990200 / 990300 / 990400.
+**Fast recovery + day close (user):** every booked profit cuts the oldest loser on the same tick (min-lot cuts
+allowed); First-Last keeps 20% net, 80% cuts the loss. Day close in profit: all closes are profit-only (trail,
+group, pool-paid cuts), so booked day P/L never goes negative (except Max DD); from 23:00 server no new scalps,
+profitable positions booked and fed to recovery. Panel: "Today: +$X booked, $Y loss recovered".
 **Status (19):** plan final, EA "banao" bolne pe banega.
