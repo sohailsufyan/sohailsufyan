@@ -155,7 +155,8 @@ EA load hone ke ~1 minute baad **background me** seekhta hai, phir **roz ek baar
 - **ONNX (optional):** `python MT5\Python\DDR_TrainONNX.py` (pip: `numpy pandas scikit-learn skl2onnx onnx`).
   Script ab features khud ginta hai (71). **Purana v1.02 ONNX model (25 features) v1.03 me nahi chalega** – script dobara
   chalao, warna EA khud built-in AI pe chalta hai (log me message aata hai).
-  **v1.04:** feature 17 ab spread nahi, volatility ratio hai → v1.04 ki pehli learning ke baad script **dobara chalao**.
+  **v1.04:** feature 17 ab spread nahi, volatility ratio hai. EA ab `<symbol>_v104_samples.csv` likhta hai aur sirf
+  `<symbol>_v104_model.onnx` load karta hai (purana model apne aap ignore). v1.04 ki pehli learning ke baad script **dobara chalao**.
 
 ## 6. Lot ka faisla (trade kabhi block nahi – sirf lot)
 1. **Kelly:** f = p − (1 − p) / (W / L)

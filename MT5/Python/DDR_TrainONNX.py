@@ -6,7 +6,9 @@ The EA replays its own setups every day and saves the signals to
     <MT5 Common folder>\\Files\\DDR\\<symbol>_samples.csv
 (f0 .. fN features + label: 1 = the trail would start before a hedge).
 The number of features is read from the file (v1.03: 71), so the same
-script works for every EA version.
+script works for every EA version. v1.04 writes <symbol>_v104_samples.csv
+(feature 17 is now the volatility ratio) -> <symbol>_v104_model.onnx is
+saved and only that one is loaded by v1.04 (an older model is ignored).
 
 This script trains a gradient-boosting model per symbol and saves
     <MT5 Common folder>\\Files\\DDR\\<symbol>_model.onnx

@@ -1346,7 +1346,7 @@ void ReadAll(void)
         {
          p.anch = GlobalVariableCheck(GK("A", tk));
          if(GlobalVariableCheck(GK("D", tk))) p.dpar = (ulong)GlobalVariableGet(GK("D", tk));
-         else if(StringFind(cm, "DDRD") == 0 && StringLen(cm) > 4)       // GV lost: link from the leg comment
+         else if(!p.anch && StringFind(cm, "DDRD") == 0 && StringLen(cm) > 4)   // GV lost: link from the leg comment
            {
             p.dpar = (ulong)StringToInteger(StringSubstr(cm, 4));
             if(p.dpar > 0) GSet(GK("D", tk), (double)p.dpar);
@@ -3516,7 +3516,7 @@ void LrValidate(void)
 void OnnxTryLoad(void)
   {
    if(g_onnx != INVALID_HANDLE) { OnnxRelease(g_onnx); g_onnx = INVALID_HANDLE; }
-   string f = "DDR\\" + SymSafe() + "_model.onnx";
+   string f = "DDR\\" + SymSafe() + "_v104_model.onnx";            // v1.04 features (f17 = volatility ratio)
    if(!FileIsExist(f, FILE_COMMON)) return;
    long h = OnnxCreate(f, ONNX_COMMON_FOLDER);
    if(h == INVALID_HANDLE)
@@ -3570,7 +3570,7 @@ void LearnCommit(void)
    if(!MQLInfoInteger(MQL_TESTER) && S_n > 0)
      {
       FolderCreate("DDR", FILE_COMMON);
-      E_h = FileOpen("DDR\\" + SymSafe() + "_samples.csv", FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON);
+      E_h = FileOpen("DDR\\" + SymSafe() + "_v104_samples.csv", FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON);
       if(E_h != INVALID_HANDLE)
         {
          string hd = "";
@@ -4089,11 +4089,11 @@ bool BookGroup(void)
      {
       if(n == 0) { GSet(GS("GX"), 0.0); return false; }
       bool any = false;
-      for(int pass = 0; pass < 2; pass++)                                 // losers first, then winners
-         for(int i = 0; i < g_n; i++)
-           {
+      for(int pass = 0; pass < 2; pass++)                                 // winners first, then losers: the pool
+         for(int i = 0; i < g_n; i++)                                     // (never below 0) must hold the profit
+           {                                                              // before a loss is taken out of it
             if(g_p[i].kind != 1 && g_p[i].kind != 2) continue;
-            if((pass == 0) != (g_p[i].money < 0.0)) continue;
+            if((pass == 0) != (g_p[i].money >= 0.0)) continue;
             bool ok = (g_p[i].kind == 1) ? BookScalp(i, "group profit") : Book(i, "group profit");
             if(ok) any = true;
            }
@@ -4167,6 +4167,9 @@ bool AutoDCA(void)
       double against = (d > 0) ? g_p[i].open - bid : ask - g_p[i].open;
       double lv      = DcaLevelDist(d, g_p[i].open, hd, dn, g_atr5, g_Z);
       if(against < lv || against >= hd) continue;
+      double gap = DBL_MAX;                                               // move since the deepest leg
+      for(int j = 0; j < g_n; j++) if(g_p[j].par == i) gap = MathMin(gap, -g_p[j].dist);
+      if(gap < 0.15 * hd) continue;                                       // legs never bunch at one price
       double lot = MathMax(FloorLot(InpLot * VolFactor(g_vr)), mn);
       g_newPar = tk;
       bool ok = SendSplit(InpMagic, d, lot, "DDRD" + IntegerToString((long)tk), true);
