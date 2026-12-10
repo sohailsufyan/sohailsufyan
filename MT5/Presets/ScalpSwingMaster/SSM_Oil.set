@@ -1,0 +1,10 @@
+; ScalpSwingMasterEA v1.00 - USOUSD (US Oil) chart (main EA). DDRecoveryScalperEA v1.05 runs on a 2nd chart of the same symbol.
+; Magic number is automatic (from the symbol name, shown on the panel). Telegram token / chat ID: type them in the Inputs tab. Oil: check the broker's contract size (often 1 lot = 1000 barrels).
+InpScalpLot=1.00
+InpSwingLot=1.00
+InpHighProbMult=5.0
+InpStrongDcaMult=2.0
+InpMaxDD=0.0
+InpMode=0
+InpDayTarget=3.0
+InpCompound=false

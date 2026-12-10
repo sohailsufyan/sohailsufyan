@@ -5,11 +5,27 @@
 //+------------------------------------------------------------------+
 //
 //  WHAT IT IS
-//   Runs on its OWN chart next to the main EA (SMCTrendHedgeEA) on the
+//   Runs on its OWN chart next to the main EA (ScalpSwingMasterEA) on the
 //   same symbol. It scalps the trend and every profit it books goes into a
 //   recovery pool that closes the OLDEST losing trade on this symbol (main
 //   EA trades included) piece by piece. No SL, no TP: exits are only in
 //   profit (smart trail, group exit, pool-paid cuts).
+//
+//  WITH ScalpSwingMasterEA (v1.05) - the main EA, on a second chart of the same symbol
+//   * Heartbeat: each EA writes a terminal global variable every 5 s (XHB_DDR_<symbol> /
+//     XHB_SSM_<symbol>). The main EA warns when this EA is missing; this panel shows the main EA.
+//   * While the main EA runs, First-Last is OFF (the main EA books its own trades). The pool
+//     still cuts the oldest losing trade on the symbol, the main EA's trades included.
+//   * Busy lock: while one EA closes a group / basket, the other sends no new trade, no DCA leg
+//     and no pool cut (XBUSY_<EA>_<symbol>, at most 2 min). Hedges, shield and trails never wait.
+//   * Both EAs together: at most one new entry per M1 candle and direction (XENT_) and one DCA
+//     leg per M1 candle (XDCA_), claimed atomically - the two never stack entries on one candle.
+//   * Main EA not running: everything works as in v1.04 (First-Last on).
+//  v1.05 safety: a hedge just sent is not sent again while the trade list lags (10 s); a hedge
+//   closed by hand / stop-out anchors its scalp (no instant re-hedge); partial fills are counted
+//   with the real volume; per-trade values are deleted only when the history shows the trade
+//   closed (terminal start); Max DD keeps closing until every trade of this EA is gone; an
+//   account switch resets the pool / day; global variables are written to disk every minute.
 //
 //  INPUTS (only these - everything else is managed inside)
 //   Lot, High-probability multiplier (5X), Max DD % (0 = off), Magic.
@@ -131,8 +147,8 @@
 //  Hedging account required. Nothing here guarantees profit - demo first.
 //+------------------------------------------------------------------+
 #property copyright "DDRecoveryScalperEA"
-#property version   "1.04"
-#property description "Trend scalper on its own chart: profit-only trend-score trailing, group profit, auto DCA, GARCH + Cornish-Fisher maths hedge, survival shield (shock / margin / ladder), profits pay down the oldest losing trades. Kalman / Hurst / Kelly, price-action zones, self-learning AI lot sizing."
+#property version   "1.05"
+#property description "Trend scalper on its own chart: profit-only trend-score trailing, group profit, auto DCA, GARCH + Cornish-Fisher maths hedge, survival shield (shock / margin / ladder), profits pay down the oldest losing trades. Kalman / Hurst / Kelly, price-action zones, self-learning AI lot sizing. Works with ScalpSwingMasterEA (heartbeat, busy lock, shared candle claims)."
 
 #include <Trade/Trade.mqh>
 
@@ -196,7 +212,12 @@ input long   InpMagic        = 990200;  // Magic (shield / DD hedge = Magic+1) -
 #define ALL_MAX          640    // all zones of one candle
 #define LN_MAX           16     // trendlines / pattern lines
 #define SW_MAX           60     // swings kept per timeframe
-#define PANEL_LINES      20
+#define PANEL_LINES      21
+//--- v1.05: with ScalpSwingMasterEA (main EA) on the same symbol
+#define HB_SEC           5      // heartbeat written every 5 s ...
+#define HB_STALE         30     // ... older than 30 s = that EA is off
+#define HG_WAIT          10     // a hedge just sent may need a few seconds to show in the trade list
+#define BUSY_BX_SEC      15     // busy lock while a basket closes
 //--- maths
 #define KAL_LAMBDA       0.0003 // Kalman local-linear-trend: process / measurement noise
 #define KAL_DIR          0.17   // |slope| >= this x ATR(M1) per candle = Kalman direction
@@ -467,6 +488,19 @@ double   g_cVal[];
 datetime g_sendCool = 0;                 // after a rejected order
 ulong    g_coolTk = 0;                   // after a rejected close of this ticket
 datetime g_coolUntil = 0;
+//--- v1.05
+double   g_doneVol = 0;                  // lots the last close really dealt (partial fill)
+int      g_ssmN = 0;                     // ScalpSwingMasterEA trades on this symbol (panel)
+bool     g_ddClose = false;              // Max DD: still closing this EA's trades
+uint     g_hbLast = 0;                   // last heartbeat (GetTickCount)
+long     g_acc = 0;                      // account login last checked
+datetime g_hedgeCool  = 0;               // after a rejected hedge / shield (short wait)
+datetime g_dirCool[2] = {0, 0};          // "long only" / "short only" answers: that side waits
+datetime g_closeCool  = 0;               // market closed / disabled / too many requests: every close waits a moment
+string   g_tradeWhy   = "";              // why nothing can be sent now (panel)
+string   g_brokerMsg  = "";              // last broker refusal / symbol rule (panel)
+datetime g_brokerT    = 0;
+bool     g_sessKnown  = true;            // the symbol lists trade sessions
 
 //--- news
 datetime g_nwT[];                        // high-impact news times (server) and names
@@ -575,6 +609,12 @@ double Sgn(const double v) { return (v > 0.0) ? 1.0 : ((v < 0.0) ? -1.0 : 0.0); 
 
 long DayNum(const datetime t) { return (long)t / 86400; }
 
+double VStep(void)
+  {
+   double st = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   return (st > 0.0) ? st : 0.01;
+  }
+
 int LotDigits(void)
   {
    double st = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
@@ -604,6 +644,41 @@ double Pool(void)                { return GGet(GS("POOL"), 0.0); }
 void   PoolAdd(const double m)   { GSet(GS("POOL"), MathMax(0.0, Pool() + m)); }
 void   DayAdd(const string k, const double m) { GSet(GS(k), GGet(GS(k), 0.0) + m); }
 bool   GroupClosing(void)        { return (GGet(GS("GX"), 0.0) > (double)TimeCurrent()); }   // group profit close running
+
+//--- shared with ScalpSwingMasterEA v1.00 (the same names are used there)
+string XHb(const string who)   { return "XHB_" + who + "_" + _Symbol; }          // heartbeat (TimeGMT: no DST jump)
+string XBusy(const string who) { return "XBUSY_" + who + "_" + _Symbol; }        // busy until (server time)
+string XEnt(const int dir)     { return "XENT_" + _Symbol + ((dir > 0) ? "_B" : "_S"); }   // last M1 candle with a new entry
+string XDca(void)              { return "XDCA_" + _Symbol; }                     // last M1 candle with a DCA leg
+
+// Atomic claim of the current M1 candle in a shared key: true only for the first EA (GlobalVariableSetOnCondition).
+bool ClaimCandle(const string k)
+  {
+   double t = (double)iTime(_Symbol, PERIOD_M1, 0);
+   if(t <= 0.0) return false;
+   if(!GlobalVariableCheck(k)) GlobalVariableSet(k, 0.0);
+   double cur = GlobalVariableGet(k);
+   if(cur >= t) return false;
+   return GlobalVariableSetOnCondition(k, t, cur);
+  }
+
+bool CandleTaken(const string k) { return (GGet(k, 0.0) >= (double)iTime(_Symbol, PERIOD_M1, 0)); }
+
+// The main EA (ScalpSwingMasterEA) runs on this symbol: its heartbeat is fresh (live only).
+bool SsmAlive(void)
+  {
+   if(MQLInfoInteger(MQL_TESTER)) return false;
+   double hb = GGet(XHb("SSM"), 0.0);
+   return (hb > 0.0 && (double)TimeGMT() - hb <= HB_STALE);
+  }
+
+bool SsmBusy(void) { return (GGet(XBusy("SSM"), 0.0) > (double)TimeCurrent()); }   // the main EA closes a group / basket
+
+void SetBusy(const int sec)
+  {
+   double u = (double)(TimeCurrent() + sec);
+   if(u > GGet(XBusy("DDR"), 0.0)) GSet(XBusy("DDR"), u);
+  }
 
 // Symbol name usable as a file name.
 string SymSafe(void)
@@ -641,17 +716,43 @@ int ClosedShiftS(const string sym, const ENUM_TIMEFRAMES tf, const datetime t)
 int ClosedShift(const ENUM_TIMEFRAMES tf, const datetime t) { return ClosedShiftS(_Symbol, tf, t); }
 
 // Per-trade GVs: P trail peak, H hedge -> scalp, A anchor, D DCA leg -> basket, HD hedge distance,
-// BP basket peak, BX basket closing, DT last DCA time, DN DCA legs opened, SP shield half booked.
-#define GV_TAGS 10
-string   GVT[GV_TAGS] = {"P", "H", "A", "D", "HD", "BP", "BX", "DT", "DN", "SP"};
+// BP basket peak, BX basket closing, DT last DCA time, DN DCA legs opened, SP shield half booked,
+// HG time its hedge was sent (v1.05: no second hedge while the trade list lags).
+#define GV_TAGS 11
+string   GVT[GV_TAGS] = {"P", "H", "A", "D", "HD", "BP", "BX", "DT", "DN", "SP", "HG"};
 
 void DelGV(const ulong tk)
   {
    for(int t = 0; t < GV_TAGS; t++) GlobalVariableDel(GK(GVT[t], tk));
   }
 
+// Another account on this terminal: the pool, day, group and shield values of the old account are not used here.
+void AccCheck(void)
+  {
+   long lg = AccountInfoInteger(ACCOUNT_LOGIN);
+   if(lg <= 0 || lg == g_acc) return;
+   g_acc = lg;
+   double was = GGet(GS("ACC"), 0.0);
+   if(was > 0.0 && was != (double)lg)
+     {
+      GSet(GS("POOL"), 0.0);
+      GSet(GS("DAY"), 0.0);                                   // -> DayCheck starts a new day (booked / recovered 0)
+      GlobalVariableDel(GS("GX"));
+      GSet(GS("GPK"), 0.0);
+      GSet(GS("GPN"), 0.0);
+      GSet(GS("SHN"), 0.0);
+      GSet(GS("SHC"), 0.0);
+      GSet(GS("SHK"), 0.0);
+      GSet(GS("SHP"), 0.0);
+      PrintFormat("Account changed (%I64d -> %I64d): pool, day, group and shield values reset.", (long)was, lg);
+     }
+   GSet(GS("ACC"), (double)lg);
+  }
+
 void DayCheck(void)
   {
+   AccCheck();
+   if(TimeCurrent() < D'2020.01.01') return;                  // server time not known yet (terminal start)
    MqlDateTime t;
    TimeToStruct(TimeCurrent(), t);
    double id = t.year * 1000.0 + t.day_of_year;
@@ -671,17 +772,55 @@ void DayCheck(void)
      }
   }
 
+// Position tk is closed: not in the trade list AND its history shows as many lots out as in. At terminal start the
+// trade list can still be empty - then the history decides (no history yet -> kept).
+bool TkClosed(const ulong tk)
+  {
+   if(tk == 0) return true;
+   if(PositionSelectByTicket(tk) || !HistorySelectByPosition((long)tk)) return false;
+   double vin = 0.0, vout = 0.0;
+   int    n   = HistoryDealsTotal();
+   for(int i = 0; i < n; i++)
+     {
+      ulong d = HistoryDealGetTicket(i);
+      if(d == 0) continue;
+      ENUM_DEAL_ENTRY e = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(d, DEAL_ENTRY);
+      double          v = HistoryDealGetDouble(d, DEAL_VOLUME);
+      if(e == DEAL_ENTRY_IN) vin += v;
+      else if(e == DEAL_ENTRY_OUT || e == DEAL_ENTRY_OUT_BY) vout += v;
+     }
+   return (vin > 0.0 && vout >= vin - 1e-8);
+  }
+
+// Per-trade values of closed positions are removed (each ticket checked once per run).
 void CleanupGV(void)
   {
-   for(int t = 0; t < GV_TAGS; t++)
+   string base = "DDR_" + IntegerToString(InpMagic) + "_";
+   ulong  seen[];
+   bool   gone[];
+   int    ns = 0;
+   for(int i = GlobalVariablesTotal() - 1; i >= 0; i--)
      {
-      string pre = "DDR_" + IntegerToString(InpMagic) + "_" + GVT[t] + "_";
-      for(int i = GlobalVariablesTotal() - 1; i >= 0; i--)
+      string nm = GlobalVariableName(i);
+      if(StringFind(nm, base) != 0) continue;
+      for(int t = 0; t < GV_TAGS; t++)
         {
-         string nm = GlobalVariableName(i);
+         string pre = base + GVT[t] + "_";
          if(StringFind(nm, pre) != 0) continue;
          ulong tk = (ulong)StringToInteger(StringSubstr(nm, StringLen(pre)));
-         if(!PositionSelectByTicket(tk)) GlobalVariableDel(nm);
+         int   k  = -1;
+         for(int j = 0; j < ns; j++) if(seen[j] == tk) { k = j; break; }
+         if(k < 0)
+           {
+            ArrayResize(seen, ns + 1);
+            ArrayResize(gone, ns + 1);
+            seen[ns] = tk;
+            gone[ns] = TkClosed(tk);
+            k = ns;
+            ns++;
+           }
+         if(gone[k]) GlobalVariableDel(nm);
+         break;
         }
      }
   }
@@ -1220,6 +1359,131 @@ void LiveResult(const ulong tk, const int y)
 //+------------------------------------------------------------------+
 //| Orders                                                           |
 //+------------------------------------------------------------------+
+// Terminal / EA / account permissions. why = the reason when nothing can be sent.
+bool PermOk(string &why)
+  {
+   why = "";
+   if(!MQLInfoInteger(MQL_TESTER) && !TerminalInfoInteger(TERMINAL_CONNECTED)) { why = "terminal not connected to the broker"; return false; }
+   if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED)) { why = "Algo Trading button is OFF"; return false; }
+   if(!MQLInfoInteger(MQL_TRADE_ALLOWED))           { why = "Allow Algo Trading is OFF in this EA's settings"; return false; }
+   if(!AccountInfoInteger(ACCOUNT_TRADE_ALLOWED))   { why = "trading not allowed on this account (investor password?)"; return false; }
+   if(!AccountInfoInteger(ACCOUNT_TRADE_EXPERT))    { why = "the broker does not allow EA trading on this account"; return false; }
+   return true;
+  }
+
+void BrokerMsg(const string m) { g_brokerMsg = m; g_brokerT = TimeCurrent(); }
+
+// Seconds since midnight of the session bounds (24:00 = 86400).
+void SessBounds(const datetime f, const datetime t, long &a, long &b)
+  {
+   a = (long)f % 86400;
+   b = (long)t % 86400;
+   if(b == 0) b = 86400;
+  }
+
+void SessInit(void)
+  {
+   int cnt = 0;
+   datetime f = 0, t = 0;
+   for(int d = 0; d < 7; d++)
+      for(uint i = 0; i < 10; i++)
+        {
+         if(!SymbolInfoSessionTrade(_Symbol, (ENUM_DAY_OF_WEEK)d, i, f, t)) break;
+         cnt++;
+        }
+   g_sessKnown = (cnt > 0);
+  }
+
+// Inside a trade session of the symbol now (server time)? No sessions listed at all = not known = yes.
+bool InSession(void)
+  {
+   if(!g_sessKnown) return true;
+   datetime now = MQLInfoInteger(MQL_TESTER) ? TimeCurrent() : TimeTradeServer();
+   MqlDateTime t;
+   TimeToStruct(now, t);
+   long sec = t.hour * 3600 + t.min * 60 + t.sec;
+   datetime f = 0, to = 0;
+   for(uint i = 0; i < 10; i++)
+     {
+      if(!SymbolInfoSessionTrade(_Symbol, (ENUM_DAY_OF_WEEK)t.day_of_week, i, f, to)) break;
+      long a = 0, b = 0;
+      SessBounds(f, to, a, b);
+      if(a < b ? (sec >= a && sec < b) : (sec >= a || sec < b)) return true;
+     }
+   return false;
+  }
+
+// The symbol takes a NEW position in direction dir now: trade mode, market orders, session.
+bool SymOpenOk(const int dir, string &why)
+  {
+   long m = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_MODE);
+   if(m == SYMBOL_TRADE_MODE_DISABLED)             { why = "symbol trading disabled by the broker"; return false; }
+   if(m == SYMBOL_TRADE_MODE_CLOSEONLY)            { why = "symbol is close-only"; return false; }
+   if(m == SYMBOL_TRADE_MODE_LONGONLY && dir < 0)  { why = "symbol is long-only (no sell / sell hedge)"; return false; }
+   if(m == SYMBOL_TRADE_MODE_SHORTONLY && dir > 0) { why = "symbol is short-only (no buy / buy hedge)"; return false; }
+   if((SymbolInfoInteger(_Symbol, SYMBOL_ORDER_MODE) & SYMBOL_ORDER_MARKET) == 0) { why = "market orders not allowed on this symbol"; return false; }
+   if(!InSession())                                { why = "market closed (outside the symbol's trade session)"; return false; }
+   return true;
+  }
+
+// The symbol takes a close now.
+bool SymCloseOk(string &why)
+  {
+   if(SymbolInfoInteger(_Symbol, SYMBOL_TRADE_MODE) == SYMBOL_TRADE_MODE_DISABLED) { why = "symbol trading disabled by the broker"; return false; }
+   if(!InSession()) { why = "market closed (outside the symbol's trade session)"; return false; }
+   return true;
+  }
+
+// Wait (seconds) after a rejected request, by its retcode: no request storm, no hammering of a broker rule.
+int RcCool(const uint rc)
+  {
+   switch(rc)
+     {
+      case TRADE_RETCODE_REQUOTE:
+      case TRADE_RETCODE_PRICE_CHANGED:
+      case TRADE_RETCODE_PRICE_OFF:
+      case TRADE_RETCODE_INVALID_CLOSE_VOLUME: return 2;
+      case TRADE_RETCODE_TIMEOUT:
+      case TRADE_RETCODE_CONNECTION:
+      case TRADE_RETCODE_LOCKED:
+      case TRADE_RETCODE_FROZEN:
+      case TRADE_RETCODE_CLOSE_ORDER_EXIST:  return 5;
+      case TRADE_RETCODE_TOO_MANY_REQUESTS:  return 30;
+      case TRADE_RETCODE_NO_MONEY:
+      case TRADE_RETCODE_MARKET_CLOSED:
+      case TRADE_RETCODE_TRADE_DISABLED:
+      case TRADE_RETCODE_SERVER_DISABLES_AT:
+      case TRADE_RETCODE_CLIENT_DISABLES_AT: return 60;
+      case TRADE_RETCODE_INVALID_VOLUME:
+      case TRADE_RETCODE_LIMIT_VOLUME:
+      case TRADE_RETCODE_LIMIT_ORDERS:
+      case TRADE_RETCODE_LIMIT_POSITIONS:    return 120;
+      case TRADE_RETCODE_ONLY_REAL:
+      case TRADE_RETCODE_INVALID_ORDER:
+      case TRADE_RETCODE_LONG_ONLY:
+      case TRADE_RETCODE_SHORT_ONLY:
+      case TRADE_RETCODE_CLOSE_ONLY:
+      case TRADE_RETCODE_FIFO_CLOSE:
+      case TRADE_RETCODE_HEDGE_PROHIBITED:   return 600;
+     }
+   return FAIL_COOL_SEC;
+  }
+
+// A close was refused: that ticket waits (by the retcode); market closed / disabled / too many requests / no
+// connection -> every close waits a moment too (no request storm).
+void CloseFail(const ulong tk, const string what)
+  {
+   uint rc   = trade.ResultRetcode();
+   int  cool = RcCool(rc);
+   g_coolTk    = tk;
+   g_coolUntil = TimeCurrent() + cool;
+   if(rc == TRADE_RETCODE_MARKET_CLOSED || rc == TRADE_RETCODE_TRADE_DISABLED || rc == TRADE_RETCODE_SERVER_DISABLES_AT ||
+      rc == TRADE_RETCODE_CLIENT_DISABLES_AT || rc == TRADE_RETCODE_TOO_MANY_REQUESTS || rc == TRADE_RETCODE_CONNECTION)
+      g_closeCool = TimeCurrent() + ((cool < 60) ? cool : 60);
+   BrokerMsg(StringFormat("%s failed: %u %s (waits %d s)", what, rc, trade.ResultRetcodeDescription(), cool));
+   Print(g_brokerMsg);
+  }
+
 bool OkRc(void)
   {
    uint rc = trade.ResultRetcode();
@@ -1230,22 +1494,37 @@ bool OkRc(void)
 // Hedges skip the margin pre-check (a hedge needs less margin; the broker decides).
 ulong SendOne(const long magic, const int dir, const double vol, const string cmt, const bool chkMargin)
   {
-   if(TimeCurrent() < g_sendCool) return 0;
+   datetime now   = TimeCurrent();
+   int      s     = (dir > 0) ? 0 : 1;
+   bool     hedge = !chkMargin;                               // hedge / shield: short waits after a refusal
+   if(now < (hedge ? g_hedgeCool : g_sendCool) || now < g_dirCool[s]) return 0;
+   string why = "";
+   if(!SymOpenOk(dir, why)) { BrokerMsg(why); return 0; }    // nothing sent: the broker would refuse it
    double price = (dir > 0) ? Ask() : Bid(), margin = 0.0;
+   if(price <= 0.0 || vol <= 0.0) return 0;
    ENUM_ORDER_TYPE ot = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    if(chkMargin && (!OrderCalcMargin(ot, _Symbol, vol, price, margin) || margin > AccountInfoDouble(ACCOUNT_MARGIN_FREE)))
      {
-      PrintFormat("Not enough free margin for %.2f lots - skipped.", vol);
+      BrokerMsg(StringFormat("not enough free margin for %.2f lots - new scalp / DCA skipped", vol));
+      Print(g_brokerMsg);
+      g_sendCool = now + 30;
       return 0;
      }
    trade.SetExpertMagicNumber((ulong)magic);
    bool ok = (dir > 0) ? trade.Buy(vol, _Symbol, 0.0, 0.0, 0.0, cmt) : trade.Sell(vol, _Symbol, 0.0, 0.0, 0.0, cmt);
    if(!ok || !OkRc())
      {
-      PrintFormat("%s %.2f failed: %u %s", (dir > 0 ? "Buy" : "Sell"), vol, trade.ResultRetcode(), trade.ResultRetcodeDescription());
-      g_sendCool = TimeCurrent() + FAIL_COOL_SEC;
+      uint rc   = trade.ResultRetcode();
+      int  cool = RcCool(rc);
+      if(rc == TRADE_RETCODE_LONG_ONLY || rc == TRADE_RETCODE_SHORT_ONLY) g_dirCool[s] = now + cool;
+      else if(hedge) g_hedgeCool = now + ((cool >= 60) ? cool : ((cool < 5) ? cool : 5));
+      else           g_sendCool  = now + cool;
+      BrokerMsg(StringFormat("%s %s %.2f failed: %u %s (waits %d s)", (hedge ? "hedge" : "order"), (dir > 0 ? "BUY" : "SELL"), vol, rc,
+                             trade.ResultRetcodeDescription(), cool));
+      Print(g_brokerMsg);
       return 0;
      }
+   g_brokerMsg = "";
    ulong deal = trade.ResultDeal();           // position ticket from the deal, order ticket as fallback
    if(deal > 0 && HistoryDealSelect(deal))
      {
@@ -1279,25 +1558,31 @@ bool SendSplit(const long magic, const int dir, const double lot, const string c
 
 bool CloseFull(const ulong tk, const string why)
   {
+   if(TimeCurrent() < g_closeCool) return false;
+   string sw = "";
+   if(!SymCloseOk(sw)) { BrokerMsg(sw); return false; }       // nothing sent: the broker would refuse it
    bool ok = trade.PositionClose(tk, (ulong)SLIPPAGE_PTS);
    if(!ok || !OkRc())
      {
-      PrintFormat("Close #%I64u (%s) failed: %u %s", tk, why, trade.ResultRetcode(), trade.ResultRetcodeDescription());
-      g_coolTk = tk; g_coolUntil = TimeCurrent() + FAIL_COOL_SEC;
+      CloseFail(tk, StringFormat("Close #%I64u (%s)", tk, why));
       return false;
      }
+   g_brokerMsg = "";
    return true;
   }
 
 bool ClosePart(const ulong tk, const double v, const string why)
   {
+   if(TimeCurrent() < g_closeCool) return false;
+   string sw = "";
+   if(!SymCloseOk(sw)) { BrokerMsg(sw); return false; }
    bool ok = trade.PositionClosePartial(tk, v, (ulong)SLIPPAGE_PTS);
    if(!ok || !OkRc())
      {
-      PrintFormat("Partial close #%I64u %.2f (%s) failed: %u %s", tk, v, why, trade.ResultRetcode(), trade.ResultRetcodeDescription());
-      g_coolTk = tk; g_coolUntil = TimeCurrent() + FAIL_COOL_SEC;
+      CloseFail(tk, StringFormat("Partial close #%I64u %.2f (%s)", tk, v, why));
       return false;
      }
+   g_brokerMsg = "";
    return true;
   }
 
@@ -1308,9 +1593,11 @@ void ReadAll(void)
   {
    g_n = 0;
    g_foreign = 0;
-   ArrayResize(g_p, PositionsTotal());
+   g_ssmN = 0;
+   int tot = PositionsTotal();                                // read once: the list can change during the loop
+   ArrayResize(g_p, tot);
    double bid = Bid(), ask = Ask();
-   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   for(int i = tot - 1; i >= 0; i--)
      {
       ulong tk = PositionGetTicket(i);
       if(tk == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
@@ -1341,6 +1628,7 @@ void ReadAll(void)
       else if(p.mg == InpMagic + 1) p.kind = 3;
       else if(StringFind(cm, "DDR") == 0) { p.kind = -1; g_foreign++; }   // another DDRecovery chart
       else                          p.kind = 0;
+      if(p.kind == 0 && StringFind(cm, "SSM") == 0) g_ssmN++;             // opened by ScalpSwingMasterEA
       if(p.kind == 2) p.parent = (ulong)GlobalVariableGet(GK("H", tk));
       if(p.kind == 1)
         {
@@ -1385,6 +1673,18 @@ void ReadAll(void)
          continue;
         }
       g_p[o].hIdx = i;
+     }
+   //--- v1.05: a scalp whose hedge was sent but is gone (closed by hand / stop-out) -> anchored here, so it is not
+   //    hedged again at once (its next hedge needs a fresh move from the anchor). A hedge just sent is waited for.
+   double sv = (double)TimeCurrent();
+   for(int i = 0; i < g_n; i++)
+     {
+      if(g_p[i].kind != 1 || g_p[i].hIdx >= 0) continue;
+      string hk = GK("HG", g_p[i].tk);
+      double hg = GGet(hk, 0.0);
+      if(hg <= 0.0 || sv - hg < HG_WAIT) continue;
+      GlobalVariableDel(hk);
+      if(!g_p[i].anch) { GSet(GK("A", g_p[i].tk), (g_p[i].dir > 0) ? bid : ask); g_p[i].anch = true; }
      }
    //--- DCA baskets: leg -> its first scalp. An orphan leg (basket scalp gone) becomes a normal scalp,
    //    anchored at the current price (its own hedge distance from here, the pool can cut it).
@@ -3201,6 +3501,7 @@ void TryEntry(void)
    if(NewsPhase(nw) > 0)             { g_state = "news pause"; return; }
    if(FridayWindow(TimeCurrent()))   { g_state = "Friday close - no new scalps (weekend)"; return; }
    if(GroupClosing())                { g_state = "group profit close running"; return; }
+   if(SsmBusy())                     { g_state = "main EA is closing a group - waiting"; return; }
    string tags = "";
    bool   hp   = false;
    double x[NF];
@@ -3218,6 +3519,7 @@ void TryEntry(void)
                         (p >= 0.0 ? StringFormat("p %.0f%% (%s)", p * 100.0, src) : "p -"), why);
    ArrayCopy(g_curX, x);
    double hd = HedgeLive(g_tDir);
+   if(!ClaimCandle(XEnt(g_tDir)))    { g_state = "this M1 candle already has a new entry this way (main EA)"; return; }
    g_recX  = true;
    g_newHD = hd;
    bool ok = SendSplit(InpMagic, g_tDir, lot, cmt, true);
@@ -3687,18 +3989,24 @@ double LastCloseNet(const double fallback, const double openComm)
           HistoryDealGetDouble(deal, DEAL_COMMISSION) + HistoryDealGetDouble(deal, DEAL_FEE) + openComm;
   }
 
-// Close v lots of position i (all of it when v covers it). real = money it really made / lost.
+// Close v lots of position i (all of it when v covers it). real = money it really made / lost; g_doneVol = lots
+// really closed (a partial fill closes less - the rest stays open with its values).
 bool CloseVol(const int i, const double v, const string why, const bool addOpenComm, double &real)
   {
-   double st = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
-   if(st <= 0.0) st = 0.01;
+   double st = VStep(), mn = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   g_doneVol = 0.0;
+   if(g_p[i].vol <= 0.0) return false;
    bool   full = (v >= g_p[i].vol - st * 0.5);
    double part = full ? g_p[i].vol : v;
+   if(!full && part < mn - 1e-9) return false;                // below the minimum lot: the broker would reject it
    double cpl  = CommPerLot(g_p[i].pid);
-   double est  = (g_p[i].money / g_p[i].vol + ((g_p[i].kind == 0) ? (addOpenComm ? 2.0 : 1.0) * cpl : 0.0)) * part;
+   double pl   = g_p[i].money / g_p[i].vol + ((g_p[i].kind == 0) ? (addOpenComm ? 2.0 : 1.0) * cpl : 0.0);   // per lot
    bool ok = full ? CloseFull(g_p[i].tk, why) : ClosePart(g_p[i].tk, part, why);
    if(!ok) return false;
-   real = LastCloseNet(est, addOpenComm ? cpl * part : 0.0);
+   double got = trade.ResultVolume();
+   if(trade.ResultRetcode() == TRADE_RETCODE_DONE_PARTIAL && got > 0.0 && got < part - st * 0.5) { part = got; full = false; }
+   g_doneVol = part;
+   real = LastCloseNet(pl * part, addOpenComm ? cpl * part : 0.0);
    if(full) DelGV(g_p[i].tk);
    return true;
   }
@@ -3723,7 +4031,7 @@ bool BookPart(const int i, const double v, const string why)
    if(!CloseVol(i, v, why, true, real)) return false;
    PoolAdd(real);
    if(real >= 0.0) DayAdd("DB", real); else DayAdd("DR", -real);
-   g_last = StringFormat("%s: #%I64u %.2f lots %+.2f -> pool", why, g_p[i].tk, v, real);
+   g_last = StringFormat("%s: #%I64u %.2f lots %+.2f -> pool", why, g_p[i].tk, g_doneVol, real);
    return true;
   }
 
@@ -3734,7 +4042,7 @@ bool BookScalp(const int i, const string why)
    ulong tk    = g_p[i].tk;
    bool  clean = !g_p[i].anch && g_p[i].dpar == 0 && g_p[i].money > 0.0;
    if(!Book(i, why)) return false;
-   if(clean) LiveResult(tk, 1);
+   if(clean && g_doneVol >= g_p[i].vol - VStep() * 0.5) LiveResult(tk, 1);   // counted once, when fully booked
    return true;
   }
 
@@ -3749,6 +4057,8 @@ bool ScalpHedges(void)
    for(int i = 0; i < g_n; i++)
      {
       if(g_p[i].kind != 1 || g_p[i].hIdx >= 0) continue;
+      double hg = GGet(GK("HG", g_p[i].tk), 0.0);
+      if(hg > 0.0 && (double)TimeCurrent() - hg < HG_WAIT) continue;    // its hedge was just sent (not listed yet)
       int    d = g_p[i].dir;
       double base, hd;
       if(g_p[i].anch)                { base = GGet(GK("A", g_p[i].tk), g_p[i].open); hd = HedgeLive(d); }
@@ -3765,6 +4075,7 @@ bool ScalpHedges(void)
       ulong htk = SendOne(InpMagic, -d, g_p[i].vol, "DDRH" + IntegerToString((long)g_p[i].tk), false);
       if(htk == 0) continue;
       GSet(GK("H", htk), (double)g_p[i].tk);
+      GSet(GK("HG", g_p[i].tk), (double)TimeCurrent());
       GlobalVariableDel(GK("P", htk));
       GlobalVariableDel(GK("P", g_p[i].tk));          // the scalp's trail restarts after the hedge
       if(first) LiveResult(g_p[i].tk, 0);
@@ -3792,6 +4103,7 @@ int OldestLoser(void)
 
 bool PayDown(void)
   {
+   if(SsmBusy()) return false;                                // the main EA is closing a group: no cut now
    double pool = Pool();
    if(pool <= 0.0) return false;
    int o = OldestLoser();
@@ -3814,6 +4126,7 @@ bool PayDown(void)
    if(!CloseVol(o, v, "recovery cut", false, real)) return false;
    PoolAdd(real);
    if(real < 0.0) DayAdd("DR", -real); else DayAdd("DB", real);
+   v = g_doneVol;
    g_last = StringFormat("recovery: cut %.2f of oldest #%I64u (%.2f loss paid)", v, g_p[o].tk, -real);
    Print(g_last);
    return true;
@@ -3835,6 +4148,7 @@ bool GroupExit(void)
       double perLot = g_p[i].money / g_p[i].vol + g_p[h].money / g_p[h].vol;
       if(perLot <= 0.0)
         {
+         if(SsmBusy()) continue;                                         // the main EA is closing a group: no pool cut now
          double avail = (ol < 0 || g_p[ol].tmsc > g_p[i].tmsc) ? pool : 0.0;   // older losers are paid first
          double lpl   = -perLot;
          if(avail <= 0.0 || lpl <= 0.0) continue;
@@ -3858,9 +4172,13 @@ bool GroupExit(void)
       if(!CloseVol(a, va, "group exit", true, ra)) return false;
       PoolAdd(ra);
       if(ra >= 0.0) DayAdd("DB", ra); else DayAdd("DR", -ra);
+      double da = g_doneVol;
+      bool aGone = (g_p[a].vol - da <= st * 0.5);
+      if(da < va - st * 0.5)                                 // partial fill: the other leg closes the same lots
+         vb = (g_p[b].vol - da < mn - 1e-9) ? g_p[b].vol : FloorLot(da);
       if(!CloseVol(b, vb, "group exit", true, rb))
         {
-         if(g_p[a].vol - va <= st * 0.5)                     // a is gone: b stands alone, anchored (pool cuts it later)
+         if(aGone)                                           // a is gone: b stands alone, anchored (pool cuts it later)
            {
             GlobalVariableDel(GK("H", g_p[b].tk));
             GSet(GK("A", g_p[b].tk), (g_p[b].dir > 0) ? Bid() : Ask());
@@ -3869,15 +4187,16 @@ bool GroupExit(void)
         }
       PoolAdd(rb);
       if(rb >= 0.0) DayAdd("DB", rb); else DayAdd("DR", -rb);
+      double db = g_doneVol;
       //--- one leg left over (unequal lots): unlink it and anchor it
-      bool aLeft = (g_p[a].vol - va > st * 0.5), bLeft = (g_p[b].vol - vb > st * 0.5);
+      bool aLeft = !aGone, bLeft = (g_p[b].vol - db > st * 0.5);
       if(aLeft != bLeft)
         {
          int r = aLeft ? a : b;
          GlobalVariableDel(GK("H", g_p[r].tk));
          GSet(GK("A", g_p[r].tk), (g_p[r].dir > 0) ? Bid() : Ask());
         }
-      g_last = StringFormat("group exit #%I64u + hedge: %.2f lots, %+.2f", g_p[i].tk, v, ra + rb);
+      g_last = StringFormat("group exit #%I64u + hedge: %.2f + %.2f lots, %+.2f", g_p[i].tk, da, db, ra + rb);
       Print(g_last);
       return true;
      }
@@ -3943,7 +4262,11 @@ bool HedgeTrails(void)
          int   o   = -1;
          for(int j = 0; j < g_n; j++) if(g_p[j].tk == par) { o = j; break; }
          if(!Book(i, "hedge booked")) return false;
-         if(o >= 0) GSet(GK("A", par), (g_p[o].dir > 0) ? Bid() : Ask());   // next hedge needs a fresh move
+         if(o >= 0 && g_doneVol >= g_p[i].vol - VStep() * 0.5)            // fully booked: next hedge needs a fresh move
+           {
+            GSet(GK("A", par), (g_p[o].dir > 0) ? Bid() : Ask());
+            GlobalVariableDel(GK("HG", par));
+           }
          return true;
         }
       if(g_p[i].kind == 3 && TrailHit(g_p[i], g_atr15, true))
@@ -4088,14 +4411,16 @@ bool BookGroup(void)
    if(GroupClosing())
      {
       if(n == 0) { GSet(GS("GX"), 0.0); return false; }
+      SetBusy(10);                                                        // the main EA waits (busy lock)
       bool any = false;
-      for(int pass = 0; pass < 2; pass++)                                 // winners first, then losers: the pool
-         for(int i = 0; i < g_n; i++)                                     // (never below 0) must hold the profit
+      int  done = 0;                                                      // at most 5 closes per tick (no request burst)
+      for(int pass = 0; pass < 2 && done < 5; pass++)                     // winners first, then losers: the pool
+         for(int i = 0; i < g_n && done < 5; i++)                         // (never below 0) must hold the profit
            {                                                              // before a loss is taken out of it
             if(g_p[i].kind != 1 && g_p[i].kind != 2) continue;
             if((pass == 0) != (g_p[i].money >= 0.0)) continue;
             bool ok = (g_p[i].kind == 1) ? BookScalp(i, "group profit") : Book(i, "group profit");
-            if(ok) any = true;
+            if(ok) { any = true; done++; }
            }
       return any;
      }
@@ -4111,6 +4436,7 @@ bool BookGroup(void)
    if(pk < minPk || net > (1.0 - GP_GIVE) * pk) return false;
    GSet(GS("GX"), (double)(TimeCurrent() + GX_SEC));
    GSet(GS("GPK"), 0.0);
+   SetBusy(GX_SEC);
    g_last = StringFormat("GROUP PROFIT: %d trades (%d losing) net %+.2f (peak %.2f) - closing all together", n, nl, net, pk);
    Print(g_last);
    return true;
@@ -4135,6 +4461,7 @@ bool BasketExit(void)
          GSet(bx, 1.0);
          PrintFormat("basket #%I64u: %d legs, %.2f lots, %+.2f - trail hit, closing", g_p[o].tk, g_p[o].nLeg, g_p[o].bVol, g_p[o].bMoney);
         }
+      SetBusy(BUSY_BX_SEC);                                               // the main EA waits (busy lock)
       for(int i = 0; i < g_n; i++)                                        // legs first (a hedged leg stays with its hedge)
          if(g_p[i].par == o && g_p[i].hIdx < 0) return Book(i, "basket booked");
       if(g_p[o].hIdx >= 0) { GlobalVariableDel(bx); continue; }           // first scalp hedged meanwhile: stays with its hedge
@@ -4149,9 +4476,10 @@ bool BasketExit(void)
 // no more DCA on that side. Not in a spike / news pause, Friday close or a group close. One leg a minute.
 bool AutoDCA(void)
   {
-   if(g_halted || g_atr5 <= 0.0 || TimeCurrent() < g_pauseUntil || FridayWindow(TimeCurrent()) || GroupClosing()) return false;
+   if(g_halted || g_atr5 <= 0.0 || TimeCurrent() < g_pauseUntil || FridayWindow(TimeCurrent()) || GroupClosing() || SsmBusy()) return false;
    string nw = "";
    if(NewsPhase(nw) > 0) return false;
+   if(CandleTaken(XDca())) return false;                                 // one DCA leg per M1 candle (both EAs)
    double bid = Bid(), ask = Ask(), mn = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
    for(int i = 0; i < g_n; i++)
      {
@@ -4171,6 +4499,7 @@ bool AutoDCA(void)
       for(int j = 0; j < g_n; j++) if(g_p[j].par == i) gap = MathMin(gap, -g_p[j].dist);
       if(gap < 0.15 * hd) continue;                                       // legs never bunch at one price
       double lot = MathMax(FloorLot(InpLot * VolFactor(g_vr)), mn);
+      if(!ClaimCandle(XDca())) return false;                             // the main EA took this candle
       g_newPar = tk;
       bool ok = SendSplit(InpMagic, d, lot, "DDRD" + IntegerToString((long)tk), true);
       g_newPar = 0;
@@ -4186,8 +4515,10 @@ bool AutoDCA(void)
   }
 
 // First-Last: newest other trade in profit, its trail hit -> book it into the pool (pool cuts the oldest loser).
+// Off while ScalpSwingMasterEA runs on this symbol: it books its own trades.
 bool FirstLast(void)
   {
+   if(SsmAlive()) return false;
    int nw = -1;
    for(int i = 0; i < g_n; i++) if(g_p[i].kind == 0 && (nw < 0 || g_p[i].tmsc > g_p[nw].tmsc)) nw = i;
    if(nw < 0 || g_p[nw].money <= 0.0) return false;
@@ -4257,14 +4588,34 @@ bool Manage(void)
    return false;
   }
 
+// Max DD: this EA's trades (scalps, hedges, shield) are closed - a failed / partly filled close is tried again on the
+// next ticks until all are gone - and the EA stops until it is loaded again.
 void MaxDDCheck(void)
   {
-   if(g_halted || InpMaxDD <= 0.0 || DDPct() < InpMaxDD) return;
-   PrintFormat("MAX DD %.2f%% >= %.2f%%: closing this EA's trades, EA stopped until reloaded.", DDPct(), InpMaxDD);
-   for(int i = 0; i < g_n; i++)
-      if(g_p[i].kind > 0 && CloseFull(g_p[i].tk, "Max DD")) DelGV(g_p[i].tk);
-   g_halted = true;
-   g_last = "Max DD hit - stopped";
+   if(!g_halted && InpMaxDD > 0.0 && DDPct() >= InpMaxDD)
+     {
+      PrintFormat("MAX DD %.2f%% >= %.2f%%: closing this EA's trades, EA stopped until reloaded.", DDPct(), InpMaxDD);
+      g_halted  = true;
+      g_ddClose = true;
+      g_last    = "Max DD hit - stopped";
+     }
+   if(!g_ddClose) return;
+   int  sent = 0;
+   bool left = false;
+   for(int i = 0; i < g_n && sent < 10; i++)
+     {
+      if(g_p[i].kind <= 0) continue;
+      if(Cooling(g_p[i].tk)) { left = true; continue; }
+      if(CloseFull(g_p[i].tk, "Max DD"))
+        {
+         double got = trade.ResultVolume();
+         if(trade.ResultRetcode() == TRADE_RETCODE_DONE_PARTIAL && got > 0.0 && got < g_p[i].vol - VStep() * 0.5) left = true;
+         else DelGV(g_p[i].tk);
+        }
+      else left = true;
+      sent++;
+     }
+   if(!left && sent == 0) g_ddClose = false;
   }
 
 //+------------------------------------------------------------------+
@@ -4409,7 +4760,7 @@ void UpdatePanel(void)
                          : ((shc > 0) ? StringFormat("Shield   : cooldown %d min (skipped in a shock / margin danger)", shc)
                                       : "Shield   : ready (move / shock / margin / DD against net; works in spike + news pauses)");
 
-   PL(0,  StringFormat("DD RECOVERY SCALPER v1.04  [%s]  %s", g_symTag, _Symbol), clrGold);
+   PL(0,  StringFormat("DD RECOVERY SCALPER v1.05  [%s]  %s", g_symTag, _Symbol), clrGold);
    PL(1,  "Trend    : " + tr + " | trail " + TrailMode(), (g_tDir > 0) ? clrDodgerBlue : (g_tDir < 0) ? clrOrange : clrSilver);
    PL(2,  "Maths    : Kalman " + ks + " | Hurst " + hs + StringFormat(" | ER %+.2f | H4 %s", g_er, (g_h4Dir > 0 ? "up" : (g_h4Dir < 0 ? "down" : "-"))) + rv, clrSilver);
    PL(3,  StringFormat("Risk     : %s | %s | vol x%.2f -> lot x%.2f | %s", gaS, sgS, g_vr, VolFactor(g_vr), hdS), clrSilver);
@@ -4417,28 +4768,48 @@ void UpdatePanel(void)
    PL(5,  shL, (nd > 0) ? clrOrange : clrWhiteSmoke);
    PL(6,  "Survival : " + mlS + " | " + soS + shkS + msvS, svC);
    PL(7,  StringFormat("Main     : buy %.2f / sell %.2f lots | net %.2f %s", mb, ms, mNet, cur), mNet >= 0 ? clrLimeGreen : clrTomato);
-   PL(8,  StringFormat("Pool     : %.2f | Today booked +%.2f | recovered %.2f%s", Pool(), GGet(GS("DB"), 0.0), GGet(GS("DR"), 0.0),
+   //--- v1.05: the main EA (ScalpSwingMasterEA) on this symbol
+   string ssmS;
+   color  ssmC = clrSilver;
+   if(MQLInfoInteger(MQL_TESTER)) ssmS = "Main EA  : - (Strategy Tester: this EA works alone, First-Last ON)";
+   else if(SsmAlive())
+     {
+      bool bz = SsmBusy();
+      ssmS = StringFormat("Main EA  : ScalpSwingMasterEA ON (%d trades) | %s", g_ssmN,
+                          (bz ? "closing a group -> no new scalp / DCA / cut here" : "First-Last OFF | pool cuts the oldest losers"));
+      ssmC = bz ? clrOrange : clrLimeGreen;
+     }
+   else if(g_ssmN > 0)
+     {
+      ssmS = StringFormat("Main EA  : %d ScalpSwingMasterEA trades but NO heartbeat - is it running? First-Last ON", g_ssmN);
+      ssmC = clrOrange;
+     }
+   else ssmS = "Main EA  : ScalpSwingMasterEA not running - First-Last ON";
+   PL(8,  ssmS, ssmC);
+   PL(9,  StringFormat("Pool     : %.2f | Today booked +%.2f | recovered %.2f%s", Pool(), GGet(GS("DB"), 0.0), GGet(GS("DR"), 0.0),
                        (GroupClosing() ? " | GROUP PROFIT CLOSE" : "")), clrLimeGreen);
-   PL(9,  StringFormat("DD       : %.2f%% | Max DD %s", DDPct(), (InpMaxDD > 0.0 ? StringFormat("%.1f%%", InpMaxDD) : "OFF")),
+   PL(10, StringFormat("DD       : %.2f%% | Max DD %s", DDPct(), (InpMaxDD > 0.0 ? StringFormat("%.1f%%", InpMaxDD) : "OFF")),
           g_halted ? clrTomato : clrWhiteSmoke);
    string stt = g_state;
    if(FridayWindow(TimeCurrent())) stt = StringFormat("FRIDAY %d:00+ : no new scalps / DCA, winners booked (weekend)", FRI_HOUR);
    if(nwPh > 0)       stt = "NEWS PAUSE: " + nwTxt;
    if(pauseMin > 0)   stt = StringFormat("spike pause (max %d min, ends early when calm)", pauseMin);
+   bool brk = (g_brokerMsg != "" && TimeCurrent() - g_brokerT < 120);
+   if(brk)            stt = "BROKER: " + g_brokerMsg;
    if(g_foreign > 0)  stt = StringFormat("WARNING: %d trades of another DDRecovery chart here", g_foreign);
-   if(g_algoOff)      stt = "Algo Trading OFF - nothing sent";
-   if(g_halted)       stt = "HALTED (Max DD)";
-   PL(10, "Status   : " + stt, (g_algoOff || g_halted || g_foreign > 0) ? clrTomato : (nwPh > 0 ? clrOrange : clrSilver));
-   PL(11, AiLine(), g_mOk ? clrAqua : clrSilver);
-   PL(12, kel, clrSilver);
-   PL(13, "Signal   : " + g_sig, clrSilver);
-   PL(14, StringFormat("Live     : %.0f clean / %.0f hedged%s | best setup %s | 5X rule %s", lw, lh,
+   if(g_algoOff)      stt = "NOTHING SENT: " + g_tradeWhy;
+   if(g_halted)       stt = g_ddClose ? "HALTED (Max DD) - closing this EA's trades" : "HALTED (Max DD) - reload the EA to start again";
+   PL(11, "Status   : " + stt, (g_algoOff || g_halted || g_foreign > 0) ? clrTomato : ((nwPh > 0 || brk) ? clrOrange : clrSilver));
+   PL(12, AiLine(), g_mOk ? clrAqua : clrSilver);
+   PL(13, kel, clrSilver);
+   PL(14, "Signal   : " + g_sig, clrSilver);
+   PL(15, StringFormat("Live     : %.0f clean / %.0f hedged%s | best setup %s | 5X rule %s", lw, lh,
                        (lw + lh > 0.0 ? StringFormat(" (%.0f%%)", lw * 100.0 / (lw + lh)) : ""), best, hpS), clrSilver);
-   PL(15, NewsLine(), (nwPh > 0) ? clrOrange : clrSilver);
-   PL(16, (up < DBL_MAX)  ? StringFormat("Above    : %s %s (+%s)", upN, DoubleToString(up, _Digits), DoubleToString(up - px, _Digits)) : "Above    : -", clrSilver);
-   PL(17, (dn > -DBL_MAX) ? StringFormat("Below    : %s %s (-%s)", dnN, DoubleToString(dn, _Digits), DoubleToString(px - dn, _Digits)) : "Below    : -", clrSilver);
-   PL(18, "Last     : " + g_last, clrSilver);
-   PL(19, StringFormat("Lot %.2f | 5X x%.1f (proven + Kelly) | DCA %d legs | Magic %I64d (+1 shield) | zones %d%s", InpLot, InpHighProbMult, DCA_LEGS,
+   PL(16, NewsLine(), (nwPh > 0) ? clrOrange : clrSilver);
+   PL(17, (up < DBL_MAX)  ? StringFormat("Above    : %s %s (+%s)", upN, DoubleToString(up, _Digits), DoubleToString(up - px, _Digits)) : "Above    : -", clrSilver);
+   PL(18, (dn > -DBL_MAX) ? StringFormat("Below    : %s %s (-%s)", dnN, DoubleToString(dn, _Digits), DoubleToString(px - dn, _Digits)) : "Below    : -", clrSilver);
+   PL(19, "Last     : " + g_last, clrSilver);
+   PL(20, StringFormat("Lot %.2f | 5X x%.1f (proven + Kelly) | DCA %d legs | Magic %I64d (+1 shield) | zones %d%s", InpLot, InpHighProbMult, DCA_LEGS,
                        InpMagic, g_Z.n, (g_smt != "" ? " | SMT " + g_smt : "")), clrDimGray);
    ChartRedraw(0);
   }
@@ -4452,6 +4823,20 @@ void GmtOffset(void)
    if(MQLInfoInteger(MQL_TESTER)) { g_nyClose = true; return; }
    g_nyClose = false;
    g_gmtOff  = (long)MathRound(((double)TimeTradeServer() - (double)TimeGMT()) / 1800.0) * 1800;
+  }
+
+// Every 5 s: this EA's heartbeat for ScalpSwingMasterEA (terminal global variable, GMT clock) - not while halted
+// (Max DD) or with Algo Trading off for this EA, so the main EA warns. Every minute the terminal's global variables
+// are written to disk, so a crash keeps the pool and the trade links.
+void Heartbeat(void)
+  {
+   if(MQLInfoInteger(MQL_TESTER)) return;
+   uint now = GetTickCount();
+   if(g_hbLast != 0 && now - g_hbLast < (uint)(HB_SEC * 1000)) return;
+   g_hbLast = now;
+   if(!g_halted && MQLInfoInteger(MQL_TRADE_ALLOWED)) GSet(XHb("DDR"), (double)TimeGMT());
+   static uint flushT = 0;
+   if(flushT == 0 || now - flushT >= 60000) { flushT = now; GlobalVariablesFlush(); }
   }
 
 int OnInit(void)
@@ -4510,7 +4895,9 @@ int OnInit(void)
    ArraySetAsSeries(g_m15, true);
    ArraySetAsSeries(g_h4, true);
    ArraySetAsSeries(g_d1, true);
-   g_halted = false;
+   g_halted = false; g_ddClose = false; g_hbLast = 0; g_acc = 0; g_doneVol = 0.0; g_ssmN = 0;
+   g_sendCool = 0; g_hedgeCool = 0; g_dirCool[0] = 0; g_dirCool[1] = 0; g_closeCool = 0; g_coolTk = 0; g_coolUntil = 0;
+   g_tradeWhy = ""; g_brokerMsg = ""; g_brokerT = 0; g_algoOff = false;
    g_lastM1 = 0; g_lastH1 = 0; g_lastM5 = 0; g_pend = false; g_pauseUntil = 0; g_spT = 0; g_spRef = 0.0;
    g_ks = 0.0; g_hurst = -1.0; g_revDir = 0; g_revUntil = 0;
    g_m5Dir = 0; g_er = 0.0; g_h4Dir = 0; g_gp.ok = false; g_vr = 1.0; g_sgH = 0.0; g_lastGa = 0;
@@ -4521,6 +4908,7 @@ int OnInit(void)
    GmtOffset();
    SmtInit();
    FridayInit();
+   SessInit();
    DayCheck();
    CleanupGV();
    CreatePanel();
@@ -4533,12 +4921,15 @@ int OnInit(void)
    L_warned  = false;
    L_failMsg = false;
    OnnxTryLoad();
+   Heartbeat();                                               // the main EA sees this EA at once
    EventSetMillisecondTimer(TIMER_MS);
-   PrintFormat("DDRecoveryScalperEA v1.04 on %s [%s]: lot %.2f, 5X x%.1f (proven + Kelly), Max DD %s, magic %I64d, SMT %s, Friday rule %s. Learning starts in the background.",
+   PrintFormat("DDRecoveryScalperEA v1.05 on %s [%s]: lot %.2f, 5X x%.1f (proven + Kelly), Max DD %s, magic %I64d, SMT %s, Friday rule %s. Learning starts in the background.",
                _Symbol, g_symTag, InpLot, InpHighProbMult, (InpMaxDD > 0.0 ? DoubleToString(InpMaxDD, 1) + "%" : "OFF"), InpMagic,
                (g_smt != "" ? g_smt : "off"), (g_friRule ? StringFormat("ON (from %d:00 server)", FRI_HOUR) : "OFF (trades on Saturday)"));
-   PrintFormat("v1.04: GARCH(1,1) + Cornish-Fisher hedge (95%%, 30 min, zone snap), auto DCA %d legs (trend side only), group profit, trend-score trail, survival shield (shock / margin / %d-layer ladder).",
+   PrintFormat("Maths: GARCH(1,1) + Cornish-Fisher hedge (95%%, 30 min, zone snap), auto DCA %d legs (trend side only), group profit, trend-score trail, survival shield (shock / margin / %d-layer ladder).",
                DCA_LEGS, SH_LAYERS);
+   PrintFormat("v1.05: works with ScalpSwingMasterEA on %s (heartbeat, busy lock, one new entry per M1 candle and direction, one DCA leg per M1 candle) - main EA %s.",
+               _Symbol, (SsmAlive() ? "found: First-Last OFF" : "not running now: First-Last ON until it runs"));
    return INIT_SUCCEEDED;
   }
 
@@ -4547,6 +4938,8 @@ void Rel(int &h) { if(h != INVALID_HANDLE) IndicatorRelease(h); h = INVALID_HAND
 void OnDeinit(const int reason)
   {
    EventKillTimer();
+   if(!MQLInfoInteger(MQL_TESTER) && reason != REASON_CHARTCHANGE && reason != REASON_PARAMETERS && reason != REASON_RECOMPILE)
+      GlobalVariableDel(XHb("DDR"));                          // removed: the main EA sees it at once
    if(E_h != INVALID_HANDLE) { FileClose(E_h); E_h = INVALID_HANDLE; }
    if(g_onnx != INVALID_HANDLE) { OnnxRelease(g_onnx); g_onnx = INVALID_HANDLE; }
    Rel(hE9_1); Rel(hRSI_1); Rel(hATR_1); Rel(hMACD_1);
@@ -4557,6 +4950,7 @@ void OnDeinit(const int reason)
 
 void OnTimer(void)
   {
+   Heartbeat();
    NewsRefresh();
    LearnStep();
    if(L_state != 0) UpdatePanel();                            // learning progress on the panel
@@ -4618,7 +5012,7 @@ void OnTick(void)
       g_pend = true;
      }
 
-   g_algoOff = (!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED));
+   g_algoOff = !PermOk(g_tradeWhy);
    if(g_algoOff) { g_pend = false; UpdatePanel(); return; }   // no stale entry later; analysis and panel keep running
    MaxDDCheck();
    if(!g_halted && Manage()) { ReadAll(); UpdatePanel(); return; }

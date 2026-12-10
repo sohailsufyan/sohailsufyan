@@ -1,27 +1,31 @@
 """
-DDRecoveryScalperEA - optional ONNX AI model trainer
-=====================================================
+DDRecoveryScalperEA + ScalpSwingMasterEA - optional ONNX AI model trainer
+=========================================================================
 
-The EA replays its own setups every day and saves the signals to
-    <MT5 Common folder>\\Files\\DDR\\<symbol>_samples.csv
-(f0 .. fN features + label: 1 = the trail would start before a hedge).
-The number of features is read from the file (v1.03: 71), so the same
-script works for every EA version. v1.04 writes <symbol>_v104_samples.csv
-(feature 17 is now the volatility ratio) -> <symbol>_v104_model.onnx is
-saved and only that one is loaded by v1.04 (an older model is ignored).
+Both EAs replay their own setups every day and save the signals
+(f0 .. fN features + label: 1 = the trail would start before a hedge):
+    DDRecoveryScalperEA v1.04+ : <MT5 Common folder>\\Files\\DDR\\<symbol>_v104_samples.csv
+    ScalpSwingMasterEA  v1.00  : <MT5 Common folder>\\Files\\SSM\\<symbol>_v100_samples.csv
+The number of features is read from the file (DDRecovery: 71,
+ScalpSwingMaster: 72), so the same script works for every EA version.
+DDRecovery v1.04 changed feature 17 to the volatility ratio, so it writes
+<symbol>_v104_samples.csv and loads only <symbol>_v104_model.onnx (an older
+model is ignored; older versions wrote <symbol>_samples.csv).
 
-This script trains a gradient-boosting model per symbol and saves
-    <MT5 Common folder>\\Files\\DDR\\<symbol>_model.onnx
-The EA loads it after its next learning run (or when it is re-attached)
-and averages its probability with the built-in AI.
+This script trains a gradient-boosting model per file and saves it next to
+it as <same name>_model.onnx (e.g. SSM\\XAUUSD_v100_model.onnx, the file
+ScalpSwingMasterEA v1.00 loads; DDR\\XAUUSD_v104_model.onnx for
+DDRecoveryScalperEA v1.04 / v1.05). An EA loads its model after its next
+learning run (or when it is re-attached) and averages its probability with
+the built-in AI.
 
 Setup (once, on the PC / VPS where MT5 runs):
     1. Install Python 3.10+ from python.org (tick "Add python.exe to PATH").
     2. pip install numpy pandas scikit-learn skl2onnx onnx
 
 Run (e.g. once a week):
-    python DDR_TrainONNX.py
-    python DDR_TrainONNX.py "D:\\some\\folder\\DDR"     (other folder)
+    python DDR_TrainONNX.py                            (both folders: DDR + SSM)
+    python DDR_TrainONNX.py "D:\\some\\folder\\SSM"     (only this folder)
 
 A model is saved only if it beats the plain win rate on the newest 20% of
 the signals (never seen in training). Otherwise the old model file is
@@ -43,11 +47,12 @@ EDGE = 0.08      # "top pick" = probability >= plain win rate + this (same as th
 PARAMS = dict(n_estimators=200, max_depth=3, learning_rate=0.05, subsample=0.8, random_state=7)
 
 
-def ddr_folder():
+def sample_folders():
     if len(sys.argv) > 1:
-        return sys.argv[1]
+        return sys.argv[1:]
     appdata = os.environ.get("APPDATA", "")
-    return os.path.join(appdata, "MetaQuotes", "Terminal", "Common", "Files", "DDR")
+    common = os.path.join(appdata, "MetaQuotes", "Terminal", "Common", "Files")
+    return [os.path.join(common, "DDR"), os.path.join(common, "SSM")]
 
 
 def export_onnx(clf, sample, out_path):
@@ -120,17 +125,22 @@ def train_one(csv_path, out_path):
 
 
 def main():
-    folder = ddr_folder()
-    files = sorted(glob.glob(os.path.join(folder, "*_samples.csv")))
-    if not files:
-        print(f"No *_samples.csv in {folder}")
-        print("Let the EA run until its panel shows 'AI : ...' (learning done), then run this again.")
+    found = False
+    for folder in sample_folders():
+        files = sorted(glob.glob(os.path.join(folder, "*_samples.csv")))
+        if not files:
+            print(f"No *_samples.csv in {folder}")
+            continue
+        found = True
+        print(f"== {folder}")
+        for csv_path in files:
+            sym = os.path.basename(csv_path)[: -len("_samples.csv")]
+            print(f"{sym}:")
+            train_one(csv_path, os.path.join(folder, f"{sym}_model.onnx"))
+    if not found:
+        print("Let the EAs run until their panel shows 'AI : ...' (learning done), then run this again.")
         return
-    for csv_path in files:
-        sym = os.path.basename(csv_path)[: -len("_samples.csv")]
-        print(f"{sym}:")
-        train_one(csv_path, os.path.join(folder, f"{sym}_model.onnx"))
-    print("Done. The EA loads new models after its next daily learning run (or re-attach the EA).")
+    print("Done. The EAs load new models after their next daily learning run (or re-attach the EA).")
 
 
 if __name__ == "__main__":

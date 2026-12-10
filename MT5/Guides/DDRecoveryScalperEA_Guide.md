@@ -1,8 +1,25 @@
-# DDRecoveryScalperEA v1.04 – Guide (Hinglish)
+# DDRecoveryScalperEA v1.05 – Guide (Hinglish)
 
-Ye EA **alag chart** pe chalta hai, us symbol ke main EA (SMCTrendHedgeEA) ke saath. Kaam:
+Ye EA **alag chart** pe chalta hai, us symbol ke main EA ke saath – ab main EA **ScalpSwingMasterEA** hai
+(guide: `Guides/ScalpSwingMasterEA_Guide.md`; SMCTrendHedgeEA ya manual trades ke saath bhi pehle jaisa chalta hai). Kaam:
 trend me scalping karke profit kamana, aur **har profit se sabse purane loss wale trade ko kaatna**.
 **No SL, no TP.** Har close sirf profit me hota hai.
+
+**v1.05 me naya (ScalpSwingMasterEA ke saath + broker safety):**
+- **Heartbeat:** har 5 s apna "main zinda hoon" signal (GMT time – DST change pe galat alarm nahi). Max DD stop ya Algo Trading OFF
+  pe signal band → ScalpSwingMasterEA ka panel lal + push: "DDR OFF". DDR bhi SSM ka heartbeat dekhta hai (panel line `Main EA`).
+- **SSM chal raha ho to First-Last OFF** (do EA ek hi kaam na karein). Pool phir bhi **sabse purana loser** kaatta hai – SSM ke trade bhi.
+  SSM band / heartbeat nahi → First-Last apne aap ON (v1.04 jaisa).
+- **Ek M1 candle me ek direction me ek hi nayi entry** (SSM + DDR milake) aur symbol pe **ek DCA leg** per M1 candle.
+- **Busy lock:** koi bhi EA group / basket band kar raha ho to doosra naya scalp / DCA / pool cut nahi karta (10–120 s).
+- **Broker safety (SSM se):** trade permission (terminal / account / EA), market session, trade mode (close-only, long-only …),
+  retcode ke hisaab se cooldown, margin kam → trade skip + wajah. Broker ka message panel status pe (orange, 2 min).
+- **Partial fill safe:** broker ne kam lot band kiya → bacha hissa apne link ke saath khula rehta hai (galat delete nahi).
+- **Hedge double nahi:** hedge bhejne ke baad 10 s tak dobara nahi (trade list late update ho tab bhi).
+- **Max DD:** is EA ke trade 10 per tick band, fail / partial hua to agle tick pe dobara – jab tak sab band na ho.
+- **Group close:** ek tick me max 5 close (broker "too many requests" se bachav).
+- **Account badla** (doosra login) → purana pool / din ka hisaab / shield reset. Start pe band trades ke purane GV saaf.
+- Inputs abhi bhi **sirf 4**. ONNX model ka naam `_v104_` hi (features same).
 
 **v1.04 me naya (survival + DCA + maths hedge + profit):**
 - **Maths hedge:** hedge ab fixed 2 ATR pe nahi – **GARCH(1,1)** volatility (agle 30 min) × **Cornish-Fisher** 95% tail
@@ -35,7 +52,7 @@ trend me scalping karke profit kamana, aur **har profit se sabse purane loss wal
 
 ## Install (4 symbol, 4 chart)
 1. `DDRecoveryScalperEA.mq5` ko `MQL5/Experts` me daalo → MetaEditor me **F7**.
-2. Har symbol ka **ek naya chart** kholo (koi bhi timeframe, M1 achha) – XAUUSD, BTCUSD, ETHUSD, USOUSD.
+2. Har symbol ka **doosra chart** kholo (pehle chart pe ScalpSwingMasterEA; koi bhi timeframe, M1 achha) – XAUUSD, BTCUSD, ETHUSD, USOUSD.
 3. EA lagao → Inputs → **Load** → us symbol ki file:
 
 | Symbol | Load file | Magic |
@@ -51,7 +68,8 @@ trend me scalping karke profit kamana, aur **har profit se sabse purane loss wal
 6. **SMT ke liye (optional):** Gold chart ke liye **XAGUSD**, BTC ke liye **ETHUSD**, ETH ke liye **BTCUSD** Market Watch
    me ho (EA khud select karta hai; na mile to SMT bas OFF – kuch rukta nahi).
 
-**Zaroori:** har chart ka magic alag ho (shield `magic+1` use karta hai). Main EA ke magic (770100 / 770200 …) se kabhi same mat rakhna.
+**Zaroori:** har chart ka magic alag ho (shield `magic+1` use karta hai). ScalpSwingMasterEA ka magic automatic hai (73xxxxxx) –
+kabhi same nahi hota. SMCTrendHedgeEA (770100 / 770200 …) ke saath bhi same mat rakhna.
 
 ## Inputs (sirf 4)
 | Input | Default | Matlab |
@@ -211,7 +229,7 @@ ko turant cover karta hai. Shield aur main EA ke trade isme nahi. Group badla (t
 ## 10. Recovery + Survival Shield (v1.04)
 - **Pool:** har booked profit ka 100% → **sabse purane loss wale trade** ka utna hissa close (2% slippage bacha ke).
   Pool roz ka. Naya scalp / DCA basket kabhi nahi kata jata (hedge book hone ke baad hi).
-- **First-Last**, scalp hedge, group exit – pehle jaisa.
+- **First-Last**, scalp hedge, group exit – pehle jaisa. **v1.05:** ScalpSwingMasterEA chal raha ho to First-Last OFF (sirf pool cut).
 - **SURVIVAL SHIELD (magic+1, comment `DDR|SHIELD<layer>|<wajah>`):** is symbol pe floating loss **aur** price net position ke
   against. Trigger (koi ek):
   - **MOVE:** M5 EMA stack + Kalman ≥ 0.30 + (Hurst ≥ 0.55 **ya** efficiency ≥ 0.5) – ab H1 ka wait nahi.
@@ -243,16 +261,17 @@ ko turant cover karta hai. Shield aur main EA ke trade isme nahi. Group badla (t
 - Panel status: `FRIDAY 20:00+ : no new scalps, winners booked (weekend)`. EA load hone pe log me "Friday rule ON / OFF".
 - Har close profit me + pool roz ka (00:00 server pe 0) → din ka booked P/L minus nahi hota (Max DD / badi slippage chhod ke).
 
-## 12. Panel (20 line)
+## 12. Panel (21 line)
 | Line | Kya dikhata hai |
 |---|---|
+| **Main EA** (v1.05) | ScalpSwingMasterEA **ON** (uske trades, First-Last OFF / "closing a group" busy) · trades hain par heartbeat nahi (orange) · not running (First-Last ON) |
 | Trend | BUY / SELL / NO TREND, strong, trail naam + **T score** + distance |
 | **Maths** | Kalman slope, Hurst, **efficiency ratio**, **H4 side**, reversal seen |
 | **Risk** | GARCH alpha / beta, 30 min sigma (ATR me), volatility × → lot ×, **hedge buy / sell distance** + CF z |
 | Scalps | scalps, **DCA baskets (legs)**, hedges, net |
 | **Shield** | layer / 3, lots, net ka kitna % lock; ready / cooldown |
 | **Survival** | margin level, **stop-out kitne ATR(M15) door**, SHOCK / MARGIN DANGER |
-| Main / Pool / DD / Status | main EA lots, pool, aaj ka booked, recovered (GROUP PROFIT CLOSE), DD, status |
+| Main / Pool / DD / Status | main EA lots, pool, aaj ka booked, recovered (GROUP PROFIT CLOSE), DD, status (v1.05: `BROKER: …` orange, `NOTHING SENT: <wajah>` lal) |
 | AI / Kelly / Signal / Live / News | learning, W / L, aakhri signal + lot ki wajah, live results, agli news |
 | Above / Below / Last | nearest zone, aakhri action; footer me DCA legs, zones, SMT |
 
@@ -273,7 +292,8 @@ ko turant cover karta hai. Shield aur main EA ke trade isme nahi. Group badla (t
 - 5X lot BTC / Oil pe bahut bada hota hai – lot soch ke rakho.
 - **Learning / AI / Kelly future ki guarantee nahi.** Sirf pichhle ~30 din ke data se lot chhota-bada hota hai.
 - Chart patterns, QM, three drives, compression jaise setup code me **approximation** hain (insaan ki aankh jaisa perfect nahi).
-- Ye EA main EA ke trade bhi close karta hai (recovery cut aur first-last, hamesha net profit me).
+- Ye EA main EA ke trade bhi close karta hai (recovery cut aur first-last, hamesha net profit me). ScalpSwingMasterEA ke saath
+  sirf pool cut (First-Last OFF).
 - Ek symbol pe sirf **ek** DDRecovery chart. Trade khule hon tab **Magic mat badlo**.
 - Compile maine MetaEditor me nahi kiya (yahan MetaEditor nahi) – C++ checker se 0 error / 0 warning check kiya.
   F7 pe error aaye to screenshot bhejo. **Pehle demo.**

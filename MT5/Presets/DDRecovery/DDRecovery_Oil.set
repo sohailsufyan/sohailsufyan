@@ -1,4 +1,4 @@
-; DDRecoveryScalperEA v1.04 - USOUSD (US Oil) chart (own chart, next to SMCTrendHedgeEA)
+; DDRecoveryScalperEA v1.05 - USOUSD (US Oil) chart (2nd chart of the symbol, next to ScalpSwingMasterEA)
 InpLot=1.00
 InpHighProbMult=5.0
 InpMaxDD=0.0

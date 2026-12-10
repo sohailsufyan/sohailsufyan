@@ -322,6 +322,7 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 - **Risk:** without the equity stop the downside is not capped – test on demo first
 
 ## SMCTrendHedgeEA (Gold + BTC + ETH + US Oil)
+- **Note:** ScalpSwingMasterEA (below) is the new main EA – run only one main EA per symbol
 - **File:** `Experts/SMCTrendHedgeEA.mq5` – guide: `Guides/SMCTrendHedgeEA_Guide.md`
 - **Engines:** scalp (H4/H1 bias → M1 entry) + swing (D1/H4 bias → H1 entry), separate magic numbers
 - **Entries:** 8 SMC/price-action strategies (+6 tags in v1.12) (sweep+MSS, origin OB, FVG, Fib/OTE, breakout-retest, 3-candle,
@@ -341,6 +342,35 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 | `Experts/GoldLiquidityBlockEA.mq5` | No Man's Land filter + external sweep + liquidity block, liquidity targets | any (M15 analysis) | 880400 |
 
 All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss / equity stop. Presets in `Presets/NewStrategies/`.
+
+## ScalpSwingMasterEA v1.00 (main EA, Gold + BTC + ETH + US Oil) – guide: `Guides/ScalpSwingMasterEA_Guide.md`
+- **File:** `Experts/ScalpSwingMasterEA.mq5` – load files `Presets/ScalpSwingMaster/` (SSM_Gold / BTC / ETH / Oil); replaces SMCTrendHedgeEA
+- **2 charts per symbol:** chart 1 ScalpSwingMasterEA, chart 2 DDRecoveryScalperEA v1.05 (same symbol, same terminal)
+
+| Symbol | Chart 1 (main) | Chart 2 (recovery) |
+|---|---|---|
+| XAUUSD | `SSM_Gold.set` – magic automatic 73143112 | `DDRecovery_Gold.set` – magic 990100 |
+| BTCUSD | `SSM_BTC.set` – magic automatic 73157290 | `DDRecovery_BTC.set` – magic 990200 |
+| ETHUSD | `SSM_ETH.set` – magic automatic 73101447 | `DDRecovery_ETH.set` – magic 990300 |
+| USOUSD | `SSM_Oil.set` – magic automatic 73194036 | `DDRecovery_Oil.set` – magic 990400 |
+
+(The SSM magic comes from the symbol name – a suffix like `XAUUSDm` gives another number, shown on the panel.)
+- **Inputs (10):** scalp lot, swing lot, 5X multiplier, 2X strong DCA leg, Max DD %, mode (scalp + swing / scalp / swing),
+  day target % (lot halves after it), compounding, Telegram token + chat ID
+- **Scalps (M1 / M5, M5 + H1 trend):** the DDRecovery setup engine (zones, ~36 setups, learning AI, Kelly) + M5 EMA 9/21 system (`E921`)
+- **Swings (H1 / H4 closes, H4 EMA21/50 + D1 EMA50 trend):** strong close + relative volume, H1 / H4 wick (closed + live), H1 EMA21/50
+  pullback, Fibonacci cluster, H1 BOS, previous-day POC / VAH / VAL, H1 / H4 OB / supply-demand; 5X on sweep / strong close + volume
+- **No SL / TP:** maths hedge (GARCH + Cornish-Fisher: scalp 30 min / 1.5-4 ATR M5, swing 1 day / 1.5-4 ATR H4, past a strong zone)
+- **Smart DCA:** levels at the strongest zones / Fib clusters (0.40-0.85 of the hedge distance), leg on an M1 rejection with the trend,
+  lot paid by pool + basket profit (floor 0.25X), 2X legs by trend score, LIFO, basket trails as one
+- **Exits:** trend-score trail (scalp), ATR(H4) + H1 structure trail (swing), swing partials 1/3 at 1.272, 1/3 at 1.618, pullback harvest,
+  group profit (scalps), pool pay-down of the oldest anchored loser, news / Friday booking
+- **Manual trades** (magic 0, phone too) managed like its own; other EAs' trades never touched
+- **With DDRecovery v1.05:** heartbeats both ways (DDR off -> red panel + push), one new entry per M1 candle and direction for both,
+  one DCA leg per M1 candle, busy lock during group closes, DDR's First-Last OFF while SSM runs
+- **Broker safety:** volume step / min / max / limit, filling fallback, trade mode, permissions, sessions, retcode cooldowns, margin check
+- **Panel buttons:** PAUSE new trades, CLOSE PROFIT, CLOSE ALL (2 clicks)
+- **Risk:** no stop-loss – floating loss is capped only by Max DD (0 = off); DCA + 5X can make lots large. Demo first.
 
 ## DDRecoveryScalperEA (own chart next to the main EA) – guide: `Guides/DDRecoveryScalperEA_Guide.md`
 - **File:** `Experts/DDRecoveryScalperEA.mq5` – load files `Presets/DDRecovery/` (Gold 990100, BTC 990200, ETH 990300, Oil 990400)
@@ -380,4 +410,8 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
   hedges closed together after giving back 30% of the net peak); survival shield (shock / margin / stop-out triggers,
   works in spike + news pauses, 60-100% of the net lots, 3-layer ladder, half booked while the move runs); volatility
   targeting on the lot; spread lot rule removed (the replay still pays the real spread)
+- **v1.05 (with ScalpSwingMasterEA):** heartbeat (GMT, every 5 s; stops on Max DD / Algo Trading off), First-Last OFF while
+  ScalpSwingMasterEA runs (the pool still cuts the oldest losers, SSM's too), shared M1 entry / DCA claims, busy lock, broker
+  safety layer (permissions, sessions, trade mode, retcode cooldowns, margin), partial-fill-safe closes, hedge re-send guard,
+  Max DD close loop, max 5 closes per tick in a group close, account switch reset, GV cleanup at start; panel line `Main EA`
 
