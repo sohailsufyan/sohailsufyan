@@ -25,6 +25,16 @@
 //   start is over. Its hedges stay linked to their trades (no 2nd hedge).
 //   While it runs, its trades - and this EA's hedges / DCA legs of them -
 //   are left alone.
+//   v1.02: fakeout re-entry (FR). The H1 and H4 trends (EMA21 vs EMA50)
+//   agree, the M5 EMAs turned against them for a while (or are mixed), a
+//   level was swept and taken back (M5 / M15 swing, day / week / month /
+//   session high-low, equal highs / lows, candle range, support /
+//   resistance), then an M1 / M5 CISD: a scalp opens with the H1 / H4 trend
+//   (usual lot, never 5X; on CISD candles only, one per M5 candle). Up to
+//   1 hour - until the M5 trend is back - scalps that way keep their normal
+//   trail and DCA; the other way gets the tight trail and no DCA. It fails
+//   on an M1 close beyond the sweep extreme, an M5 close back beyond the
+//   level or a strong M5 trend against (then none that way for 30 min).
 //
 //  INPUTS (11): scalp lot, swing lot, high-probability multiplier (5X),
 //   strong DCA leg multiplier (2X), Max DD %, mode, day target %,
@@ -75,8 +85,9 @@
 //   leg per M1 candle on the symbol; busy lock during group / basket closes;
 //   a lock DDRecovery paid down on one side is trimmed back to even.
 //
-//  RATE LIMITS: 1 new scalp per M1 candle, 1 swing per H1 candle, 1 DCA leg
-//   per M1 candle (symbol), 1 pullback leg per M1 candle. Hedges: never.
+//  RATE LIMITS: 1 new scalp per M1 candle (fakeout re-entry: 1 per M5
+//   candle), 1 swing per H1 candle, 1 DCA leg per M1 candle (symbol),
+//   1 pullback leg per M1 candle. Hedges: never.
 //
 //  BROKER SAFETY: volume step / min / max / limit, filling mode fallback,
 //   trade mode (close-only, long-only ...), trade permissions, market
@@ -87,8 +98,8 @@
 //  Hedging account required. Nothing here guarantees profit - demo first.
 //+------------------------------------------------------------------+
 #property copyright "ScalpSwingMasterEA"
-#property version   "1.01"
-#property description "Main EA: trend scalps + H1/H4 swings, smart DCA (pool-paid, 2X by trend, LIFO), GARCH + Cornish-Fisher maths hedge, swing trails + partials, pullback harvest, manual + old SMCTrendHedgeEA trades managed. Works with DDRecoveryScalperEA v1.05 on a second chart."
+#property version   "1.02"
+#property description "Main EA: trend scalps + fakeout re-entry + H1/H4 swings, smart DCA (pool-paid, 2X by trend, LIFO), GARCH + Cornish-Fisher maths hedge, swing trails + partials, pullback harvest, manual + old SMCTrendHedgeEA trades managed. Works with DDRecoveryScalperEA v1.05 on a second chart."
 
 enum ENUM_SSM_MODE
   {
@@ -189,6 +200,14 @@ input long          InpSmcMagic      = 0;         // SMCTrendHedgeEA magic to ta
 #define KELLY_FULL       0.20
 #define LOT_FLOOR        0.25   // lot never below this x the input lot
 #define REV_SEC          900
+//--- fakeout re-entry (v1.02)
+#define FR_LOOK          30     // the sweep: its extreme within the last 30 closed M1 candles ...
+#define FR_PRE           20     // ... price on the trend side of the level within 20 candles before the extreme ...
+#define FR_DEEP          3.0    // ... and at most this x ATR M5 beyond the level
+#define FR_SEC           3600   // it runs at most 1 hour (ends sooner when the M5 trend is back)
+#define FR_COOL          1800   // after a failed one: none that way for 30 min
+#define FR_BACK          0.25   // an M5 close this x ATR M5 back beyond the level = failed
+#define FR_T             0.35   // trend score floor while it runs (normal trail, not the tight one)
 //--- news
 #define NEWS_BEFORE_MIN  15
 #define NEWS_AFTER_MIN   30
@@ -415,6 +434,14 @@ double   g_ks = 0;
 double   g_hurst = -1;
 int      g_revDir = 0;
 datetime g_revUntil = 0;
+int      g_frDir = 0;                    // v1.02 fakeout re-entry: direction (0 = none) ...
+datetime g_frT = 0;                      // ... start time ...
+datetime g_frUntil = 0;                  // ... ends at the latest ...
+double   g_frLvl = 0;                    // ... level swept and taken back ...
+double   g_frExt = 0;                    // ... sweep extreme ...
+string   g_frNm = "";                    // ... level name
+datetime g_frM5 = 0;                     // M5 candle of the last fakeout re-entry scalp
+datetime g_frCool[2] = {0, 0};           // after a failed one: none that way until then (buys, sells)
 datetime g_lastM1 = 0, g_lastH1 = 0, g_lastM5 = 0, g_lastSwH1 = 0;
 bool     g_pend = false;                 // new M1 candle: scalp entry check due
 bool     g_pendSw = false;               // new H1 candle: swing entry check due
@@ -3072,7 +3099,7 @@ bool FillLive(const int d)
    g_sc.nmac = (CopyBuffer(hMACD_1, 0, 1, 4, mm) == 4 && CopyBuffer(hMACD_1, 1, 1, 4, ms) == 4) ? 4 : 0;
    for(int k = 0; k < g_sc.nmac; k++) { g_sc.mcd[k] = mm[k]; g_sc.msg[k] = ms[k]; }
    g_sc.d     = d;
-   g_sc.lvl   = g_tLvl;
+   g_sc.lvl   = (d == g_tDir) ? g_tLvl : 0;      // the trend level counts only for the trend's own side (v1.02)
    g_sc.a1    = g_atr1;
    g_sc.a5    = g_atr5;
    g_sc.a15   = g_atr15;
@@ -4323,9 +4350,24 @@ bool HtfWith(const int dir, const double rvMin)
    return (dir != 0 && g_htfDir == dir && TimeCurrent() - g_htfT <= HTF_KEEP_SEC && g_htfRv >= rvMin);
   }
 
+// v1.02: a fakeout re-entry runs in direction dir.
+bool FrOn(const int dir) { return (dir != 0 && g_frDir == dir && TimeCurrent() < g_frUntil); }
+
+// v1.02: H1 and H4 trend together (EMA21 vs EMA50 of the closed candles on both); 0 when they differ or data is missing.
+int HtfDir(void)
+  {
+   if(g_e21H1 <= 0.0 || g_e50H1 <= 0.0 || g_e21H4 <= 0.0 || g_e50H4 <= 0.0) return 0;
+   int h1 = (g_e21H1 > g_e50H1) ? 1 : ((g_e21H1 < g_e50H1) ? -1 : 0);
+   int h4 = (g_e21H4 > g_e50H4) ? 1 : ((g_e21H4 < g_e50H4) ? -1 : 0);
+   return (h1 != 0 && h1 == h4) ? h1 : 0;
+  }
+
 // Something turned against a scalp in direction dir: its trail starts early and is tight.
+// v1.02: a fakeout re-entry the other way counts as against; one this way overrides the M5 / Kalman / CHoCH turn.
 bool EarlyStart(const int dir)
   {
+   if(FrOn(-dir)) return true;                                       // fakeout re-entry the other way
+   if(FrOn(dir))  return false;                                      // the turn against was the fakeout
    if(g_tDir == -dir) return true;                                   // EMA trend turned
    if(g_ks * dir <= -KAL_DIR) return true;                           // Kalman slope against
    if(g_revDir == -dir && TimeCurrent() < g_revUntil) return true;   // CHoCH / reversal pattern against
@@ -4344,7 +4386,8 @@ double CtxBonus(const int dir)
 
 // Scalp trend score 0..1: the better the trend, the wider the trail.
 //   T = 0.30 EMA gap + 0.25 Kalman + 0.15 Hurst + 0.15 efficiency ratio + 0.15 H4 side (+ context bonus)
-//   0 when anything is against, x0.6 while H1 has not turned yet, >= 0.5 in a strong trend.
+//   0 when anything is against, x0.6 while H1 has not turned yet, >= 0.5 in a strong trend,
+//   >= FR_T during a fakeout re-entry this way (v1.02).
 double TrendScore(const int dir)
   {
    if(dir == 0) return 0.0;
@@ -4355,6 +4398,7 @@ double TrendScore(const int dir)
    double h4  = (g_h4Dir == dir) ? 1.0 : 0.0;
    double T   = 0.30 * gap + 0.25 * kal + 0.15 * hur + 0.15 * er + 0.15 * h4 + CtxBonus(dir);
    if(EarlyStart(dir)) return 0.0;
+   if(FrOn(dir)) return Clip(MathMax(T, FR_T), 0.0, 1.0);          // fakeout re-entry: the M5 EMAs lag behind it
    if(g_tDir != dir)
      {
       if(g_m5Dir != dir) return Clip(T * 0.3, 0.0, 1.0);
@@ -4389,10 +4433,11 @@ double SwingScore(const int dir)
    return Clip(T, 0.0, 1.0);
   }
 
-// The trend is still with a trade of this family (else no DCA on that side).
+// The trend is still with a trade of this family (else no DCA on that side). v1.02: a fakeout re-entry counts as trend.
 bool TrendWith(const int fam, const int d)
   {
    if(fam == 2) return (g_swDir == d && !SwingAgainst(d));
+   if(FrOn(d)) return true;
    return (g_tDir == d && !EarlyStart(d));
   }
 
@@ -4458,6 +4503,7 @@ string TrailName(const double T, const bool against)
 string TrailMode(void)
   {
    int d = (g_tDir != 0) ? g_tDir : g_m5Dir;
+   if(FrOn(g_frDir)) d = g_frDir;
    if(d == 0) return "TIGHT (no trend)";
    double T = TrendScore(d);
    return StringFormat("%s (T %.2f, %.2f ATR)", TrailName(T, EarlyStart(d)), T, EarlyStart(d) ? TRAIL_TIGHT : TR_A0 + TR_A1 * T);
@@ -4893,38 +4939,167 @@ bool WickLive(const int d)
   }
 
 //+------------------------------------------------------------------+
+//| Fakeout re-entry (v1.02)                                         |
+//+------------------------------------------------------------------+
+// One level for FrSweep: swept by the extreme x (M1 candle jx) by more than 0.05 x ATR M1 and at most FR_DEEP x ATR M5,
+// taken back by the last close, price on the trend side of it within FR_PRE candles before the extreme.
+// Keeps the strongest level (then the one nearest to the extreme).
+void FrLevel(const int d, const double L, const double x, const int jx, const int w, const string nm, int &bw, double &bp, string &bn)
+  {
+   if(L <= 0.0 || w <= 0) return;
+   double pk = 0.05 * g_sc.a1;
+   if((d > 0) ? (x >= L - pk) : (x <= L + pk)) return;                  // not swept
+   if(MathAbs(L - x) > FR_DEEP * g_atr5) return;                        // crashed through it: no fakeout
+   double c0 = g_sc.b[0].close;
+   if((d > 0) ? (c0 <= L) : (c0 >= L)) return;                          // not taken back
+   bool from = false;
+   for(int m = jx + 1; m <= jx + FR_PRE && m < 60; m++)
+      if((d > 0) ? (g_sc.b[m].close > L) : (g_sc.b[m].close < L)) { from = true; break; }
+   if(!from) return;
+   if(w > bw || (w == bw && MathAbs(L - x) < MathAbs(bp - x))) { bw = w; bp = L; bn = nm; }
+  }
+
+// The fakeout for a scalp in direction d inside the last FR_LOOK closed M1 candles (g_sc, filled for d): buys = a dip
+// below a level, then a close back above it (sells mirrored). Levels: M5 / M15 swing lows (buys) / highs (sells) older
+// than the dip, and the hourly levels of the liquidity kind (period / session high-low-open-close, equal highs / lows,
+// candle ranges, QM, support / resistance). lv = level, ext = sweep extreme, nm = level name.
+bool FrSweep(const int d, double &lv, double &ext, string &nm)
+  {
+   lv = 0.0; ext = 0.0; nm = "";
+   if(g_sc.a1 <= 0.0 || g_atr5 <= 0.0) return false;
+   int    jx = 0;
+   double x  = (d > 0) ? g_sc.b[0].low : g_sc.b[0].high;
+   for(int j = 1; j < FR_LOOK; j++)
+     {
+      double v = (d > 0) ? g_sc.b[j].low : g_sc.b[j].high;
+      if((d > 0) ? (v < x) : (v > x)) { x = v; jx = j; }
+     }
+   if(x <= 0.0) return false;
+   datetime tx = g_sc.b[jx].time;
+   int      bw = 0;
+   double   bp = 0.0;
+   string   bn = "";
+   for(int f = 0; f < 2; f++)                                          // M5 / M15 swings from before the dip
+     {
+      int n = (f == 0) ? g_sc.n5 : g_sc.n15;
+      if(n < 10) continue;
+      SwL s;
+      if(f == 0) ZigZag(g_m5, n, 2, s);
+      else       ZigZag(g_m15, n, 2, s);
+      for(int q = 0; q < s.n && q < 10; q++)
+        {
+         if(s.t[q] != -d || s.i[q] < 0 || s.i[q] >= n) continue;
+         datetime ts = (f == 0) ? g_m5[s.i[q]].time : g_m15[s.i[q]].time;
+         if(ts >= tx) continue;
+         FrLevel(d, s.p[q], x, jx, (f == 0) ? 2 : 3, (f == 0) ? "M5 swing" : "M15 swing", bw, bp, bn);
+        }
+     }
+   for(int i = 0; i < g_L.n; i++)                                      // hourly levels of the liquidity kind
+     {
+      int ty = g_L.lv[i].ty;
+      if(ty != ZT_HL && ty != ZT_LIQ && ty != ZT_CRT && ty != ZT_QM && ty != ZT_GEN) continue;
+      if(g_L.lv[i].dr != 0 && g_L.lv[i].dr != d) continue;
+      FrLevel(d, g_L.lv[i].p, x, jx, g_L.lv[i].w, g_L.lv[i].nm, bw, bp, bn);
+     }
+   if(bw <= 0) return false;
+   lv = bp; ext = x; nm = bn;
+   return true;
+  }
+
+// Every new M1 candle, after the trend, zones and M5 analysis. Starts when the H1 and H4 trends agree, the M5 trend is
+// not with them (and not strongly against), a level was swept and taken back (FrSweep) and the M1 candle that just
+// closed went with the trend as a CISD on M1 / M5. Ends when the M5 trend is back, after FR_SEC, when H1 / H4 part,
+// or failed: an M1 close beyond the sweep extreme, an M5 close FR_BACK x ATR back beyond the level or a strong M5 trend
+// against (then none that way for FR_COOL).
+void FrUpdate(void)
+  {
+   datetime now = TimeCurrent();
+   int      hd  = HtfDir();
+   if(g_frDir != 0)
+     {
+      int    d   = g_frDir;
+      string why = "";
+      bool   bad = false;
+      double c1  = iClose(_Symbol, PERIOD_M1, 1);
+      if(g_tDir == d)            why = "the scalp trend is back with it";
+      else if(now >= g_frUntil)  why = "1 hour over";
+      else if(hd != d)           why = "H1 / H4 trends not together any more";
+      else if(c1 > 0.0 && ((d > 0) ? (c1 < g_frExt) : (c1 > g_frExt)))
+        { why = "M1 close beyond the sweep extreme"; bad = true; }
+      else if(g_sc.n5 > 0 && g_atr5 > 0.0 && (long)g_m5[0].time + 300 > (long)g_frT &&
+              ((d > 0) ? (g_m5[0].close < g_frLvl - FR_BACK * g_atr5) : (g_m5[0].close > g_frLvl + FR_BACK * g_atr5)))
+        { why = "M5 close back beyond the level"; bad = true; }
+      else if(g_tDir == -d && g_tLvl == 2)
+        { why = "strong M5 trend against"; bad = true; }
+      if(why == "") return;
+      if(bad) g_frCool[(d > 0) ? 0 : 1] = now + FR_COOL;
+      g_last = StringFormat("fakeout re-entry %s ended: %s%s", (d > 0 ? "BUY" : "SELL"), why, (bad ? " - none that way for 30 min" : ""));
+      Print(g_last);
+      g_frDir = 0; g_frT = 0; g_frUntil = 0; g_frLvl = 0.0; g_frExt = 0.0; g_frNm = "";
+     }
+   if(hd == 0 || g_tDir == hd) return;                                 // no H1 / H4 trend, or the M5 trend is with it
+   if(g_tDir == -hd && g_tLvl == 2) return;                            // strong M5 trend against: no short fakeout
+   if(now < g_frCool[(hd > 0) ? 0 : 1] || g_atr1 <= 0.0 || g_atr5 <= 0.0) return;
+   if(!FillLive(hd)) return;
+   MqlRates k = g_sc.b[0];
+   if((hd > 0) ? (k.close <= k.open) : (k.close >= k.open)) return;   // the candle closed with the trend
+   if(!CisdM1(hd, g_sc) && !CisdM5(hd, g_m5, g_sc.n5)) return;        // change in state of delivery
+   double lv = 0.0, ext = 0.0;
+   string nm = "";
+   if(!FrSweep(hd, lv, ext, nm)) return;
+   g_frDir   = hd;
+   g_frT     = now;
+   g_frUntil = now + FR_SEC;
+   g_frLvl   = lv;
+   g_frExt   = ext;
+   g_frNm    = nm;
+   if(g_revDir == -hd) { g_revDir = 0; g_revUntil = 0; }              // that reversal signal was the fakeout
+   g_last = StringFormat("FAKEOUT RE-ENTRY %s: %s %s swept to %s and taken back + CISD | H1 + H4 trend with it, scalp trend not yet",
+                         (hd > 0 ? "BUY" : "SELL"), nm, DoubleToString(lv, _Digits), DoubleToString(ext, _Digits));
+   Print(g_last);
+  }
+
+//+------------------------------------------------------------------+
 //| Entries                                                          |
 //+------------------------------------------------------------------+
 // Scalp (every new M1 candle): the DDRecovery setup engine + EMA 9/21, in the M5 + H1 trend. Any setup is enough.
+// v1.02: during a fakeout re-entry the scalps go its way (H1 / H4 trend) on CISD candles, one per M5 candle, never 5X.
 void TryEntry(void)
   {
    if(InpMode == SSM_SWING)          { g_state = "Swing-only mode: no scalps"; return; }
    if(g_halted)                      { g_state = "HALTED (Max DD)"; return; }
    if(g_userPause)                   { g_state = "PAUSED from the panel - no new trades"; return; }
-   if(g_tDir == 0)                   { g_state = "no scalp trend - waiting"; return; }
+   int  d  = g_tDir;
+   bool fr = (g_frDir != g_tDir && FrOn(g_frDir));
+   if(fr) d = g_frDir;
+   if(d == 0)                        { g_state = "no scalp trend - waiting"; return; }
    if(TimeCurrent() < g_pauseUntil)  { g_state = "spike pause"; return; }
    string nw = "";
    if(NewsPhase(nw) > 0)             { g_state = "news pause"; return; }
    if(FridayWindow(TimeCurrent()))   { g_state = "Friday close - no new trades (weekend)"; return; }
    if(GroupClosing())                { g_state = "group profit close running"; return; }
    if(DdrBusy())                     { g_state = "DDRecovery is closing a group - waiting"; return; }
-   int    d    = g_tDir;
    string tags = "";
    bool   hp   = false;
    double x[NF];
    ArrayInitialize(x, 0.0);
    Evaluate(d, tags, hp, x);
+   if(fr && !HasTag(tags, "CISD"))   { g_state = "fakeout re-entry: waiting for a CISD candle"; return; }
    if(tags == "") { g_state = "waiting for a scalp setup"; return; }
+   datetime m5 = iTime(_Symbol, PERIOD_M5, 0);
+   if(fr && m5 != 0 && m5 == g_frM5) { g_state = "fakeout re-entry: one scalp per M5 candle"; return; }
+   if(fr) hp = false;                                                  // never 5X before the M5 trend is back
    string src = "", why = "";
    double p    = SignalProb(x, src);
    double mult = LotMult(hp, p, g_ks * d, g_hurst, g_vr, why);
-   bool   e9   = HasTag(tags, "E921");
+   bool   e9   = (!fr && HasTag(tags, "E921"));                        // FR: no EMA 9/21 exit (the M5 EMAs still lag)
    double w    = EntryWeight(d, e9, why);
    double lot  = MathMax(InpScalpLot * mult * w * LotScale(), LotFloor(InpScalpLot));
    if(!ClaimCandle(XEnt(d))) { g_state = "this M1 candle already has a new entry (DDRecovery)"; return; }
    string ps   = (p >= 0.0) ? StringFormat("p%d|", (int)MathRound(p * 100.0)) : "";
    string mk   = (mult > 1.0) ? "HP|" : ((mult < 1.0) ? "LO|" : "");
-   g_sig = StringFormat("%s %s | %s | %s", (d > 0 ? "BUY" : "SELL"), tags,
+   string fk   = fr ? "FR|" : "";
+   g_sig = StringFormat("%s %s%s | %s | %s", (d > 0 ? "BUY" : "SELL"), (fr ? "FAKEOUT RE-ENTRY " : ""), tags,
                         (p >= 0.0 ? StringFormat("p %.0f%% (%s)", p * 100.0, src) : "p -"), why);
    ArrayCopy(g_curX, x);
    double hd = HedgeLive(d);
@@ -4932,15 +5107,16 @@ void TryEntry(void)
    g_newHD  = hd;
    g_newFam = 1;
    g_newE9  = e9;
-   bool ok  = SendSplit(d, lot, "SSM|S|" + mk + ps + tags, false);
+   bool ok  = SendSplit(d, lot, "SSM|S|" + fk + mk + ps + tags, false);
    g_recX   = false;
    g_newHD  = 0.0;
    g_newFam = 0;
    g_newE9  = false;
    if(ok)
      {
-      g_last  = StringFormat("SCALP %s %.2f (x%.2f) %s | hedge %.1f ATR", (d > 0 ? "BUY" : "SELL"), FloorLot(lot), lot / InpScalpLot, tags,
-                             (g_atr5 > 0.0 ? hd / g_atr5 : 0.0));
+      if(fr) g_frM5 = m5;
+      g_last  = StringFormat("%s %s %.2f (x%.2f) %s | hedge %.1f ATR", (fr ? "FAKEOUT RE-ENTRY SCALP" : "SCALP"), (d > 0 ? "BUY" : "SELL"),
+                             FloorLot(lot), lot / InpScalpLot, tags, (g_atr5 > 0.0 ? hd / g_atr5 : 0.0));
       g_state = "scalp sent";
       PrintFormat("Scalp: %s | %s", g_last, g_sig);
      }
@@ -6257,7 +6433,7 @@ void UpdatePanel(const bool force = false)
    last = now;
    if(g_dup)
      {
-      PL(0, StringFormat("SCALP SWING MASTER v1.01  [%s]  %s", g_symTag, _Symbol), clrGold);
+      PL(0, StringFormat("SCALP SWING MASTER v1.02  [%s]  %s", g_symTag, _Symbol), clrGold);
       if(g_claimWait)
         {
          PL(1, "STARTING : checking that no other chart runs ScalpSwingMasterEA on this symbol (5 s) ...", clrSilver);
@@ -6317,6 +6493,14 @@ void UpdatePanel(const bool force = false)
      {
       tr  = (g_tDir > 0) ? "BUY " : "SELL ";
       tr += (g_tLvl == 2) ? "STRONG" : "NORMAL";
+     }
+   int trD = g_tDir;                                           // v1.02: a fakeout re-entry runs while the M5 EMAs lag
+   if(g_frDir != g_tDir && FrOn(g_frDir))
+     {
+      trD = g_frDir;
+      tr  = StringFormat("FAKEOUT RE-ENTRY %s (%s taken back, %s, %d min left)", (g_frDir > 0 ? "BUY" : "SELL"), g_frNm,
+                         (g_m5Dir == g_frDir ? "M5 EMAs with it, H1 close not" : (g_m5Dir == 0 ? "M5 EMAs mixed" : "M5 EMAs against")),
+                         (int)((g_frUntil - TimeCurrent()) / 60) + 1);
      }
    string sw = "NO SWING TREND (H4 EMA21/50 + D1 EMA50 not together)";
    if(g_swDir != 0)
@@ -6384,8 +6568,8 @@ void UpdatePanel(const bool force = false)
                                (lim > 0.0 ? " limit " + DoubleToString(lim, LotDigits()) : ""),
                                (g_sessKnown ? (InSession() ? "market open" : "market closed") : "sessions not listed"));
 
-   PL(0,  StringFormat("SCALP SWING MASTER v1.01  [%s]  %s  | %s", g_symTag, _Symbol, ModeName()), clrGold);
-   PL(1,  "Scalp    : " + tr + " | trail " + TrailMode(), (g_tDir > 0) ? clrDodgerBlue : (g_tDir < 0) ? clrOrange : clrSilver);
+   PL(0,  StringFormat("SCALP SWING MASTER v1.02  [%s]  %s  | %s", g_symTag, _Symbol, ModeName()), clrGold);
+   PL(1,  "Scalp    : " + tr + " | trail " + TrailMode(), (trD > 0) ? clrDodgerBlue : (trD < 0) ? clrOrange : clrSilver);
    PL(2,  "Swing    : " + sw + htf + va + dp, (g_swDir > 0) ? clrDodgerBlue : (g_swDir < 0) ? clrOrange : clrSilver);
    PL(3,  "Maths    : Kalman " + ks + " | Hurst " + hs + StringFormat(" | ER M5 %+.2f H1 %+.2f | H4 %s | RVOL H1 %.2f", g_er, g_erH1,
                                                                        (g_h4Dir > 0 ? "up" : (g_h4Dir < 0 ? "down" : "-")), g_rvH1) + rv, clrSilver);
@@ -6558,6 +6742,7 @@ int OnInit(void)
    g_pend = false; g_pendSw = false; g_m5New = false;
    g_pauseUntil = 0; g_spT = 0; g_spRef = 0.0; g_spDir = 0;
    g_ks = 0.0; g_hurst = -1.0; g_revDir = 0; g_revUntil = 0;
+   g_frDir = 0; g_frT = 0; g_frUntil = 0; g_frLvl = 0.0; g_frExt = 0.0; g_frNm = ""; g_frM5 = 0; g_frCool[0] = 0; g_frCool[1] = 0;
    g_m5Dir = 0; g_er = 0.0; g_h4Dir = 0; g_gp.ok = false; g_vr = 1.0; g_sgH = 0.0; g_sgD = 0.0;
    g_hd[0] = 0.0; g_hd[1] = 0.0; g_zcf[0] = 0.0; g_zcf[1] = 0.0;
    g_newHD = 0.0; g_newPar = 0; g_newFam = 0; g_newPB = 0; g_newTG = 0.0; g_newE9 = false; g_new2X = false; g_newT1 = 0.0; g_newT2 = 0.0;
@@ -6613,7 +6798,7 @@ int OnInit(void)
    if(!EventSetMillisecondTimer(TIMER_MS)) Print("Timer could not start - Telegram / push / learning / heartbeat need it. Reload the EA.");
    //--- what the broker allows
    double vmin = VMin(), vmax = VMax(), vst = VStep(), lim = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_LIMIT);
-   PrintFormat("ScalpSwingMasterEA v1.01 on %s [%s], %s: scalp lot %.2f, swing lot %.2f, 5X x%.1f, 2X DCA x%.1f, Max DD %s, day target %s, compounding %s, Telegram %s, magic %I64d (automatic).",
+   PrintFormat("ScalpSwingMasterEA v1.02 on %s [%s], %s: scalp lot %.2f, swing lot %.2f, 5X x%.1f, 2X DCA x%.1f, Max DD %s, day target %s, compounding %s, Telegram %s, magic %I64d (automatic).",
                _Symbol, g_symTag, ModeName(), InpScalpLot, InpSwingLot, InpHighProbMult, InpStrongDcaMult,
                (InpMaxDD > 0.0 ? DoubleToString(InpMaxDD, 1) + "%" : "OFF"), (InpDayTarget > 0.0 ? DoubleToString(InpDayTarget, 1) + "%" : "OFF"),
                (InpCompound ? "ON" : "OFF"), ((g_tgTok != "" && g_tgCh != "") ? "ON" : "OFF"), g_magic);
@@ -6632,7 +6817,7 @@ int OnInit(void)
                   "none of its trades opened / closed by it for 30 min, not in the first minute).",
                   (InpSmcMagic > 0 ? StringFormat("%I64d / %I64d", InpSmcMagic, InpSmcMagic + 1) : "770100..770401"), _Symbol);
    if(UninitializeReason() != REASON_CHARTCHANGE)
-      TgSend(StringFormat("ScalpSwingMasterEA v1.01 started on %s (%s, magic %I64d).", _Symbol, ModeName(), g_magic));
+      TgSend(StringFormat("ScalpSwingMasterEA v1.02 started on %s (%s, magic %I64d).", _Symbol, ModeName(), g_magic));
    return INIT_SUCCEEDED;
   }
 
@@ -6713,6 +6898,7 @@ void OnTick(void)
         }
       BuildAll(g_Z, g_L, g_F, g_TL, g_PL, g_vwap, Bid(), now);
       HedgeCalc();                                             // maths hedge distances for new scalps
+      FrUpdate();                                              // v1.02: fakeout re-entry starts / ends
       //--- spike pause: starts on a spike, ends when volatility is normal again (min 5, max 15 min)
       double rng = iHigh(_Symbol, PERIOD_M1, 1) - iLow(_Symbol, PERIOD_M1, 1);
       double ref = Buf(hATR_1, 2);                             // ATR before the spike candle

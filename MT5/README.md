@@ -323,7 +323,7 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 
 ## SMCTrendHedgeEA (Gold + BTC + ETH + US Oil)
 - **Note:** ScalpSwingMasterEA (below) is the new main EA – run only one main EA per symbol. Remove SMCTrendHedgeEA from every
-  chart / VPS and keep its trades open: ScalpSwingMasterEA v1.01 takes them over
+  chart / VPS and keep its trades open: ScalpSwingMasterEA (v1.01+) takes them over
 - **File:** `Experts/SMCTrendHedgeEA.mq5` – guide: `Guides/SMCTrendHedgeEA_Guide.md`
 - **Engines:** scalp (H4/H1 bias → M1 entry) + swing (D1/H4 bias → H1 entry), separate magic numbers
 - **Entries:** 8 SMC/price-action strategies (+6 tags in v1.12) (sweep+MSS, origin OB, FVG, Fib/OTE, breakout-retest, 3-candle,
@@ -344,7 +344,7 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 
 All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss / equity stop. Presets in `Presets/NewStrategies/`.
 
-## ScalpSwingMasterEA v1.01 (main EA, Gold + BTC + ETH + US Oil) – guide: `Guides/ScalpSwingMasterEA_Guide.md`
+## ScalpSwingMasterEA v1.02 (main EA, Gold + BTC + ETH + US Oil) – guide: `Guides/ScalpSwingMasterEA_Guide.md`
 - **File:** `Experts/ScalpSwingMasterEA.mq5` – load files `Presets/ScalpSwingMaster/` (SSM_Gold / BTC / ETH / Oil); replaces SMCTrendHedgeEA
 - **2 charts per symbol:** chart 1 ScalpSwingMasterEA, chart 2 DDRecoveryScalperEA v1.05 (same symbol, same terminal)
 
@@ -370,6 +370,12 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 - **v1.01 – old SMCTrendHedgeEA trades** (magic 770100 / 770200 / 770300 / 770400, swing +1) taken over like manual trades (hedge, trail,
   DCA, pool) once it runs nowhere: no chart of it on the symbol, none of its trades opened / closed by it for 30 min, first minute
   after start over. Its hedges stay with their trades (no 2nd hedge); while it runs, its trades and SSM's hedges / legs of them wait
+- **v1.02 – fakeout re-entry (FR):** H1 + H4 trend together (EMA21 vs EMA50), the scalp trend (M5 EMAs + H1 close) not with it yet,
+  a level swept and taken back within 30 M1 candles (M5 / M15 swing, period / session HLOC, equal highs / lows, CRT, QM, S/R; at most
+  3 ATR M5 deep), then an M1 / M5 CISD -> scalps with the H1 / H4 trend for up to 1 hour (CISD candles only, one per M5 candle,
+  never 5X, comment `SSM|S|FR|`). Meanwhile that side keeps its normal trail + DCA, the other side gets no new scalps, a tight
+  trail and no DCA. Fails on an M1 close past the sweep extreme, an M5 close 0.25 ATR back past the level or a strong M5 trend
+  against (then none that way for 30 min)
 - **With DDRecovery v1.05:** heartbeats both ways (DDR off -> red panel + push), one new entry per M1 candle and direction for both,
   one DCA leg per M1 candle, busy lock during group closes, DDR's First-Last OFF while SSM runs
 - **Broker safety:** volume step / min / max / limit, filling fallback, trade mode, permissions, sessions, retcode cooldowns, margin check

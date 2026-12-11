@@ -1,4 +1,4 @@
-; ScalpSwingMasterEA v1.01 - BTCUSD chart (main EA). DDRecoveryScalperEA v1.05 runs on a 2nd chart of the same symbol.
+; ScalpSwingMasterEA v1.02 - BTCUSD chart (main EA). DDRecoveryScalperEA v1.05 runs on a 2nd chart of the same symbol.
 ; Magic number is automatic (from the symbol name, shown on the panel). Telegram token / chat ID: type them in the Inputs tab.
 InpScalpLot=1.00
 InpSwingLot=1.00

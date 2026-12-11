@@ -1,4 +1,4 @@
-# ScalpSwingMasterEA v1.01 – Guide (Hinglish)
+# ScalpSwingMasterEA v1.02 – Guide (Hinglish)
 
 Ye symbol ka **MAIN EA** hai (SMCTrendHedgeEA ki jagah). Har symbol ke **2 chart**:
 - **Chart 1:** `ScalpSwingMasterEA` – trade kholta hai (scalp + swing), hedge, smart DCA, trail, booking.
@@ -69,6 +69,8 @@ Baaki sab andar se ATR ke hisaab se – har symbol pe khud adjust.
 | Alag ho to | NO TREND → naya scalp nahi | NO SWING TREND → naya swing nahi |
 
 Naya trade **sirf trend ki direction** me. Trend palta → us side ka DCA turant band.
+**v1.02:** scalp trend thodi der ke liye palta / mixed ho par **H1 + H4 trend wahi** ho, aur fakeout (sweep + level wapas + CISD)
+dikhe → **fakeout re-entry** (section 2).
 
 ## 2. Scalp entries (har naya M1 candle, koi ek setup kaafi)
 - **DDRecovery ka poora setup engine** (wahi zones + ~36 setups): `PB BO LVL SWP BRT VWAP FVG OB FIB BOS QM TL VP IFVG BRK
@@ -77,6 +79,24 @@ Naya trade **sirf trend ki direction** me. Trend palta → us side ka DCA turant
   EMA21 ko trend ki taraf dobara cross. Strong trend me E921 ka lot × 1.25.
 - E921 scalp ka exit alag bhi: entry ke baad wala M5 candle EMA21 (strong trend) / EMA9 (normal) ke against close → profit book.
 - Comment: `SSM|S|HP|p81|LVL+SWP…` (`HP` = 1X se bada, `LO` = chhota, `p81` = probability 81%).
+
+### Fakeout re-entry – FR (v1.02)
+Trend me price ek level tod ke (stop hunt) wapas aa jaye aur M5 EMA thodi der palat jaye – tab bhi trend ki taraf scalp:
+- **H1 + H4 trend ek side:** dono pe EMA21 vs EMA50 same side. Scalp trend (M5 EMA + H1 close) abhi saath **nahi** (palta ya
+  mixed; M5 ka **strong** ulta trend ho to nahi).
+- **Sweep + level wapas:** pichhle **30 M1 candle** me price kisi level ke paar gaya aur ab **wapas level ke andar close**. Level:
+  M5 / M15 swing low / high, din / 3 din / hafta / mahina / session ka high-low-open-close, equal highs / lows, candle range (CRT),
+  QM, support / resistance. Sweep max **3 ATR(M5)** gehra, aur sweep se pehle price level ki trend wali side pe tha.
+- **CISD:** abhi band hui M1 candle trend ki taraf + **M1 ya M5 CISD** (ulti candles ki series ke open ke paar close).
+- Tab **FR shuru** (max **1 ghanta**): scalp **H1 / H4 trend ki taraf** – sirf **CISD wali candle** pe, ek **M5 candle me max ek**,
+  lot normal (**5X kabhi nahi**; Kalman ulta ho to ×0.5, min 0.25X). Comment `SSM|S|FR|…`, log / panel me `FAKEOUT RE-ENTRY`.
+- **FR ke dauraan:** us side ke scalp ka trail **normal** (tight nahi, T ≥ 0.35) aur **DCA chalu**; ulti side (fakeout wali) ke
+  naye scalp **band**, uske scalp / hedge ka trail **tight** aur DCA band.
+- **Khatam:** scalp trend wapas aa gaya (phir normal mode), 1 ghanta pura, ya H1 / H4 alag ho gaye.
+  **Fail:** M1 close sweep ke extreme ke paar / M5 close level se 0.25 ATR(M5) paar / M5 ka strong ulta trend → **30 min** us side
+  FR nahi.
+- Dip ke **dauraan** (level wapas lene se pehle) jeet-ta scalp tight trail se profit lock kar leta hai – EA pehle se nahi jaan sakta
+  ki ye fakeout hai. Level wapas + CISD ke baad FR dobara entry deta hai.
 
 ## 3. Swing entries (har naya H1 candle, sirf swing trend ki direction)
 | Tag | Setup |
@@ -96,6 +116,7 @@ Naya trade **sirf trend ki direction** me. Trend palta → us side ka DCA turant
 
 ## 4. Lot ka faisla (trade kabhi block nahi – sirf lot)
 1. **5X** sirf 5X setup **aur** learning se proven (Kelly) → 1X se 5X tak. Learning nahi hui → 1X. Kelly f ≤ 0 → 0.5X.
+   **FR scalp kabhi 5X nahi.**
 2. × Kalman against 0.5, × Hurst ≤ 0.45 → 0.5, × **volatility targeting** (0.5–1).
 3. × **context:** strong H1 / H4 close + volume saath ×1.25, quiet market (RVOL < 0.7) ×0.75, buy / sell imbalance ±10%.
 4. × **scale:** compounding × day target (hit → ×0.5) × **DD scale** (5% DD tak 1, 25% DD pe 0.5).
@@ -103,7 +124,8 @@ Naya trade **sirf trend ki direction** me. Trend palta → us side ka DCA turant
 
 ## 5. Exit – sirf profit
 - **Scalp:** DDRecovery jaisa **trend-score trail** (T 0–1: EMA gap + Kalman + Hurst + efficiency + H4; jitna achha trend, utna
-  chauda trail; kuch against → TIGHT). E921 scalp ka EMA exit bhi (section 2).
+  chauda trail; kuch against → TIGHT). E921 scalp ka EMA exit bhi (section 2). FR chal raha ho to us side ka trail normal,
+  ulti side TIGHT (section 2).
 - **Swing:** ATR(H4) trend-score trail **+ H1 structure trail** (strong trend me door, weak me paas).
 - **Swing partials:** **1/3** pehle zone / liquidity / **1.272** extension pe, **1/3** **1.618** pe, baaki chalta hai.
 - **Pullback harvest:** jeet-ta swing apne impulse (≥ 1.5 ATR H1) ka **50–78.6%** wapas aaye + M5 rejection → ek leg, jo impulse
@@ -126,7 +148,8 @@ Naya trade **sirf trend ki direction** me. Trend palta → us side ka DCA turant
 ## 7. Smart DCA (scalp + swing)
 - **Levels:** hedge distance ke **0.40–0.85** ke beech 3 sabse strong zone / Fibonacci cluster (aapas me ≥ 0.15 door), warna
   0.5 / 0.618 / 0.786; low-volume node se bahar shift.
-- **Leg tabhi:** M1 rejection ya micro BOS **aur** trend abhi bhi saath (trend palta = us side DCA OFF). Ek M1 candle me symbol pe
+- **Leg tabhi:** M1 rejection ya micro BOS **aur** trend abhi bhi saath (trend palta = us side DCA OFF; **FR** chal raha ho to FR
+  wali side ON, ulti side OFF). Ek M1 candle me symbol pe
   max **ek** leg (DDRecovery ke saath shared).
 - **Lot:** jitna pool + basket profit hedge level tak **pay down** kar sake (min 0.25X), DD ke saath chhota. **Martingale nahi.**
 - **2X leg** sirf: trend + Kalman + strong zone + rejection + calm volatility (≤ 1.5×) + learning positive + pool. Kitne – trend
@@ -190,7 +213,7 @@ Naya trade **sirf trend ki direction** me. Trend palta → us side ka DCA turant
 ## 13. Panel (24 line) + buttons
 | Line | Kya |
 |---|---|
-| Scalp / Swing | trend, strong / normal, trail naam, swing score, strong H1 / H4 close + RVOL, value area, dPOC |
+| Scalp / Swing | trend, strong / normal, `FAKEOUT RE-ENTRY` (level, M5 EMA, minute bache), trail naam, swing score, strong H1 / H4 close + RVOL, value area, dPOC |
 | Maths / Risk | Kalman, Hurst, efficiency M5 / H1, H4 side, RVOL; GARCH, sigma 30 min / 1 din, hedge distance buy / sell |
 | Scalps / Swings / Manual | open, lots, DCA baskets (legs), pullback legs, hedges, net; Manual line pe `(SMC N)` ya `SMC wait: N – wajah` |
 | **DDR** | ON (uske trade, shield lots) / checking / **OFF (lal)**; doosre EA ke trade; hedge wait |
@@ -212,6 +235,7 @@ SMCTrendHedgeEA ke trade le liye hain wo bhi (manual jaise); jo SMC trade abhi r
 - **Telegram** (token + chat ID): EA start, har swing entry / partial / trail close, har hedge, group profit close, DCA basket close,
   day target, din ka summary, Max DD, DDR OFF / wapas ON, SMCTrendHedgeEA trade lene ka status (sirf badlne pe). Scalp entries Telegram pe nahi (bahut zyada hote hain) – wo log + panel me.
 - **Phone push** (MetaQuotes ID): day target, Max DD, **DDR OFF**. Har 7 s me max ek (MT5 ki limit se bachav).
+- Fakeout re-entry ka start / end sirf log + panel (`Last` line) me – Telegram nahi.
 - Har action ka CSV log: `MQL5\Files\SSM_logs` (symbol + din wise).
 
 ---
@@ -223,6 +247,8 @@ SMCTrendHedgeEA ke trade le liye hain wo bhi (manual jaise); jo SMC trade abhi r
 - **Oil:** aksar 1 lot = 1000 barrel → $1 move = $1000 per lot. BTC 5X = 5 BTC. Lot soch ke rakho.
 - GARCH / Cornish-Fisher / Kelly / AI **pichhle data** pe hain – future ke jhatke (news gap, flash crash) bade ho sakte hain.
 - Chart patterns, QM, three drives jaise setup code me **approximation** hain.
+- **Fakeout re-entry** M5 trend ke ulta entry hai (H1 / H4 ke saath) – fakeout asli reversal nikla to wo scalp loss / hedge me ja
+  sakta hai. Fail rule (sweep extreme / level ke paar close) FR band karta hai + 30 min rok; trade pe hedge hamesha.
 - Trade khule hon tab symbol ka naam (magic) ya DDR ka magic **mat badlo**.
 - SMCTrendHedgeEA ke purane trade SSM leta hai (v1.01): unka hedge bhi **margin** leta hai, aur SMC kahin aur (VPS) chal raha ho to
   dono EA ek trade pe ladenge – SMC ko **har jagah se hatao** (trade khule rehne do).

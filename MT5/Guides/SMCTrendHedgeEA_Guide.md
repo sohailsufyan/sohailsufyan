@@ -1,7 +1,7 @@
 # SMCTrendHedgeEA – Guide (Hinglish)
 
 > **Ab main EA ScalpSwingMasterEA hai.** SMCTrendHedgeEA ko har chart / VPS se hatao, uske **khule trade band mat karo** –
-> ScalpSwingMasterEA v1.01 unhe manual trade ki tarah le leta hai (hedge, trail, DCA, pool). Dono EA ek symbol pe saath mat chalao.
+> ScalpSwingMasterEA (v1.01+) unhe manual trade ki tarah le leta hai (hedge, trail, DCA, pool). Dono EA ek symbol pe saath mat chalao.
 > Details: `Guides/ScalpSwingMasterEA_Guide.md` section 9.
 
 Gold (XAUUSD) aur BTC (BTCUSD) ke liye ek hi EA. Ek copy Gold chart pe, ek copy BTC chart pe lagao.
