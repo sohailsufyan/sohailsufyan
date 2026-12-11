@@ -15,15 +15,28 @@
 //       TP -> BE  : TP breakeven par (loss mein ho tab) - price wapas BE
 //                   par aate hi sab 0 P/L par band (DCA recovery exit)
 //       REMOVE SL / REMOVE TP
+//       CLOSE 25% / 50% / 75% / 100% : saari positions ka utna hissa
+//                   market price par band (partial close)
 //   - SL/TP value 2 tarah se de sakte ho (Mode button se toggle):
+//       Price mode (DEFAULT): seedha price level likho (e.g. 2650.50)
 //       $ mode    : "SL 100" = poori basket max -$100 par band,
 //                   "TP 200" = poori basket +$200 par band
 //                   (breakeven se, swap + commission shamil)
-//       Price mode: seedha price level likho (e.g. 2650.50)
+//
+//  PARTIAL CLOSE ka hisaab:
+//   - Poori basket ke total lot ka X% band hota hai, har position se
+//     barabar hissa (broker ke lot step / min lot ke hisaab se round DOWN).
+//   - Rounding ke baad jo kami bache, wo sabse zyada profit wali position
+//     se poori ki jaati hai. Jaise 3 x 0.01 lot par 50% = 0.01 lot band
+//     (0.015 possible nahi, min lot 0.01).
+//   - Koi position min lot se chhoti nahi bachti.
+//   - Buy + Sell dono khule hon to dono side se X% band hota hai.
+//   - 100% = sab band. Iske liye default Yes/No confirm aata hai
+//     (InpConfirmCloseAll = false karke band kar sakte ho).
 //
 //  KYA NAHI KARTA: kabhi nayi position nahi kholta, kabhi khud se band nahi
-//  karta, koi automatic logic nahi - sirf tab SL/TP badalta hai jab aap
-//  button dabate ho.
+//  karta, koi automatic logic nahi - sirf tab SL/TP badalta / position band
+//  karta hai jab aap button dabate ho.
 //
 //  BUY + SELL dono khule (hedge) hon to:
 //   Ek hi level L par Buy-side aur Sell-side dono band hon, isliye:
@@ -52,11 +65,12 @@ input group "Filter"
 input long   InpMagic        = -1;     // Magic (-1 = sab: manual + saare EA)
 
 input group "Buttons"
-input string InpDefSL        = "100";  // Default SL box value
-input string InpDefTP        = "200";  // Default TP box value
-input bool   InpStartDollar  = true;   // Start in $ mode (false = Price mode)
+input string InpDefSL        = "";     // Default SL box value (khaali)
+input string InpDefTP        = "";     // Default TP box value (khaali)
+input bool   InpStartDollar  = false;  // Start in $ mode (false = Price mode)
 input int    InpBEOffsetPts  = 0;      // BE offset (points, profit side; 0 = exact BE)
 input bool   InpConfirm      = false;  // Har button par Yes/No confirm poochho
+input bool   InpConfirmCloseAll = true; // CLOSE 100% par Yes/No confirm
 input int    InpDeviation    = 30;     // Deviation (points)
 
 input group "Calculation"
@@ -436,6 +450,144 @@ void RemoveField(const bool removeSL)
    Msg(what + ": " + IntegerToString(ok) + " ok" + (fail > 0 ? ", " + IntegerToString(fail) + " fail" : ""), fail > 0 ? CLR_DN : CLR_UP);
   }
 
+//+------------------------------------------------------------------+
+//| Partial close: basket ke total lot ka pct (0.25 .. 1.0)          |
+//+------------------------------------------------------------------+
+int VolDigits(const double step)
+  {
+   int    d = 0;
+   double s = step;
+   while(s < 1.0 - 1e-9 && d < 8)
+     {
+      s *= 10.0;
+      d++;
+     }
+   return(d);
+  }
+
+void PartialClose(const double pct)
+  {
+   string what = (pct >= 0.999) ? "CLOSE 100%" : "CLOSE " + IntegerToString((int)MathRound(pct * 100)) + "%";
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   double minV = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   if(step <= 0)
+      step = 0.01;
+   int minS = (int)MathMax(1, MathRound(minV / step));
+   int vd   = VolDigits(step);
+
+   ulong  tk[];
+   int    n[], c[];
+   double pf[];
+   int    cnt = 0, totalS = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || !PosMatch())
+         continue;
+      ArrayResize(tk, cnt + 1);
+      ArrayResize(n, cnt + 1);
+      ArrayResize(c, cnt + 1);
+      ArrayResize(pf, cnt + 1);
+      tk[cnt] = t;
+      n[cnt]  = (int)MathRound(PositionGetDouble(POSITION_VOLUME) / step);
+      pf[cnt] = PositionGetDouble(POSITION_PROFIT);
+      c[cnt]  = 0;
+      totalS += n[cnt];
+      cnt++;
+     }
+   if(cnt == 0)
+     {
+      Msg(what + ": koi position nahi", CLR_DN);
+      return;
+     }
+
+   // Sort by profit (zyada profit pehle) - rounding ki kami inse poori hogi
+   for(int a = 0; a < cnt - 1; a++)
+      for(int b2 = a + 1; b2 < cnt; b2++)
+         if(pf[b2] > pf[a])
+           {
+            ulong  tt = tk[a]; tk[a] = tk[b2]; tk[b2] = tt;
+            int    tn = n[a];  n[a]  = n[b2];  n[b2]  = tn;
+            double tp = pf[a]; pf[a] = pf[b2]; pf[b2] = tp;
+           }
+
+   int target = 0;
+   if(pct >= 0.999)
+     {
+      for(int i = 0; i < cnt; i++)
+         c[i] = n[i];
+      target = totalS;
+     }
+   else
+     {
+      target = (int)MathFloor(totalS * pct + 1e-9);
+      int sum = 0;
+      for(int i = 0; i < cnt; i++)
+        {
+         int ci = (int)MathFloor(n[i] * pct + 1e-9);
+         if(ci > 0 && ci < minS)
+            ci = 0;
+         if(n[i] - ci > 0 && n[i] - ci < minS)
+            ci = n[i] - minS;
+         if(ci < minS)
+            ci = 0;
+         c[i] = ci;
+         sum += ci;
+        }
+      for(int i = 0; i < cnt && sum < target; i++)
+        {
+         while(sum < target)
+           {
+            int inc = (c[i] == 0) ? minS : 1;
+            int rest = n[i] - (c[i] + inc);
+            if(c[i] + inc > n[i] || inc > target - sum || (rest > 0 && rest < minS))
+               break;
+            c[i] += inc;
+            sum  += inc;
+           }
+        }
+      target = sum;
+     }
+
+   if(target <= 0)
+     {
+      Msg(what + ": lot bahut chhota (min lot " + DoubleToString(minV, vd) + ") - band nahi ho sakta", CLR_DN);
+      return;
+     }
+   string lotTxt = DoubleToString(target * step, vd);
+   bool needConfirm = (pct >= 0.999) ? (InpConfirmCloseAll || InpConfirm) : InpConfirm;
+   if(needConfirm && !MQLInfoInteger(MQL_TESTER))
+     {
+      if(MessageBox(what + ": " + lotTxt + " lot (total " + DoubleToString(totalS * step, vd) + ") band karun?", "BE Basket Manager", MB_YESNO | MB_ICONQUESTION) != IDYES)
+        {
+         Msg(what + ": cancel", CLR_MUTE);
+         return;
+        }
+     }
+
+   int ok = 0, fail = 0;
+   double done = 0;
+   for(int i = 0; i < cnt; i++)
+     {
+      if(c[i] <= 0)
+         continue;
+      double v = NormalizeDouble(c[i] * step, vd);
+      bool sent = (c[i] >= n[i]) ? trade.PositionClose(tk[i]) : trade.PositionClosePartial(tk[i], v);
+      uint rc = trade.ResultRetcode();
+      if(sent && (rc == TRADE_RETCODE_DONE || rc == TRADE_RETCODE_DONE_PARTIAL))
+        {
+         ok++;
+         done += v;
+        }
+      else
+        {
+         fail++;
+         Print("BE Manager: #", tk[i], " close fail: ", rc, " ", trade.ResultRetcodeDescription());
+        }
+     }
+   Msg(what + ": " + DoubleToString(done, vd) + " lot band (" + IntegerToString(ok) + " ok" + (fail > 0 ? ", " + IntegerToString(fail) + " fail" : "") + ")", fail > 0 ? CLR_DN : CLR_UP);
+  }
+
 double EditValue(const string name)
   {
    string t = ObjectGetString(0, name, OBJPROP_TEXT);
@@ -504,6 +656,10 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    else if(sparam == PFX + "bTPBE")  OnBE(false);
    else if(sparam == PFX + "bRmSL")  RemoveField(true);
    else if(sparam == PFX + "bRmTP")  RemoveField(false);
+   else if(sparam == PFX + "bC25")   PartialClose(0.25);
+   else if(sparam == PFX + "bC50")   PartialClose(0.50);
+   else if(sparam == PFX + "bC75")   PartialClose(0.75);
+   else if(sparam == PFX + "bC100")  PartialClose(1.00);
    Update();
   }
 
@@ -575,7 +731,7 @@ void MakeEdit(const string name, const int x, const int y, const int w, const st
 void BuildPanel()
   {
    int rowsH  = RowH() * (ROWS + 1) + 8;
-   int ctrlH  = (BtnH() + 6) * 4 + RowH() + 10;
+   int ctrlH  = (BtnH() + 6) * 5 + RowH() * 2 + 14;
    string bg  = PFX + "bg";
    if(ObjectFind(0, bg) < 0)
       ObjectCreate(0, bg, OBJ_RECTANGLE_LABEL, 0, 0, 0);
@@ -627,6 +783,16 @@ void BuildPanel()
    y += BtnH() + 6;
    MakeButton(PFX + "bRmSL",  x0,            y, half, "REMOVE SL", CLR_BTN, CLR_TXT);
    MakeButton(PFX + "bRmTP",  x0 + half + 6, y, half, "REMOVE TP", CLR_BTN, CLR_TXT);
+   y += BtnH() + 6;
+   MakeLabel(PFX + "lPC", x0, y + 2, InpFont - 1, true);
+   ObjectSetString(0, PFX + "lPC", OBJPROP_TEXT, "PARTIAL CLOSE (saari positions)");
+   ObjectSetInteger(0, PFX + "lPC", OBJPROP_COLOR, CLR_MUTE);
+   y += RowH();
+   int q = (full - 18) / 4;
+   MakeButton(PFX + "bC25",  x0,               y, q, "25%",  CLR_BTN, CLR_TXT);
+   MakeButton(PFX + "bC50",  x0 + (q + 6),     y, q, "50%",  CLR_BTN, CLR_TXT);
+   MakeButton(PFX + "bC75",  x0 + (q + 6) * 2, y, q, "75%",  CLR_BTN, CLR_TXT);
+   MakeButton(PFX + "bC100", x0 + (q + 6) * 3, y, q, "100%", CLR_DN,  clrWhite);
    y += BtnH() + 8;
    MakeLabel(PFX + "msg", x0, y, InpFont - 1, false);
   }
