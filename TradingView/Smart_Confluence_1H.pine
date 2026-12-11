@@ -1,0 +1,386 @@
+//@version=6
+// ===================================================================
+//  SMART CONFLUENCE 1H  -  Buy / Sell + Trailing + MTF Bias table
+// -------------------------------------------------------------------
+//  - Signal SIRF 1 Hr candle CLOSE par (non-repaint). Chart 1H ya usse
+//    chhota (5m/15m/30m) ho sakta hai - signal tabhi aata hai jab 1H
+//    candle band hoti hai.
+//  - Andar check hota hai (score 8 mein se):
+//      1. Close > EMA 200            5. Stoch RSI K > D (K < 80)
+//      2. EMA 21 > 34 > 50 (stack)   6. Close > Bollinger basis
+//      3. MACD > Signal              7. RSI(7) divergence (recent)
+//      4. RSI 50..75                 8. Reaction area (Fib / Pivot / HTF)
+//    Sell = ulta.
+//  - Gate: volatility (BB width percentile) dead na ho + trigger
+//    (MACD cross / StochRSI cross / divergence / EMA21 cross) + score.
+//  - Reaction area = price ne in levels ko wick se touch karke sahi side
+//    close kiya: Fib 0.5 / 0.618 / 0.786 (pichhla Week), Daily pivots
+//    (P R1-3 S1-3), 6M 3M 1M W 3D D ka High / Low / Close / Open.
+//  - Chart par sirf BUY / SELL label + trailing (ATR) line.
+//    Label par mouse rakho = tooltip mein score + kaunsa level.
+//  - Table (upar right): 5m 15m 30m 1H 4H D bias + RSI, POC (Daily),
+//    volatility, 1H score, current trade + trailing.
+//  - EMA / BB / levels chart par dikhane hon to settings mein ON karo.
+// ===================================================================
+indicator("Smart Confluence 1H - Buy/Sell + Bias", shorttitle = "SC-1H", overlay = true,
+     max_labels_count = 500, max_lines_count = 200, max_bars_back = 1500)
+
+// ---------------- Inputs ----------------
+grpS = "Signal (1H close)"
+sigTF     = input.timeframe("60", "Signal timeframe", group = grpS)
+minScore  = input.int(6, "Min score (8 mein se)", minval = 3, maxval = 8, group = grpS)
+needArea  = input.bool(true, "Reaction area zaroori (Fib / Pivot / HTF level)", group = grpS)
+tolATR    = input.float(0.2, "Area tolerance (x ATR)", minval = 0.05, step = 0.05, group = grpS)
+volMinPct = input.int(15, "Volatility min (BB width percentile)", minval = 0, maxval = 90, group = grpS)
+trailMult = input.float(2.5, "Trailing ATR multiplier", minval = 0.5, step = 0.1, group = grpS)
+
+grpI = "Indicators"
+e1L    = input.int(21, "EMA", group = grpI, inline = "e")
+e2L    = input.int(34, "", group = grpI, inline = "e")
+e3L    = input.int(50, "", group = grpI, inline = "e")
+e4L    = input.int(200, "", group = grpI, inline = "e")
+macdF  = input.int(12, "MACD", group = grpI, inline = "m")
+macdS  = input.int(26, "", group = grpI, inline = "m")
+macdG  = input.int(9, "", group = grpI, inline = "m")
+rsiL   = input.int(14, "RSI length", group = grpI)
+divL   = input.int(7, "Divergence RSI length", group = grpI)
+pivLb  = input.int(3, "Div pivot left / right", group = grpI, inline = "d")
+pivRb  = input.int(2, "", group = grpI, inline = "d")
+divLook = input.int(6, "Divergence valid (bars)", group = grpI)
+stLen  = input.int(14, "Stoch RSI len / K / D", group = grpI, inline = "s")
+stK    = input.int(3, "", group = grpI, inline = "s")
+stD    = input.int(3, "", group = grpI, inline = "s")
+bbLen  = input.int(20, "BB length / mult", group = grpI, inline = "b")
+bbMul  = input.float(2.0, "", group = grpI, inline = "b")
+atrL   = input.int(14, "ATR", group = grpI)
+
+grpV = "Chart par dikhao (default OFF = saaf chart)"
+showTrail = input.bool(true, "Trailing line", group = grpV)
+showEMA   = input.bool(false, "EMA 21 / 34 / 50 / 200", group = grpV)
+showBB    = input.bool(false, "Bollinger Band", group = grpV)
+showHTF   = input.bool(false, "HTF levels (6M 3M 1M W 3D D)", group = grpV)
+showPiv   = input.bool(false, "Pivot points (Daily)", group = grpV)
+showFib   = input.bool(false, "Fib 0.5 / 0.618 / 0.786 (pichhla Week)", group = grpV)
+showTbl   = input.bool(true, "Bias table", group = grpV)
+tblPosIn  = input.string("Top Right", "Table position", options = ["Top Right", "Bottom Right", "Top Left", "Bottom Left"], group = grpV)
+pocBins   = input.int(30, "POC rows", minval = 10, maxval = 100, group = grpV)
+
+// ---------------- Colors (white theme) ----------------
+cUp   = color.rgb(8, 153, 129)
+cDn   = color.rgb(242, 54, 69)
+cTxt  = color.rgb(19, 23, 34)
+cMute = color.rgb(120, 123, 134)
+cHead = color.rgb(240, 243, 250)
+cBrd  = color.rgb(209, 212, 220)
+cGold = color.rgb(184, 134, 11)
+
+// ---------------- 1H core (signal timeframe) ----------------
+f_core() =>
+    e21  = ta.ema(close, e1L)
+    e34  = ta.ema(close, e2L)
+    e50  = ta.ema(close, e3L)
+    e200 = ta.ema(close, e4L)
+    [mL, mS, mH] = ta.macd(close, macdF, macdS, macdG)
+    r  = ta.rsi(close, rsiL)
+    k  = ta.sma(ta.stoch(r, r, r, stLen), stK)
+    d  = ta.sma(k, stD)
+    [bM, bU, bL] = ta.bb(close, bbLen, bbMul)
+    bw = bM != 0 ? (bU - bL) / bM : 0.0
+    vr = ta.percentrank(bw, 100)
+    a  = ta.atr(atrL)
+    // RSI(7) divergence (pivot confirm = pivRb bars baad, repaint nahi)
+    r7   = ta.rsi(close, divL)
+    pl   = ta.pivotlow(r7, pivLb, pivRb)
+    ph   = ta.pivothigh(r7, pivLb, pivRb)
+    lowP = low[pivRb]
+    hiP  = high[pivRb]
+    var float plR = na
+    var float plP = na
+    var float phR = na
+    var float phP = na
+    bool bullD = false
+    bool bearD = false
+    if not na(pl)
+        if not na(plR) and lowP < plP and pl > plR
+            bullD := true
+        plR := pl
+        plP := lowP
+    if not na(ph)
+        if not na(phR) and hiP > phP and ph < phR
+            bearD := true
+        phR := ph
+        phP := hiP
+    bullRec = nz(ta.barssince(bullD), 999) <= divLook
+    bearRec = nz(ta.barssince(bearD), 999) <= divLook
+    // cross har bar calculate ho (or ke andar short-circuit se galat na ho)
+    xMU = ta.crossover(mL, mS)
+    xMD = ta.crossunder(mL, mS)
+    xKU = ta.crossover(k, d)
+    xKD = ta.crossunder(k, d)
+    xEU = ta.crossover(close, e21)
+    xED = ta.crossunder(close, e21)
+    trigL = xMU or xKU or bullD or xEU
+    trigS = xMD or xKD or bearD or xED
+    [close, a, e21, e34, e50, e200, mL, mS, r, k, d, bM, vr, bullRec, bearRec, trigL, trigS, ta.lowest(low, 3), ta.highest(high, 3)]
+
+[hC, hA, hE21, hE34, hE50, hE200, hM, hMS, hR, hK, hD, hBM, hVR, hBullDiv, hBearDiv, hTrigL, hTrigS, hLL3, hHH3] =
+     request.security(syminfo.tickerid, sigTF, f_core(), lookahead = barmerge.lookahead_off)
+
+// ---------------- HTF levels (non-repaint) ----------------
+f_lv(tf) =>
+    request.security(syminfo.tickerid, tf, [high[1], low[1], close[1], open[1], open], lookahead = barmerge.lookahead_on)
+
+[dH, dL, dC, dO1, dO]       = f_lv("D")
+[t3H, t3L, t3C, t3O1, t3O]  = f_lv("3D")
+[wH, wL, wC, wO1, wO]       = f_lv("W")
+[moH, moL, moC, moO1, moO]  = f_lv("M")
+[q3H, q3L, q3C, q3O1, q3O]  = f_lv("3M")
+[s6H, s6L, s6C, s6O1, s6O]  = f_lv("6M")
+
+// Daily classic pivots
+pP  = (dH + dL + dC) / 3
+pR1 = 2 * pP - dL
+pS1 = 2 * pP - dH
+pR2 = pP + (dH - dL)
+pS2 = pP - (dH - dL)
+pR3 = dH + 2 * (pP - dL)
+pS3 = dL - 2 * (dH - pP)
+
+// Fib of previous week (bull week = retrace from high, bear week = from low)
+wRng   = wH - wL
+bullWk = wC >= wO1
+f50  = bullWk ? wH - wRng * 0.5   : wL + wRng * 0.5
+f618 = bullWk ? wH - wRng * 0.618 : wL + wRng * 0.618
+f786 = bullWk ? wH - wRng * 0.786 : wL + wRng * 0.786
+
+f_levels() =>
+    v = array.from(dH, dL, dC, dO, t3H, t3L, t3C, t3O, wH, wL, wC, wO, moH, moL, moC, moO,
+         q3H, q3L, q3C, q3O, s6H, s6L, s6C, s6O, pP, pR1, pS1, pR2, pS2, pR3, pS3, f50, f618, f786)
+    n = array.from("D High", "D Low", "D Close", "D Open", "3D High", "3D Low", "3D Close", "3D Open",
+         "W High", "W Low", "W Close", "W Open", "M High", "M Low", "M Close", "M Open",
+         "3M High", "3M Low", "3M Close", "3M Open", "6M High", "6M Low", "6M Close", "6M Open",
+         "Pivot P", "R1", "S1", "R2", "S2", "R3", "S3", "Fib 0.5", "Fib 0.618", "Fib 0.786")
+    [v, n]
+
+// Reaction: wick level tak gaya (tolerance ke andar) aur sahi side close hua
+f_area(bool isLong, array<float> v, array<string> n, float tol) =>
+    string hit = ""
+    int cnt = 0
+    for i = 0 to array.size(v) - 1
+        x = array.get(v, i)
+        if not na(x) and tol > 0
+            ok = isLong ? (hLL3 <= x + tol and hLL3 >= x - tol and hC > x) : (hHH3 >= x - tol and hHH3 <= x + tol and hC < x)
+            if ok
+                cnt += 1
+                if cnt <= 3
+                    hit := hit + (hit == "" ? "" : ", ") + array.get(n, i)
+    hit
+
+// ---------------- Signal on 1H close ----------------
+canSig     = timeframe.in_seconds() <= timeframe.in_seconds(sigTF)
+isSigClose = canSig and barstate.isconfirmed and time_close == time_close(sigTF)
+
+string areaL = ""
+string areaS = ""
+if isSigClose
+    [lv, ln] = f_levels()
+    areaL := f_area(true, lv, ln, hA * tolATR)
+    areaS := f_area(false, lv, ln, hA * tolATR)
+
+volOK = hVR >= volMinPct
+scoreL = (hC > hE200 ? 1 : 0) + (hE21 > hE34 and hE34 > hE50 ? 1 : 0) + (hM > hMS ? 1 : 0) + (hR > 50 and hR < 75 ? 1 : 0)
+     + (hK > hD and hK < 80 ? 1 : 0) + (hC > hBM ? 1 : 0) + (hBullDiv ? 1 : 0) + (areaL != "" ? 1 : 0)
+scoreS = (hC < hE200 ? 1 : 0) + (hE21 < hE34 and hE34 < hE50 ? 1 : 0) + (hM < hMS ? 1 : 0) + (hR < 50 and hR > 25 ? 1 : 0)
+     + (hK < hD and hK > 20 ? 1 : 0) + (hC < hBM ? 1 : 0) + (hBearDiv ? 1 : 0) + (areaS != "" ? 1 : 0)
+
+var int   dir    = 0       // 1 = BUY chal raha, -1 = SELL, 0 = flat
+var float trail  = na
+var float entry  = na
+var int   lastSc = 0
+
+bool buySig  = false
+bool sellSig = false
+bool exitL   = false
+bool exitS   = false
+
+if isSigClose
+    // 1) trailing hit?
+    if dir == 1 and hC < trail
+        exitL := true
+        dir := 0
+    else if dir == -1 and hC > trail
+        exitS := true
+        dir := 0
+    // 2) naya signal
+    okL = volOK and hTrigL and scoreL >= minScore and (not needArea or areaL != "") and dir != 1
+    okS = volOK and hTrigS and scoreS >= minScore and (not needArea or areaS != "") and dir != -1
+    if okL and not okS
+        buySig := true
+        dir    := 1
+        entry  := hC
+        trail  := hC - hA * trailMult
+        lastSc := scoreL
+    else if okS and not okL
+        sellSig := true
+        dir     := -1
+        entry   := hC
+        trail   := hC + hA * trailMult
+        lastSc  := scoreS
+    // 3) trailing update (sirf favour mein)
+    else if dir == 1
+        trail := math.max(trail, hC - hA * trailMult)
+    else if dir == -1
+        trail := math.min(trail, hC + hA * trailMult)
+
+if buySig
+    label.new(bar_index, low, "BUY", yloc = yloc.belowbar, style = label.style_label_up, color = cUp, textcolor = color.white, size = size.small,
+         tooltip = "BUY @ " + str.tostring(hC, format.mintick) + "\nScore " + str.tostring(scoreL) + "/8\nArea: " + (areaL == "" ? "-" : areaL)
+         + "\nTrailing: " + str.tostring(trail, format.mintick) + (hBullDiv ? "\nRSI(7) bullish divergence" : ""))
+if sellSig
+    label.new(bar_index, high, "SELL", yloc = yloc.abovebar, style = label.style_label_down, color = cDn, textcolor = color.white, size = size.small,
+         tooltip = "SELL @ " + str.tostring(hC, format.mintick) + "\nScore " + str.tostring(scoreS) + "/8\nArea: " + (areaS == "" ? "-" : areaS)
+         + "\nTrailing: " + str.tostring(trail, format.mintick) + (hBearDiv ? "\nRSI(7) bearish divergence" : ""))
+
+plot(showTrail and dir == 1 ? trail : na, "Trailing BUY", color = cUp, linewidth = 2, style = plot.style_linebr)
+plot(showTrail and dir == -1 ? trail : na, "Trailing SELL", color = cDn, linewidth = 2, style = plot.style_linebr)
+
+// ---------------- Optional visuals (default OFF) ----------------
+plot(showEMA ? ta.ema(close, e1L) : na, "EMA 21", color = color.rgb(41, 98, 255), linewidth = 1)
+plot(showEMA ? ta.ema(close, e2L) : na, "EMA 34", color = color.rgb(156, 39, 176), linewidth = 1)
+plot(showEMA ? ta.ema(close, e3L) : na, "EMA 50", color = color.rgb(255, 152, 0), linewidth = 1)
+plot(showEMA ? ta.ema(close, e4L) : na, "EMA 200", color = cTxt, linewidth = 2)
+[cbM, cbU, cbL] = ta.bb(close, bbLen, bbMul)
+plot(showBB ? cbU : na, "BB Upper", color = color.new(cMute, 30))
+plot(showBB ? cbM : na, "BB Basis", color = color.new(cMute, 50))
+plot(showBB ? cbL : na, "BB Lower", color = color.new(cMute, 30))
+
+var array<line>  lvLines = array.new<line>()
+var array<label> lvLabs  = array.new<label>()
+
+f_add(float y, string txt, color col) =>
+    if not na(y)
+        array.push(lvLines, line.new(bar_index - 40, y, bar_index + 8, y, color = col, style = line.style_dotted, width = 1))
+        array.push(lvLabs, label.new(bar_index + 8, y, txt + "  " + str.tostring(y, format.mintick), style = label.style_label_left,
+             color = color.new(color.white, 100), textcolor = col, size = size.tiny))
+
+if barstate.islast
+    for l in lvLines
+        line.delete(l)
+    array.clear(lvLines)
+    for lb in lvLabs
+        label.delete(lb)
+    array.clear(lvLabs)
+    if showHTF
+        f_add(dH, "D H", cMute), f_add(dL, "D L", cMute), f_add(dO, "D O", cMute)
+        f_add(t3H, "3D H", cMute), f_add(t3L, "3D L", cMute)
+        f_add(wH, "W H", cTxt), f_add(wL, "W L", cTxt), f_add(wO, "W O", cTxt)
+        f_add(moH, "M H", cTxt), f_add(moL, "M L", cTxt), f_add(moO, "M O", cTxt)
+        f_add(q3H, "3M H", cTxt), f_add(q3L, "3M L", cTxt)
+        f_add(s6H, "6M H", cTxt), f_add(s6L, "6M L", cTxt)
+    if showPiv
+        f_add(pP, "P", cGold), f_add(pR1, "R1", cDn), f_add(pS1, "S1", cUp)
+        f_add(pR2, "R2", cDn), f_add(pS2, "S2", cUp), f_add(pR3, "R3", cDn), f_add(pS3, "S3", cUp)
+    if showFib
+        f_add(f50, "Fib 0.5", cGold), f_add(f618, "Fib 0.618", cGold), f_add(f786, "Fib 0.786", cGold)
+
+// ---------------- MTF bias ----------------
+f_bias() =>
+    e21 = ta.ema(close, e1L)
+    e50 = ta.ema(close, e3L)
+    [m, s, h] = ta.macd(close, macdF, macdS, macdG)
+    r = ta.rsi(close, rsiL)
+    sc = (close > e50 ? 1 : -1) + (e21 > e50 ? 1 : -1) + (m > s ? 1 : -1) + (r > 50 ? 1 : -1)
+    [sc, r]
+
+[b5, r5]   = request.security(syminfo.tickerid, "5", f_bias())
+[b15, r15] = request.security(syminfo.tickerid, "15", f_bias())
+[b30, r30] = request.security(syminfo.tickerid, "30", f_bias())
+[b60, r60] = request.security(syminfo.tickerid, "60", f_bias())
+[b240, r240] = request.security(syminfo.tickerid, "240", f_bias())
+[bD, rD]   = request.security(syminfo.tickerid, "D", f_bias())
+
+// ---------------- POC (aaj ka din, chart bars se) ----------------
+var int dayStart = 0
+if timeframe.change("D")
+    dayStart := time
+
+float poc = na
+if barstate.islast and showTbl
+    int cnt = 0
+    float hi = high
+    float lo = low
+    for i = 0 to 1499
+        if i > bar_index
+            break
+        if time[i] < dayStart
+            break
+        hi := math.max(hi, high[i])
+        lo := math.min(lo, low[i])
+        cnt += 1
+    if cnt > 0 and hi > lo
+        bins = array.new_float(pocBins, 0.0)
+        step = (hi - lo) / pocBins
+        for i = 0 to cnt - 1
+            b1 = math.max(0, math.min(pocBins - 1, int(math.floor((low[i] - lo) / step))))
+            b2 = math.max(0, math.min(pocBins - 1, int(math.floor((high[i] - lo) / step))))
+            vpart = nz(volume[i]) / (b2 - b1 + 1)
+            for j = b1 to b2
+                array.set(bins, j, array.get(bins, j) + vpart)
+        mx = array.max(bins)
+        if mx > 0
+            poc := lo + step * (array.indexof(bins, mx) + 0.5)
+
+// ---------------- Table ----------------
+tPos = tblPosIn == "Top Right" ? position.top_right : tblPosIn == "Bottom Right" ? position.bottom_right : tblPosIn == "Top Left" ? position.top_left : position.bottom_left
+var table tb = table.new(tPos, 3, 12, bgcolor = color.white, frame_color = cBrd, frame_width = 1, border_color = cBrd, border_width = 1)
+
+f_cell(int c, int r, string t, color fg, color bg) =>
+    table.cell(tb, c, r, t, text_color = fg, bgcolor = bg, text_size = size.small)
+
+f_biasRow(int row, string tf, int sc, float r) =>
+    string bt = na(sc) ? "-" : sc >= 2 ? "BULL" : sc <= -2 ? "BEAR" : "NEUTRAL"
+    color bc  = na(sc) ? cMute : sc >= 2 ? cUp : sc <= -2 ? cDn : cMute
+    f_cell(0, row, tf, cTxt, color.white)
+    f_cell(1, row, bt, color.white, bc)
+    f_cell(2, row, na(r) ? "-" : str.tostring(r, "#.0"), cTxt, color.white)
+
+if barstate.islast and showTbl
+    f_cell(0, 0, "SC-1H", cTxt, cHead)
+    f_cell(1, 0, "BIAS", cTxt, cHead)
+    f_cell(2, 0, "RSI", cTxt, cHead)
+    f_biasRow(1, "5m", b5, r5)
+    f_biasRow(2, "15m", b15, r15)
+    f_biasRow(3, "30m", b30, r30)
+    f_biasRow(4, "1H", b60, r60)
+    f_biasRow(5, "4H", b240, r240)
+    f_biasRow(6, "D", bD, rD)
+    f_cell(0, 7, "POC (D)", cTxt, cHead)
+    f_cell(1, 7, na(poc) ? "-" : str.tostring(poc, format.mintick), cGold, color.white)
+    f_cell(2, 7, na(poc) ? "-" : close > poc ? "Above" : "Below", na(poc) ? cMute : close > poc ? cUp : cDn, color.white)
+    string vTxt = hVR < 20 ? "LOW" : hVR > 80 ? "HIGH" : "NORMAL"
+    f_cell(0, 8, "Vol (1H)", cTxt, cHead)
+    f_cell(1, 8, vTxt, hVR < volMinPct ? cDn : cTxt, color.white)
+    f_cell(2, 8, str.tostring(hVR, "#") + "%", cMute, color.white)
+    f_cell(0, 9, "Score 1H", cTxt, cHead)
+    f_cell(1, 9, "B " + str.tostring(scoreL) + "/8", cUp, color.white)
+    f_cell(2, 9, "S " + str.tostring(scoreS) + "/8", cDn, color.white)
+    f_cell(0, 10, "Trade", cTxt, cHead)
+    f_cell(1, 10, dir == 1 ? "BUY" : dir == -1 ? "SELL" : "-", dir == 0 ? cMute : color.white, dir == 1 ? cUp : dir == -1 ? cDn : color.white)
+    f_cell(2, 10, dir == 0 ? "-" : "Trail " + str.tostring(trail, format.mintick), cTxt, color.white)
+    f_cell(0, 11, canSig ? "Signal" : "NOTE", cTxt, cHead)
+    f_cell(1, 11, canSig ? "1H close" : "1H ya chhota", canSig ? cMute : cDn, color.white)
+    f_cell(2, 11, canSig ? "" : "chart lagao", canSig ? cMute : cDn, color.white)
+
+// Data window (alerts / check ke liye, chart par nahi dikhte)
+plot(buySig ? 1 : 0, "BUY signal", display = display.data_window)
+plot(sellSig ? 1 : 0, "SELL signal", display = display.data_window)
+plot(ta.cum(buySig ? 1 : 0), "BUY count", display = display.data_window)
+plot(ta.cum(sellSig ? 1 : 0), "SELL count", display = display.data_window)
+plot(ta.cum(exitL or exitS ? 1 : 0), "Trail exit count", display = display.data_window)
+plot(scoreL, "Score BUY", display = display.data_window)
+plot(scoreS, "Score SELL", display = display.data_window)
+
+// ---------------- Alerts ----------------
+alertcondition(buySig, "SC-1H BUY", "SC-1H BUY {{ticker}} @ {{close}}")
+alertcondition(sellSig, "SC-1H SELL", "SC-1H SELL {{ticker}} @ {{close}}")
+alertcondition(exitL or exitS, "SC-1H Trailing hit", "SC-1H trailing stop hit {{ticker}} @ {{close}}")
