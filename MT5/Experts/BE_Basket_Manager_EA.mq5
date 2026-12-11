@@ -17,6 +17,13 @@
 //       REMOVE SL / REMOVE TP
 //       CLOSE 25% / 50% / 75% / 100% : saari positions ka utna hissa
 //                   market price par band (partial close)
+//       CLOSE BUY      : chart symbol ki saari Buy band
+//       CLOSE SELL     : chart symbol ki saari Sell band
+//       CLOSE PROFIT   : chart symbol ki sirf profit wali (profit + swap > 0)
+//       CLOSE <SYMBOL> : chart ka symbol (XAUUSD / BTCUSD / jo bhi) - sab band
+//       CLOSE ALL      : poore account ki SAARI positions, har symbol
+//                        (Magic filter laga ho to sirf us magic ki)
+//       100%, CLOSE <SYMBOL>, CLOSE ALL par default Yes/No confirm aata hai.
 //   - SL/TP value 2 tarah se de sakte ho (Mode button se toggle):
 //       Price mode (DEFAULT): seedha price level likho (e.g. 2650.50)
 //       $ mode    : "SL 100" = poori basket max -$100 par band,
@@ -70,7 +77,7 @@ input string InpDefTP        = "";     // Default TP box value (khaali)
 input bool   InpStartDollar  = false;  // Start in $ mode (false = Price mode)
 input int    InpBEOffsetPts  = 0;      // BE offset (points, profit side; 0 = exact BE)
 input bool   InpConfirm      = false;  // Har button par Yes/No confirm poochho
-input bool   InpConfirmCloseAll = true; // CLOSE 100% par Yes/No confirm
+input bool   InpConfirmCloseAll = true; // 100% / CLOSE SYMBOL / CLOSE ALL par Yes/No confirm
 input int    InpDeviation    = 30;     // Deviation (points)
 
 input group "Calculation"
@@ -84,6 +91,7 @@ input int    InpY            = 28;     // Panel Y (top se)
 input int    InpWidth        = 330;    // Panel width (px)
 input int    InpFont         = 9;      // Font size
 input int    InpRefreshMs    = 500;    // Refresh (ms)
+input bool   InpStartMin     = false;  // Panel minimized start ho
 
 input group "Chart Lines"
 input bool   InpShowLines    = true;              // Lines dikhao
@@ -107,6 +115,8 @@ string gCur      = "$";
 bool   gDollar   = true;
 string gMsg      = "Ready";
 color  gMsgClr   = C'120,123,134';
+bool   gMin      = false;   // panel minimized?
+int    gFullH    = 0;       // panel ki poori height
 
 struct Basket
   {
@@ -128,6 +138,7 @@ int OnInit()
    string ac = AccountInfoString(ACCOUNT_CURRENCY);
    gCur    = (ac == "USD" || ac == "USC" || ac == "") ? "$" : ac + " ";
    gDollar = InpStartDollar;
+   gMin    = InpStartMin;
    trade.SetDeviationInPoints(InpDeviation);
    trade.SetTypeFillingBySymbol(_Symbol);
    BuildPanel();
@@ -588,6 +599,79 @@ void PartialClose(const double pct)
    Msg(what + ": " + DoubleToString(done, vd) + " lot band (" + IntegerToString(ok) + " ok" + (fail > 0 ? ", " + IntegerToString(fail) + " fail" : "") + ")", fail > 0 ? CLR_DN : CLR_UP);
   }
 
+//+------------------------------------------------------------------+
+//| Close groups                                                     |
+//| mode 0 = BUY, 1 = SELL, 2 = PROFIT, 3 = chart SYMBOL (sab),      |
+//| mode 4 = ALL symbols (poora account)                             |
+//+------------------------------------------------------------------+
+void CloseGroup(const int mode)
+  {
+   string what = (mode == 0) ? "CLOSE BUY" : (mode == 1) ? "CLOSE SELL" : (mode == 2) ? "CLOSE PROFIT"
+               : (mode == 3) ? "CLOSE " + _Symbol : "CLOSE ALL (all symbols)";
+   ulong  tk[];
+   string sy[];
+   int    cnt  = 0;
+   double lots = 0.0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0)
+         continue;
+      if(mode <= 3)
+        {
+         if(!PosMatch())
+            continue;
+        }
+      else
+         if(InpMagic >= 0 && PositionGetInteger(POSITION_MAGIC) != InpMagic)
+            continue;
+      long type = PositionGetInteger(POSITION_TYPE);
+      if(mode == 0 && type != POSITION_TYPE_BUY)
+         continue;
+      if(mode == 1 && type != POSITION_TYPE_SELL)
+         continue;
+      if(mode == 2 && PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP) <= 0.0)
+         continue;
+      ArrayResize(tk, cnt + 1);
+      ArrayResize(sy, cnt + 1);
+      tk[cnt] = t;
+      sy[cnt] = PositionGetString(POSITION_SYMBOL);
+      lots   += PositionGetDouble(POSITION_VOLUME);
+      cnt++;
+     }
+   if(cnt == 0)
+     {
+      Msg(what + ": koi position nahi", CLR_MUTE);
+      return;
+     }
+   bool needConfirm = (mode >= 3) ? (InpConfirmCloseAll || InpConfirm) : InpConfirm;
+   if(needConfirm && !MQLInfoInteger(MQL_TESTER))
+     {
+      if(MessageBox(what + ": " + IntegerToString(cnt) + " positions (" + DoubleToString(lots, 2) + " lot) band karun?",
+                    "BE Basket Manager", MB_YESNO | MB_ICONQUESTION) != IDYES)
+        {
+         Msg(what + ": cancel", CLR_MUTE);
+         return;
+        }
+     }
+   int ok = 0, fail = 0;
+   for(int i = 0; i < cnt; i++)
+     {
+      trade.SetTypeFillingBySymbol(sy[i]);          // doosre symbol ka filling mode alag ho sakta hai
+      bool sent = trade.PositionClose(tk[i]);
+      uint rc   = trade.ResultRetcode();
+      if(sent && (rc == TRADE_RETCODE_DONE || rc == TRADE_RETCODE_DONE_PARTIAL))
+         ok++;
+      else
+        {
+         fail++;
+         Print("BE Manager: #", tk[i], " ", sy[i], " close fail: ", rc, " ", trade.ResultRetcodeDescription());
+        }
+     }
+   trade.SetTypeFillingBySymbol(_Symbol);
+   Msg(what + ": " + IntegerToString(ok) + " band" + (fail > 0 ? ", " + IntegerToString(fail) + " fail" : ""), fail > 0 ? CLR_DN : CLR_UP);
+  }
+
 double EditValue(const string name)
   {
    string t = ObjectGetString(0, name, OBJPROP_TEXT);
@@ -644,7 +728,12 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    if(id != CHARTEVENT_OBJECT_CLICK || StringFind(sparam, PFX + "b") != 0)
       return;
    ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
-   if(sparam == PFX + "bMode")
+   if(sparam == PFX + "bMin")
+     {
+      gMin = !gMin;
+      ApplyMin();
+     }
+   else if(sparam == PFX + "bMode")
      {
       gDollar = !gDollar;
       ObjectSetString(0, PFX + "bMode", OBJPROP_TEXT, gDollar ? "Mode: $" : "Mode: Price");
@@ -660,6 +749,11 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    else if(sparam == PFX + "bC50")   PartialClose(0.50);
    else if(sparam == PFX + "bC75")   PartialClose(0.75);
    else if(sparam == PFX + "bC100")  PartialClose(1.00);
+   else if(sparam == PFX + "bCB")    CloseGroup(0);
+   else if(sparam == PFX + "bCS")    CloseGroup(1);
+   else if(sparam == PFX + "bCP")    CloseGroup(2);
+   else if(sparam == PFX + "bCSym")  CloseGroup(3);
+   else if(sparam == PFX + "bCAll")  CloseGroup(4);
    Update();
   }
 
@@ -731,7 +825,7 @@ void MakeEdit(const string name, const int x, const int y, const int w, const st
 void BuildPanel()
   {
    int rowsH  = RowH() * (ROWS + 1) + 8;
-   int ctrlH  = (BtnH() + 6) * 5 + RowH() * 2 + 14;
+   int ctrlH  = (BtnH() + 6) * 8 + RowH() * 3 + 18;
    string bg  = PFX + "bg";
    if(ObjectFind(0, bg) < 0)
       ObjectCreate(0, bg, OBJ_RECTANGLE_LABEL, 0, 0, 0);
@@ -739,7 +833,8 @@ void BuildPanel()
    ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, InpX);
    ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, InpY);
    ObjectSetInteger(0, bg, OBJPROP_XSIZE, InpWidth);
-   ObjectSetInteger(0, bg, OBJPROP_YSIZE, rowsH + ctrlH);
+   gFullH = rowsH + ctrlH;
+   ObjectSetInteger(0, bg, OBJPROP_YSIZE, gFullH);
    ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, CLR_BG);
    ObjectSetInteger(0, bg, OBJPROP_BORDER_TYPE, BORDER_FLAT);
    ObjectSetInteger(0, bg, OBJPROP_COLOR, CLR_BRD);
@@ -747,6 +842,8 @@ void BuildPanel()
    ObjectSetInteger(0, bg, OBJPROP_HIDDEN, true);
 
    MakeLabel(PFX + "title", InpX + 10, InpY + 6, InpFont + 1, true);
+   MakeButton(PFX + "bMin", InpX + InpWidth - 32, InpY + 4, 26, gMin ? "+" : "-", CLR_BTN, CLR_TXT);
+   ObjectSetInteger(0, PFX + "bMin", OBJPROP_YSIZE, RowH());
    int keyW = (int)(InpWidth * 0.40);
    for(int r = 0; r < ROWS; r++)
      {
@@ -793,8 +890,39 @@ void BuildPanel()
    MakeButton(PFX + "bC50",  x0 + (q + 6),     y, q, "50%",  CLR_BTN, CLR_TXT);
    MakeButton(PFX + "bC75",  x0 + (q + 6) * 2, y, q, "75%",  CLR_BTN, CLR_TXT);
    MakeButton(PFX + "bC100", x0 + (q + 6) * 3, y, q, "100%", CLR_DN,  clrWhite);
+   y += BtnH() + 6;
+   MakeLabel(PFX + "lCG", x0, y + 2, InpFont - 1, true);
+   ObjectSetString(0, PFX + "lCG", OBJPROP_TEXT, "CLOSE");
+   ObjectSetInteger(0, PFX + "lCG", OBJPROP_COLOR, CLR_MUTE);
+   y += RowH();
+   MakeButton(PFX + "bCB",   x0,            y, half, "CLOSE BUY",  InpBuyClr,  clrWhite);
+   MakeButton(PFX + "bCS",   x0 + half + 6, y, half, "CLOSE SELL", InpSellClr, clrWhite);
+   y += BtnH() + 6;
+   MakeButton(PFX + "bCP",   x0,            y, half, "CLOSE PROFIT", CLR_UP, clrWhite);
+   MakeButton(PFX + "bCSym", x0 + half + 6, y, half, "CLOSE " + _Symbol, CLR_BTN, CLR_DN);
+   y += BtnH() + 6;
+   MakeButton(PFX + "bCAll", x0,            y, full, "CLOSE ALL POSITIONS (all symbols)", CLR_DN, clrWhite);
    y += BtnH() + 8;
    MakeLabel(PFX + "msg", x0, y, InpFont - 1, false);
+   ApplyMin();
+  }
+
+// Minimize: sirf title bar (BE + floating P/L) dikhe, baaki panel chhup jaye
+void ApplyMin()
+  {
+   int total = ObjectsTotal(0, -1, -1);
+   for(int i = total - 1; i >= 0; i--)
+     {
+      string nm = ObjectName(0, i, -1, -1);
+      if(StringFind(nm, PFX) != 0)
+         continue;
+      if(nm == PFX + "bg" || nm == PFX + "title" || nm == PFX + "bMin"
+         || StringFind(nm, PFX + "ln_") == 0 || StringFind(nm, PFX + "lb_") == 0)
+         continue;
+      ObjectSetInteger(0, nm, OBJPROP_TIMEFRAMES, gMin ? OBJ_NO_PERIODS : OBJ_ALL_PERIODS);
+     }
+   ObjectSetInteger(0, PFX + "bg", OBJPROP_YSIZE, gMin ? RowH() + 12 : gFullH);
+   ObjectSetString(0, PFX + "bMin", OBJPROP_TEXT, gMin ? "+" : "-");
   }
 
 void SetRow(const int r, const string key, const string val, const color vc)
@@ -857,7 +985,10 @@ void Update()
    double bid   = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double ask   = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
 
-   ObjectSetString(0, PFX + "title", OBJPROP_TEXT, "BASKET MANAGER  |  " + _Symbol);
+   string ttl = "BASKET MANAGER  |  " + _Symbol;
+   if(gMin)
+      ttl = _Symbol + (b.hasBE ? "  BE " + Px(b.be) : "") + (nAll > 0 ? "  " + Money(b.floatPL) : "  flat");
+   ObjectSetString(0, PFX + "title", OBJPROP_TEXT, ttl);
    ObjectSetInteger(0, PFX + "title", OBJPROP_COLOR, CLR_TXT);
 
    int r = 0;
