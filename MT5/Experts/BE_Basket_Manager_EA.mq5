@@ -46,9 +46,18 @@
 //   - 100% = sab band. Iske liye default Yes/No confirm aata hai
 //     (InpConfirmCloseAll = false karke band kar sakte ho).
 //
-//  KYA NAHI KARTA: kabhi nayi position nahi kholta, kabhi khud se band nahi
-//  karta, koi automatic logic nahi - sirf tab SL/TP badalta / position band
-//  karta hai jab aap button dabate ho.
+//  ONE-TAP ENTRY (OPEN):
+//   - "Lot" box = HAR leg ka lot, "Legs" box = kitni positions khulengi.
+//     Misaal: Lot 1.00, Legs 10 -> 10 positions x 1.00 = 10.00 lot TOTAL.
+//   - BUY / SELL button = sab legs turant market price par (bina SL/TP).
+//     Uske baad QUICK SL / QUICK TP / SET SL se SL-TP lagao.
+//   - Safety: Max legs, Max total lot, Max spread, free margin check -
+//     inme se koi fail ho to EA ek bhi order nahi bhejta.
+//   - Entries magic = InpEntryMagic (default 0 = manual jaisi), isliye panel
+//     inhe baaki manual trades ke saath ek basket mein ginta hai.
+//
+//  KYA NAHI KARTA: koi automatic logic nahi - khud se trade nahi kholta,
+//  khud se band nahi karta. Sab kuch sirf aapke button dabane par hota hai.
 //
 //  BUY + SELL dono khule (hedge) hon to:
 //   Ek hi level L par Buy-side aur Sell-side dono band hon, isliye:
@@ -67,7 +76,7 @@
 //+------------------------------------------------------------------+
 #property copyright "Educational"
 #property version   "1.00"
-#property description "One-tap basket SL/TP/Breakeven manager with $ panel. Never opens trades."
+#property description "One-tap basket entry (lot x legs), SL/TP/Breakeven manager with $ panel. Acts only on button taps."
 
 #include <Trade/Trade.mqh>
 CTrade trade;
@@ -88,6 +97,16 @@ input bool   InpConfirm      = false;  // Har button par Yes/No confirm poochho
 input bool   InpConfirmCloseAll = true; // 100% / CLOSE SYMBOL / CLOSE ALL par Yes/No confirm
 input int    InpDeviation    = 30;     // Deviation (points)
 
+input group "One-tap Entry"
+input bool   InpEntryOn      = true;   // BUY / SELL entry buttons dikhao
+input string InpDefLot       = "0.01"; // Default Lot box (HAR leg ka lot)
+input string InpDefLegs      = "1";    // Default Legs box (kitni positions)
+input int    InpMaxLegs      = 20;     // Max legs ek tap mein
+input double InpMaxTotalLots = 10.0;   // Max TOTAL lot ek tap mein (0 = no limit)
+input int    InpMaxSpreadPts = 0;      // Max spread (points) entry ke liye (0 = off)
+input long   InpEntryMagic   = 0;      // Entry magic (0 = manual jaisa)
+input string InpEntryComment = "BEM";  // Order comment
+
 input group "Calculation"
 input bool   InpIncSwap      = true;   // Swap shamil karo
 input bool   InpIncComm      = true;   // Commission shamil karo
@@ -100,6 +119,7 @@ input int    InpWidth        = 330;    // Panel width (px)
 input int    InpFont         = 9;      // Font size
 input int    InpRefreshMs    = 500;    // Refresh (ms)
 input bool   InpStartMin     = false;  // Panel minimized start ho
+input bool   InpTwoCol       = true;   // 2 column panel (numbers left, buttons right - kam height)
 
 input group "Chart Lines"
 input bool   InpShowLines    = true;              // Lines dikhao
@@ -125,6 +145,7 @@ string gMsg      = "Ready";
 color  gMsgClr   = C'120,123,134';
 bool   gMin      = false;   // panel minimized?
 int    gFullH    = 0;       // panel ki poori height
+int    gFullW    = 0;       // panel ki poori width
 double gLock[5];            // LOCK button values (price)
 int    gLockN    = 0;
 double gTPq[5];             // QUICK TP values
@@ -144,7 +165,7 @@ struct Basket
 //+------------------------------------------------------------------+
 int OnInit()
   {
-   if(InpRefreshMs < 100 || InpWidth < 300 || InpFont < 6 || InpBEOffset < 0)
+   if(InpRefreshMs < 100 || InpWidth < 300 || InpFont < 6 || InpBEOffset < 0 || InpMaxLegs < 1)
      {
       Print("BE Manager: Refresh >= 100 ms, Width >= 300, Font >= 6, BE offset >= 0 rakho.");
       return(INIT_PARAMETERS_INCORRECT);
@@ -689,6 +710,92 @@ void CloseGroup(const int mode)
    Msg(what + ": " + IntegerToString(ok) + " band" + (fail > 0 ? ", " + IntegerToString(fail) + " fail" : ""), fail > 0 ? CLR_DN : CLR_UP);
   }
 
+//+------------------------------------------------------------------+
+//| One-tap entry: Legs x Lot                                        |
+//+------------------------------------------------------------------+
+void OpenLegs(const bool isBuy)
+  {
+   string side = isBuy ? "BUY" : "SELL";
+   if(!MQLInfoInteger(MQL_TRADE_ALLOWED) || !TerminalInfoInteger(TERMINAL_TRADE_ALLOWED))
+     {
+      Msg(side + ": Algo Trading OFF hai - toolbar / EA settings mein ON karo", CLR_DN);
+      return;
+     }
+   double lot  = EditValue(PFX + "eLot");
+   int    legs = (int)MathRound(EditValue(PFX + "eLegs"));
+   if(lot <= 0 || legs < 1)
+     {
+      Msg(side + ": Lot aur Legs box mein sahi number likho", CLR_DN);
+      return;
+     }
+   if(legs > InpMaxLegs)
+     {
+      Msg(side + ": Legs " + IntegerToString(legs) + " > max " + IntegerToString(InpMaxLegs) + " (input InpMaxLegs)", CLR_DN);
+      return;
+     }
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   double minV = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double maxV = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   if(step <= 0)
+      step = 0.01;
+   int    vd   = VolDigits(step);
+   double lotN = NormalizeDouble(MathFloor(lot / step + 1e-9) * step, vd);
+   if(lotN < minV)
+     {
+      Msg(side + ": lot " + DoubleToString(lot, vd) + " broker ke min " + DoubleToString(minV, vd) + " se kam", CLR_DN);
+      return;
+     }
+   if(maxV > 0 && lotN > maxV)
+     {
+      Msg(side + ": ek order max " + DoubleToString(maxV, vd) + " lot (broker limit) - Legs badhao, Lot ghatao", CLR_DN);
+      return;
+     }
+   double total = lotN * legs;
+   if(InpMaxTotalLots > 0 && total > InpMaxTotalLots + 1e-9)
+     {
+      Msg(side + ": total " + DoubleToString(total, vd) + " lot > max " + DoubleToString(InpMaxTotalLots, 2) + " (input InpMaxTotalLots)", CLR_DN);
+      return;
+     }
+   long spr = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
+   if(InpMaxSpreadPts > 0 && spr > InpMaxSpreadPts)
+     {
+      Msg(side + ": spread " + IntegerToString(spr) + " > max " + IntegerToString(InpMaxSpreadPts) + " pts - entry nahi li", CLR_DN);
+      return;
+     }
+   double price  = isBuy ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double margin = 0.0;
+   ENUM_ORDER_TYPE ot = isBuy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   if(OrderCalcMargin(ot, _Symbol, total, price, margin) && margin > AccountInfoDouble(ACCOUNT_MARGIN_FREE))
+     {
+      Msg(side + ": margin kam - chahiye " + Money(margin, false) + ", free " + Money(AccountInfoDouble(ACCOUNT_MARGIN_FREE), false), CLR_DN);
+      return;
+     }
+   string what = side + " " + IntegerToString(legs) + " x " + DoubleToString(lotN, vd) + " = " + DoubleToString(total, vd) + " lot";
+   if(!Confirm(what + " kholun?"))
+     {
+      Msg(what + ": cancel", CLR_MUTE);
+      return;
+     }
+   trade.SetExpertMagicNumber(InpEntryMagic);
+   trade.SetTypeFillingBySymbol(_Symbol);
+   int ok = 0;
+   for(int i = 0; i < legs; i++)
+     {
+      string cmt  = InpEntryComment + " " + IntegerToString(i + 1) + "/" + IntegerToString(legs);
+      bool   sent = isBuy ? trade.Buy(lotN, _Symbol, 0.0, 0.0, 0.0, cmt) : trade.Sell(lotN, _Symbol, 0.0, 0.0, 0.0, cmt);
+      uint   rc   = trade.ResultRetcode();
+      if(sent && (rc == TRADE_RETCODE_DONE || rc == TRADE_RETCODE_PLACED || rc == TRADE_RETCODE_DONE_PARTIAL))
+         ok++;
+      else
+        {
+         Print("BE Manager: ", side, " leg ", i + 1, " fail: ", rc, " ", trade.ResultRetcodeDescription());
+         Msg(what + ": " + IntegerToString(ok) + " khule, leg " + IntegerToString(i + 1) + " fail (" + trade.ResultRetcodeDescription() + ") - baaki roke", CLR_DN);
+         return;
+        }
+     }
+   Msg(what + ": " + IntegerToString(ok) + " ok - ab SL/TP lagao", CLR_UP);
+  }
+
 double EditValue(const string name)
   {
    string t = ObjectGetString(0, name, OBJPROP_TEXT);
@@ -818,6 +925,8 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       ObjectSetString(0, PFX + "bMode", OBJPROP_TEXT, gDollar ? "Mode: $" : "Mode: Price");
       Msg(gDollar ? "Mode: $ (box = dollars)" : "Mode: Price (box = price level)", CLR_BLUE);
      }
+   else if(sparam == PFX + "bBuy")   OpenLegs(true);
+   else if(sparam == PFX + "bSell")  OpenLegs(false);
    else if(sparam == PFX + "bSetSL") OnSetLevel(true);
    else if(sparam == PFX + "bSetTP") OnSetLevel(false);
    else if(sparam == PFX + "bSLBE")  OnBE(true);
@@ -911,15 +1020,17 @@ void BuildPanel()
   {
    int rowsH  = RowH() * (ROWS + 1) + 8;
    int extra  = (gLockN > 0 ? 1 : 0) + (gTPqN > 0 ? 1 : 0) + (gSLqN > 0 ? 1 : 0);
-   int ctrlH  = (BtnH() + 6) * (8 + extra) + RowH() * (3 + extra) + 18;
+   int ent    = InpEntryOn ? 1 : 0;
+   int ctrlH  = (BtnH() + 6) * (8 + extra + 2 * ent) + RowH() * (3 + extra + ent) + 18;
+   gFullW     = InpTwoCol ? InpWidth * 2 : InpWidth;
    string bg  = PFX + "bg";
    if(ObjectFind(0, bg) < 0)
       ObjectCreate(0, bg, OBJ_RECTANGLE_LABEL, 0, 0, 0);
    ObjectSetInteger(0, bg, OBJPROP_CORNER, CORNER_LEFT_UPPER);
    ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, InpX);
    ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, InpY);
-   ObjectSetInteger(0, bg, OBJPROP_XSIZE, InpWidth);
-   gFullH = rowsH + ctrlH;
+   ObjectSetInteger(0, bg, OBJPROP_XSIZE, gFullW);
+   gFullH = InpTwoCol ? MathMax(rowsH, RowH() + 8 + ctrlH) : rowsH + ctrlH;
    ObjectSetInteger(0, bg, OBJPROP_YSIZE, gFullH);
    ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, CLR_BG);
    ObjectSetInteger(0, bg, OBJPROP_BORDER_TYPE, BORDER_FLAT);
@@ -939,10 +1050,28 @@ void BuildPanel()
      }
 
    // ---- Controls ----
-   int x0   = InpX + 10;
+   int x0   = InpX + (InpTwoCol ? InpWidth : 0) + 10;
    int full = InpWidth - 20;
    int half = (full - 6) / 2;
-   int y    = InpY + rowsH;
+   int y    = InpTwoCol ? InpY + RowH() + 8 : InpY + rowsH;
+   if(InpEntryOn)
+     {
+      MakeLabel(PFX + "lOpen", x0, y + 2, InpFont - 1, true);
+      ObjectSetInteger(0, PFX + "lOpen", OBJPROP_COLOR, CLR_MUTE);
+      y += RowH();
+      int lw2 = 36;
+      int ew  = (full - 2 * lw2 - 12) / 2;
+      MakeLabel(PFX + "lLot", x0, y + 4, InpFont, true);
+      ObjectSetString(0, PFX + "lLot", OBJPROP_TEXT, "Lot");
+      MakeEdit(PFX + "eLot", x0 + lw2, y, ew, InpDefLot);
+      MakeLabel(PFX + "lLegs", x0 + lw2 + ew + 12, y + 4, InpFont, true);
+      ObjectSetString(0, PFX + "lLegs", OBJPROP_TEXT, "Legs");
+      MakeEdit(PFX + "eLegs", x0 + 2 * lw2 + ew + 12, y, ew, InpDefLegs);
+      y += BtnH() + 6;
+      MakeButton(PFX + "bBuy",  x0,            y, half, "BUY",  InpBuyClr,  clrWhite);
+      MakeButton(PFX + "bSell", x0 + half + 6, y, half, "SELL", InpSellClr, clrWhite);
+      y += BtnH() + 6;
+     }
    int lblW = 22;
    int modeW = 92;
    int editW = (full - modeW - 6 - 2 * lblW - 6) / 2;
@@ -1041,6 +1170,7 @@ void ApplyMin()
       ObjectSetInteger(0, nm, OBJPROP_TIMEFRAMES, gMin ? OBJ_NO_PERIODS : OBJ_ALL_PERIODS);
      }
    ObjectSetInteger(0, PFX + "bg", OBJPROP_YSIZE, gMin ? RowH() + 12 : gFullH);
+   ObjectSetInteger(0, PFX + "bg", OBJPROP_XSIZE, gMin ? InpWidth : gFullW);
    ObjectSetString(0, PFX + "bMin", OBJPROP_TEXT, gMin ? "+" : "-");
   }
 
@@ -1155,6 +1285,16 @@ void Update()
    double ml  = AccountInfoDouble(ACCOUNT_MARGIN_LEVEL);
    SetRow(r++, "Today | Bal | Eq", Money(today) + " | " + Money(bal, false) + " | " + Money(eq, false) + (ml > 0 ? " | ML " + DoubleToString(ml, 0) + "%" : ""), PnlClr(today));
 
+   if(InpEntryOn)
+     {
+      double lotE  = EditValue(PFX + "eLot");
+      int    legsE = (int)MathRound(EditValue(PFX + "eLegs"));
+      string ot    = "OPEN (one tap)";
+      if(lotE > 0 && legsE >= 1)
+         ot = "OPEN  " + IntegerToString(legsE) + " x " + DoubleToString(lotE, 2) + " = " + DoubleToString(lotE * legsE, 2)
+              + " lot  (" + Money(b.k * lotE * legsE, false) + " / 1.00)";
+      ObjectSetString(0, PFX + "lOpen", OBJPROP_TEXT, ot);
+     }
    ObjectSetString(0, PFX + "msg", OBJPROP_TEXT, gMsg);
    ObjectSetInteger(0, PFX + "msg", OBJPROP_COLOR, gMsgClr);
 
