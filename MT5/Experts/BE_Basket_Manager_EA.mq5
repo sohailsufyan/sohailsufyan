@@ -12,6 +12,8 @@
 //       SET SL    : poori basket ka SL ek level par
 //       SET TP    : poori basket ka TP ek level par
 //       SL -> BE  : SL breakeven par (profit mein ho tab) - risk free
+//       QUICK TP +2 .. +10 : TP = Breakeven + utna price (Sell: BE - price)
+//       QUICK SL -2 .. -10 : SL = Breakeven - utna price (Sell: BE + price)
 //       LOCK +2 / +4 / +6 / +8 / +10 : SL = Breakeven + utna PRICE move
 //                   (Buy: BE + 2.00, Sell: BE - 2.00). Gold mein 2.00 move
 //                   = 0.10 lot par ~$20 lock. Values input se badal sakte ho.
@@ -79,7 +81,9 @@ input string InpDefSL        = "";     // Default SL box value (khaali)
 input string InpDefTP        = "";     // Default TP box value (khaali)
 input bool   InpStartDollar  = false;  // Start in $ mode (false = Price mode)
 input double InpBEOffset     = 0.0;    // SL->BE offset (PRICE me, profit side; 0 = exact BE)
-input string InpLockSteps    = "2,4,6,8,10"; // LOCK buttons: BE + price (comma se, max 5)
+input string InpTPSteps      = "2,4,6,8,10"; // QUICK TP buttons: TP = BE + price (max 5, "" = band)
+input string InpSLSteps      = "2,4,6,8,10"; // QUICK SL buttons: SL = BE - price (max 5, "" = band)
+input string InpLockSteps    = "2,4,6,8,10"; // LOCK buttons: SL = BE + price (max 5, "" = band)
 input bool   InpConfirm      = false;  // Har button par Yes/No confirm poochho
 input bool   InpConfirmCloseAll = true; // 100% / CLOSE SYMBOL / CLOSE ALL par Yes/No confirm
 input int    InpDeviation    = 30;     // Deviation (points)
@@ -123,6 +127,10 @@ bool   gMin      = false;   // panel minimized?
 int    gFullH    = 0;       // panel ki poori height
 double gLock[5];            // LOCK button values (price)
 int    gLockN    = 0;
+double gTPq[5];             // QUICK TP values
+int    gTPqN     = 0;
+double gSLq[5];             // QUICK SL values
+int    gSLqN     = 0;
 
 struct Basket
   {
@@ -144,19 +152,9 @@ int OnInit()
    string ac = AccountInfoString(ACCOUNT_CURRENCY);
    gCur    = (ac == "USD" || ac == "USC" || ac == "") ? "$" : ac + " ";
    gDollar = InpStartDollar;
-   // LOCK values parse: "2,4,6,8,10"
-   string parts[];
-   int np = StringSplit(InpLockSteps, ',', parts);
-   gLockN = 0;
-   for(int i = 0; i < np && gLockN < 5; i++)
-     {
-      string t = parts[i];
-      StringTrimLeft(t);
-      StringTrimRight(t);
-      double v = StringToDouble(t);
-      if(v > 0)
-         gLock[gLockN++] = v;
-     }
+   gLockN = ParseSteps(InpLockSteps, gLock);
+   gTPqN  = ParseSteps(InpTPSteps, gTPq);
+   gSLqN  = ParseSteps(InpSLSteps, gSLq);
    gMin    = InpStartMin;
    trade.SetDeviationInPoints(InpDeviation);
    trade.SetTypeFillingBySymbol(_Symbol);
@@ -741,6 +739,45 @@ void OnBE(const bool asSL)
    ApplyLevel(asSL, L, what);
   }
 
+// "2,4,6,8,10" -> arr[], max 5 positive values
+int ParseSteps(const string src, double &arr[])
+  {
+   string parts[];
+   int np = StringSplit(src, ',', parts);
+   int n  = 0;
+   for(int i = 0; i < np && n < 5; i++)
+     {
+      string t = parts[i];
+      StringTrimLeft(t);
+      StringTrimRight(t);
+      double v = StringToDouble(t);
+      if(v > 0)
+         arr[n++] = v;
+     }
+   return(n);
+  }
+
+// QUICK TP / SL: level = BE +/- X price
+void OnQuick(const bool isTP, const int idx)
+  {
+   int n = isTP ? gTPqN : gSLqN;
+   if(idx < 0 || idx >= n)
+      return;
+   double x = isTP ? gTPq[idx] : gSLq[idx];
+   string what = isTP ? "TP = BE+" + LockTxt(x) : "SL = BE-" + LockTxt(x);
+   Basket b;
+   Calc(b);
+   if(!b.hasBE)
+     {
+      Msg(what + ": BE nahi hai (koi position nahi / fully hedged)", CLR_DN);
+      return;
+     }
+   double dir  = (b.net > 0 ? 1.0 : -1.0);
+   double L    = isTP ? b.be + dir * x : b.be - dir * x;
+   double amt  = b.k * MathAbs(b.net) * x;
+   ApplyLevel(!isTP, L, what + " (~" + Money(isTP ? amt : -amt) + ")");
+  }
+
 string LockTxt(const double v)
   {
    return(MathAbs(v - MathRound(v)) < 1e-9 ? IntegerToString((int)MathRound(v)) : DoubleToString(v, 2));
@@ -785,6 +822,10 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    else if(sparam == PFX + "bSetTP") OnSetLevel(false);
    else if(sparam == PFX + "bSLBE")  OnBE(true);
    else if(sparam == PFX + "bTPBE")  OnBE(false);
+   else if(StringFind(sparam, PFX + "bQT") == 0)
+      OnQuick(true, (int)StringToInteger(StringSubstr(sparam, StringLen(PFX) + 3)));
+   else if(StringFind(sparam, PFX + "bQS") == 0)
+      OnQuick(false, (int)StringToInteger(StringSubstr(sparam, StringLen(PFX) + 3)));
    else if(StringFind(sparam, PFX + "bLk") == 0)
       OnLock((int)StringToInteger(StringSubstr(sparam, StringLen(PFX) + 3)));
    else if(sparam == PFX + "bRmSL")  RemoveField(true);
@@ -869,7 +910,8 @@ void MakeEdit(const string name, const int x, const int y, const int w, const st
 void BuildPanel()
   {
    int rowsH  = RowH() * (ROWS + 1) + 8;
-   int ctrlH  = (BtnH() + 6) * (gLockN > 0 ? 9 : 8) + RowH() * (gLockN > 0 ? 4 : 3) + 18;
+   int extra  = (gLockN > 0 ? 1 : 0) + (gTPqN > 0 ? 1 : 0) + (gSLqN > 0 ? 1 : 0);
+   int ctrlH  = (BtnH() + 6) * (8 + extra) + RowH() * (3 + extra) + 18;
    string bg  = PFX + "bg";
    if(ObjectFind(0, bg) < 0)
       ObjectCreate(0, bg, OBJ_RECTANGLE_LABEL, 0, 0, 0);
@@ -919,6 +961,28 @@ void BuildPanel()
    MakeButton(PFX + "bSetSL", x0,            y, half, "SET SL (all)", CLR_DN, clrWhite);
    MakeButton(PFX + "bSetTP", x0 + half + 6, y, half, "SET TP (all)", CLR_UP, clrWhite);
    y += BtnH() + 6;
+   if(gTPqN > 0)
+     {
+      MakeLabel(PFX + "lQT", x0, y + 2, InpFont - 1, true);
+      ObjectSetString(0, PFX + "lQT", OBJPROP_TEXT, "QUICK TP  (TP = BE + price)");
+      ObjectSetInteger(0, PFX + "lQT", OBJPROP_COLOR, CLR_MUTE);
+      y += RowH();
+      int tw = (full - 6 * (gTPqN - 1)) / gTPqN;
+      for(int i = 0; i < gTPqN; i++)
+         MakeButton(PFX + "bQT" + IntegerToString(i), x0 + (tw + 6) * i, y, tw, "+" + LockTxt(gTPq[i]), C'230,246,242', CLR_UP);
+      y += BtnH() + 6;
+     }
+   if(gSLqN > 0)
+     {
+      MakeLabel(PFX + "lQS", x0, y + 2, InpFont - 1, true);
+      ObjectSetString(0, PFX + "lQS", OBJPROP_TEXT, "QUICK SL  (SL = BE - price)");
+      ObjectSetInteger(0, PFX + "lQS", OBJPROP_COLOR, CLR_MUTE);
+      y += RowH();
+      int sw = (full - 6 * (gSLqN - 1)) / gSLqN;
+      for(int i = 0; i < gSLqN; i++)
+         MakeButton(PFX + "bQS" + IntegerToString(i), x0 + (sw + 6) * i, y, sw, "-" + LockTxt(gSLq[i]), C'253,236,238', CLR_DN);
+      y += BtnH() + 6;
+     }
    MakeButton(PFX + "bSLBE",  x0,            y, half, "SL -> BREAKEVEN", InpBEClr, clrWhite);
    MakeButton(PFX + "bTPBE",  x0 + half + 6, y, half, "TP -> BREAKEVEN", InpBEClr, clrWhite);
    y += BtnH() + 6;
