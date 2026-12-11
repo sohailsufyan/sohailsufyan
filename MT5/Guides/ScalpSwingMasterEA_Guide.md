@@ -149,7 +149,7 @@ Naya trade **sirf trend ki direction** me. Trend palta → us side ka DCA turant
 
 ### SMCTrendHedgeEA ke purane trade (v1.01)
 - SSM unhe **manual trade ki tarah** sambhalta hai: hedge, trail, DCA, pool se kaatna. Swing magic (770101, 770201 …) → **swing**,
-  baaki → H4 trend se scalp / swing. **Max DD unhe band nahi karta.**
+  baaki → H4 trend se scalp / swing. **Max DD unhe band nahi karta.** CLOSE PROFIT / CLOSE ALL button unhe bhi band karte hain.
 - SMC ne jo **hedge** lagaya tha (comment `H<ticket>`) wo apne trade se **juda rehta hai** – SSM doosra hedge nahi lagata.
   Hedge pehle se hai → trade "keeps its hedge"; trade pehle se hedge distance ke paar → abhi ki price pe anchor.
 - SSM unhe **tab tak nahi chhuta** jab tak:
@@ -199,7 +199,8 @@ Naya trade **sirf trend ki direction** me. Trend palta → us side ka DCA turant
 | News / Above / Below / Last / Broker / Lots | agli news, nearest zones, aakhri action, broker, inputs + **magic** |
 
 **Buttons:** `PAUSE new trades` (hedge + exit chalte rehte hain) · `CLOSE PROFIT` · `CLOSE ALL` – Close wale button **5 s ke andar
-do baar** click (galti se na dabe). Ye is EA + manual trade band karte hain (DDR ke nahi), max 2 min tak.
+do baar** click (galti se na dabe). Ye is EA + manual trade band karte hain (DDR ke nahi), max 2 min tak. SSM ne jo
+SMCTrendHedgeEA ke trade le liye hain wo bhi (manual jaise); jo SMC trade abhi ruke hain (`SMC wait`) unhe nahi chhute.
 
 ## 14. Learning + AI
 - Load ke ~1 min baad background me, phir **roz ek baar**: ~30 din ka M1 replay, wahi rules → har setup ka win rate, 5X rule, Kelly W / L.
