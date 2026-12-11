@@ -322,7 +322,8 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 - **Risk:** without the equity stop the downside is not capped – test on demo first
 
 ## SMCTrendHedgeEA (Gold + BTC + ETH + US Oil)
-- **Note:** ScalpSwingMasterEA (below) is the new main EA – run only one main EA per symbol
+- **Note:** ScalpSwingMasterEA (below) is the new main EA – run only one main EA per symbol. Remove SMCTrendHedgeEA from every
+  chart / VPS and keep its trades open: ScalpSwingMasterEA v1.01 takes them over
 - **File:** `Experts/SMCTrendHedgeEA.mq5` – guide: `Guides/SMCTrendHedgeEA_Guide.md`
 - **Engines:** scalp (H4/H1 bias → M1 entry) + swing (D1/H4 bias → H1 entry), separate magic numbers
 - **Entries:** 8 SMC/price-action strategies (+6 tags in v1.12) (sweep+MSS, origin OB, FVG, Fib/OTE, breakout-retest, 3-candle,
@@ -343,7 +344,7 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 
 All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss / equity stop. Presets in `Presets/NewStrategies/`.
 
-## ScalpSwingMasterEA v1.00 (main EA, Gold + BTC + ETH + US Oil) – guide: `Guides/ScalpSwingMasterEA_Guide.md`
+## ScalpSwingMasterEA v1.01 (main EA, Gold + BTC + ETH + US Oil) – guide: `Guides/ScalpSwingMasterEA_Guide.md`
 - **File:** `Experts/ScalpSwingMasterEA.mq5` – load files `Presets/ScalpSwingMaster/` (SSM_Gold / BTC / ETH / Oil); replaces SMCTrendHedgeEA
 - **2 charts per symbol:** chart 1 ScalpSwingMasterEA, chart 2 DDRecoveryScalperEA v1.05 (same symbol, same terminal)
 
@@ -355,8 +356,8 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 | USOUSD | `SSM_Oil.set` – magic automatic 73194036 | `DDRecovery_Oil.set` – magic 990400 |
 
 (The SSM magic comes from the symbol name – a suffix like `XAUUSDm` gives another number, shown on the panel.)
-- **Inputs (10):** scalp lot, swing lot, 5X multiplier, 2X strong DCA leg, Max DD %, mode (scalp + swing / scalp / swing),
-  day target % (lot halves after it), compounding, Telegram token + chat ID
+- **Inputs (11):** scalp lot, swing lot, 5X multiplier, 2X strong DCA leg, Max DD %, mode (scalp + swing / scalp / swing),
+  day target % (lot halves after it), compounding, Telegram token + chat ID, SMCTrendHedgeEA magic (0 = its presets, -1 = off)
 - **Scalps (M1 / M5, M5 + H1 trend):** the DDRecovery setup engine (zones, ~36 setups, learning AI, Kelly) + M5 EMA 9/21 system (`E921`)
 - **Swings (H1 / H4 closes, H4 EMA21/50 + D1 EMA50 trend):** strong close + relative volume, H1 / H4 wick (closed + live), H1 EMA21/50
   pullback, Fibonacci cluster, H1 BOS, previous-day POC / VAH / VAL, H1 / H4 OB / supply-demand; 5X on sweep / strong close + volume
@@ -366,6 +367,9 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 - **Exits:** trend-score trail (scalp), ATR(H4) + H1 structure trail (swing), swing partials 1/3 at 1.272, 1/3 at 1.618, pullback harvest,
   group profit (scalps), pool pay-down of the oldest anchored loser, news / Friday booking
 - **Manual trades** (magic 0, phone too) managed like its own; other EAs' trades never touched
+- **v1.01 – old SMCTrendHedgeEA trades** (magic 770100 / 770200 / 770300 / 770400, swing +1) taken over like manual trades (hedge, trail,
+  DCA, pool) once it runs nowhere: no chart of it on the symbol, none of its trades opened / closed by it for 30 min, first minute
+  after start over. Its hedges stay with their trades (no 2nd hedge); while it runs, its trades and SSM's hedges / legs of them wait
 - **With DDRecovery v1.05:** heartbeats both ways (DDR off -> red panel + push), one new entry per M1 candle and direction for both,
   one DCA leg per M1 candle, busy lock during group closes, DDR's First-Last OFF while SSM runs
 - **Broker safety:** volume step / min / max / limit, filling fallback, trade mode, permissions, sessions, retcode cooldowns, margin check

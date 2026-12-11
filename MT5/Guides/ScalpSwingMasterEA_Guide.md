@@ -1,4 +1,4 @@
-# ScalpSwingMasterEA v1.00 – Guide (Hinglish)
+# ScalpSwingMasterEA v1.01 – Guide (Hinglish)
 
 Ye symbol ka **MAIN EA** hai (SMCTrendHedgeEA ki jagah). Har symbol ke **2 chart**:
 - **Chart 1:** `ScalpSwingMasterEA` – trade kholta hai (scalp + swing), hedge, smart DCA, trail, booking.
@@ -14,8 +14,8 @@ Dono ek doosre ko **heartbeat** se dekhte hain aur aapas me takraate nahi (neech
 
 ## Install (har symbol: 2 chart)
 1. `ScalpSwingMasterEA.mq5` aur `DDRecoveryScalperEA.mq5` (v1.05) dono `MQL5/Experts` me daalo → MetaEditor me dono pe **F7**.
-2. Us symbol se **SMCTrendHedgeEA hatao** (SSM uski jagah hai). SMC ke khule trade SSM **nahi chhuta** (doosre EA ke) –
-   unhe pehle band hone do ya khud band karo. DDRecovery unhe pool se kaat sakta hai.
+2. Us symbol se **SMCTrendHedgeEA hatao** (SSM uski jagah hai) – uske **khule trade band mat karo**. v1.01 se SSM unhe
+   manual trade ki tarah **khud le leta hai** (hedge, trail, DCA, pool se kaatna) – section 9. DDRecovery bhi unhe pool se kaatta hai.
 3. Har symbol ke **do chart** kholo (M1 achha, koi bhi TF chalega):
 
 | Symbol | Chart 1: ScalpSwingMasterEA | Chart 2: DDRecoveryScalperEA v1.05 |
@@ -43,7 +43,7 @@ Naam me suffix ho (`XAUUSDm`, `XAUUSD.`) to number alag hoga – panel pe dekho.
 same nahi hota. **Ek symbol pe sirf ek SSM chart** – doosra chart khud **STANDBY** ho jata hai (kuch nahi karta, pehla band ho to khud
 sambhal leta hai).
 
-## Inputs (sirf 10)
+## Inputs (sirf 11)
 | Input | Default | Matlab |
 |---|---|---|
 | Scalp lot | 1.00 | Har scalp ka base lot (1X) |
@@ -55,6 +55,7 @@ sambhal leta hai).
 | Day target % | 3.0 | Aaj ka booked net balance ka 3% → **baaki din lot aadha** (trading band nahi). 0 = OFF |
 | Compounding | false | ON → lot × (balance / start balance), 0.25× se 100× tak |
 | Telegram token / chat ID | blank | Dono bhare → swing / hedge / bade close / alerts Telegram pe (section 15). Blank = OFF |
+| SMCTrendHedgeEA magic | 0 | Purane SMC trade lene ke liye (section 9). **0** = uske presets (770100 / 770200 / 770300 / 770400, swing +1), apna magic diya tha to wo likho, **-1** = OFF (SMC trade kabhi nahi chhuta) |
 
 Baaki sab andar se ATR ke hisaab se – har symbol pe khud adjust.
 
@@ -144,7 +145,23 @@ Naya trade **sirf trend ki direction** me. Trend palta → us side ka DCA turant
 - **Magic 0** wale trade (aapke haath ke) EA **apna** maanta hai: family H4 trend se, hedge distance unke open se, DCA / trail / hedge
   sab. Pehle se hedge distance ke paar ho → abhi ki price pe anchor (hedge ko naya move chahiye).
 - **Max DD manual trade band nahi karta.** CLOSE PROFIT / CLOSE ALL button manual trade bhi band karte hain.
-- Doosre EA ke trade (koi aur magic) → **kabhi nahi chhuta** (panel pe gine jaate hain).
+- Doosre EA ke trade (koi aur magic) → **kabhi nahi chhuta** (panel pe gine jaate hain). Sirf SMCTrendHedgeEA ke trade alag (neeche).
+
+### SMCTrendHedgeEA ke purane trade (v1.01)
+- SSM unhe **manual trade ki tarah** sambhalta hai: hedge, trail, DCA, pool se kaatna. Swing magic (770101, 770201 …) → **swing**,
+  baaki → H4 trend se scalp / swing. **Max DD unhe band nahi karta.**
+- SMC ne jo **hedge** lagaya tha (comment `H<ticket>`) wo apne trade se **juda rehta hai** – SSM doosra hedge nahi lagata.
+  Hedge pehle se hai → trade "keeps its hedge"; trade pehle se hedge distance ke paar → abhi ki price pe anchor.
+- SSM unhe **tab tak nahi chhuta** jab tak:
+  1. is terminal ke kisi chart pe us symbol pe SMCTrendHedgeEA **chal raha ho** (panel: "remove it");
+  2. SMC ne **30 min** ke andar apna koi trade khola / band kiya ho (VPS / doosra terminal) – 30 min shaant ke baad hi;
+  3. EA start hone ke baad **pehla 1 min** (check).
+  Is beech SSM ke apne hedge / DCA leg (un SMC trade ke) bhi **ruke** rehte hain – link nahi tootta.
+- **Do EA ek trade pe kabhi nahi:** SMC kisi VPS / doosre terminal pe bhi chal raha ho to wahan bhi band karo.
+- Status ek baar log + Telegram pe aata hai (restart pe dobara nahi). Panel ki `Manual` line pe `SMC wait: N (lots) – wajah`
+  ya `(SMC N)` dikhta hai.
+- **Dhyan do:** in trades ka loss bada ho sakta hai. Aage aur bigde to SSM **same lot ka hedge** lagata hai – uske liye
+  **margin** chahiye. Pool unka loss dheere-dheere kaatta hai (DDR bhi) – isse aaj ka booked net minus dikh sakta hai.
 
 ## 10. DDRecoveryScalperEA v1.05 ke saath (same terminal, chart 2)
 - **Heartbeat** dono taraf (har 5 s, GMT time – DST se galat alarm nahi). 30 s heartbeat nahi → **DDR OFF**: panel lal + phone push +
@@ -175,7 +192,7 @@ Naya trade **sirf trend ki direction** me. Trend palta → us side ka DCA turant
 |---|---|
 | Scalp / Swing | trend, strong / normal, trail naam, swing score, strong H1 / H4 close + RVOL, value area, dPOC |
 | Maths / Risk | Kalman, Hurst, efficiency M5 / H1, H4 side, RVOL; GARCH, sigma 30 min / 1 din, hedge distance buy / sell |
-| Scalps / Swings / Manual | open, lots, DCA baskets (legs), pullback legs, hedges, net |
+| Scalps / Swings / Manual | open, lots, DCA baskets (legs), pullback legs, hedges, net; Manual line pe `(SMC N)` ya `SMC wait: N – wajah` |
 | **DDR** | ON (uske trade, shield lots) / checking / **OFF (lal)**; doosre EA ke trade; hedge wait |
 | Pool / DD / Status | pool, aaj booked / recovered / net, day target; DD, Max DD, lot scale; status |
 | AI / Kelly / Live / Signal | learning, W / L, live results, best setup, aakhri scalp / swing signal + lot ki wajah |
@@ -192,7 +209,7 @@ do baar** click (galti se na dabe). Ye is EA + manual trade band karte hain (DDR
 
 ## 15. Alerts
 - **Telegram** (token + chat ID): EA start, har swing entry / partial / trail close, har hedge, group profit close, DCA basket close,
-  day target, din ka summary, Max DD, DDR OFF / wapas ON. Scalp entries Telegram pe nahi (bahut zyada hote hain) – wo log + panel me.
+  day target, din ka summary, Max DD, DDR OFF / wapas ON, SMCTrendHedgeEA trade lene ka status (sirf badlne pe). Scalp entries Telegram pe nahi (bahut zyada hote hain) – wo log + panel me.
 - **Phone push** (MetaQuotes ID): day target, Max DD, **DDR OFF**. Har 7 s me max ek (MT5 ki limit se bachav).
 - Har action ka CSV log: `MQL5\Files\SSM_logs` (symbol + din wise).
 
@@ -206,5 +223,7 @@ do baar** click (galti se na dabe). Ye is EA + manual trade band karte hain (DDR
 - GARCH / Cornish-Fisher / Kelly / AI **pichhle data** pe hain – future ke jhatke (news gap, flash crash) bade ho sakte hain.
 - Chart patterns, QM, three drives jaise setup code me **approximation** hain.
 - Trade khule hon tab symbol ka naam (magic) ya DDR ka magic **mat badlo**.
+- SMCTrendHedgeEA ke purane trade SSM leta hai (v1.01): unka hedge bhi **margin** leta hai, aur SMC kahin aur (VPS) chal raha ho to
+  dono EA ek trade pe ladenge – SMC ko **har jagah se hatao** (trade khule rehne do).
 - Compile maine MetaEditor me nahi kiya (yahan MetaEditor nahi) – C++ checker se **0 error / 0 warning** check kiya.
   F7 pe error aaye to screenshot bhejo. **Pehle demo** – koi profit ki guarantee nahi.

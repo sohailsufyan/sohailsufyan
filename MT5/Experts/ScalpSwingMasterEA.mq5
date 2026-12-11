@@ -18,11 +18,20 @@
 //   Any one setup is enough. Indicators never block a trade: they only add
 //   setups, AI features and lot weight. No SL, no TP, no spread / margin rule.
 //   Manual trades (magic 0, phone included) are managed like its own.
+//   v1.01: the open trades of SMCTrendHedgeEA (the EA this one replaces)
+//   are taken over like manual trades once it runs nowhere: no chart of
+//   this terminal runs it on this symbol, it opened / closed none of its
+//   trades for 30 min (another terminal / VPS) and the first minute after
+//   start is over. Its hedges stay linked to their trades (no 2nd hedge).
+//   While it runs, its trades - and this EA's hedges / DCA legs of them -
+//   are left alone.
 //
-//  INPUTS (10): scalp lot, swing lot, high-probability multiplier (5X),
+//  INPUTS (11): scalp lot, swing lot, high-probability multiplier (5X),
 //   strong DCA leg multiplier (2X), Max DD %, mode, day target %,
-//   compounding, Telegram token + chat ID. The magic number is automatic
-//   (from the symbol name) and far away from DDRecovery's.
+//   compounding, Telegram token + chat ID, SMCTrendHedgeEA magic to take
+//   over (0 = its presets 770100 / 770200 / 770300 / 770400, swing = +1;
+//   -1 = off). The magic number is automatic (from the symbol name) and
+//   far away from DDRecovery's.
 //
 //  MATHS HEDGE (no stop loss)
 //   Scalp: Cornish-Fisher 95% tail x GARCH sigma of the next 30 min,
@@ -78,8 +87,8 @@
 //  Hedging account required. Nothing here guarantees profit - demo first.
 //+------------------------------------------------------------------+
 #property copyright "ScalpSwingMasterEA"
-#property version   "1.00"
-#property description "Main EA: trend scalps + H1/H4 swings, smart DCA (pool-paid, 2X by trend, LIFO), GARCH + Cornish-Fisher maths hedge, swing trails + partials, pullback harvest, manual trades managed. Works with DDRecoveryScalperEA v1.05 on a second chart."
+#property version   "1.01"
+#property description "Main EA: trend scalps + H1/H4 swings, smart DCA (pool-paid, 2X by trend, LIFO), GARCH + Cornish-Fisher maths hedge, swing trails + partials, pullback harvest, manual + old SMCTrendHedgeEA trades managed. Works with DDRecoveryScalperEA v1.05 on a second chart."
 
 enum ENUM_SSM_MODE
   {
@@ -99,6 +108,7 @@ input double        InpDayTarget     = 3.0;       // Day target % of balance (0 
 input bool          InpCompound      = false;     // Compounding (lot x balance / start balance)
 input string        InpTgToken       = "";        // Telegram bot token (blank = off)
 input string        InpTgChat        = "";        // Telegram chat ID (blank = off)
+input long          InpSmcMagic      = 0;         // SMCTrendHedgeEA magic to take over (0 = its presets, -1 = off)
 
 //--- managed inside
 #define TRAIL_START      0.6    // trail starts at this x ATR profit (best trend) ...
@@ -164,6 +174,9 @@ input string        InpTgChat        = "";        // Telegram chat ID (blank = o
 #define HB_SEC           5      // heartbeat written every 5 s ...
 #define HB_STALE         30     // ... older than 30 s = that EA is off
 #define HG_WAIT          10     // a hedge just sent may need a few seconds to show in the trade list
+#define SMC_QUIET        1800   // SMCTrendHedgeEA counts as running while it traded in the last 30 min (other terminal / VPS)
+#define SMC_START        60     // first minute after start: its trades wait (the other charts are still loading)
+#define SMC_SCAN_MS      5000   // SMCTrendHedgeEA check every 5 s
 #define BUSY_BX_SEC      15     // busy lock while a basket closes
 //--- maths
 #define KAL_LAMBDA       0.0003
@@ -357,8 +370,11 @@ struct DP
    ulong  tk;
    long   mg;
    int    kind;     // 1 = own trade or adopted manual trade, 2 = own hedge, -1 = DDRecovery trade (never touched),
-                    // -2 = trade of another EA (never touched)
-   bool   man;      // manual trade (magic 0): managed like an own trade, never closed by Max DD
+                    // -2 = trade of another EA, or waiting (hold) (never touched)
+   bool   man;      // manual trade (magic 0) or SMCTrendHedgeEA trade taken over: managed like an own trade,
+                    // never closed by Max DD
+   bool   smc;      // SMCTrendHedgeEA trade (its magic)
+   bool   hold;     // waits untouched: SMCTrendHedgeEA still runs (its trade, or this EA's hedge / DCA leg of one)
    bool   ddrShield;// DDRecovery shield (comment DDR|SHIELD)
    int    fam;      // 1 = scalp family, 2 = swing family (own + manual trades)
    int    lt;       // 0 = first trade, 1 = DCA leg, 2 = pullback leg
@@ -465,6 +481,17 @@ uint     g_hbLast = 0;
 int      g_ddrN = 0;                     // DDRecovery trades on this symbol
 double   g_ddrShieldV = 0;               // DDRecovery shield lots on this symbol
 int      g_otherN = 0;                   // trades of other EAs on this symbol
+//--- SMCTrendHedgeEA (the EA this one replaces): its open trades are taken over once it runs nowhere
+bool     g_smcHold = true;               // its trades (+ this EA's hedges / DCA legs of them) wait untouched now
+int      g_smcWhyK = -1;                 // why: 0 = free (taken over), 1 = input off, 2 = its chart, 3 = it traded lately,
+                                         //      4 = start check
+int      g_smcSaid = -1;                 // the state last announced (with its trades open)
+string   g_smcWhy = "";
+datetime g_smcT0 = 0;                    // start (GMT)
+uint     g_smcScanT = 0;
+int      g_smcN = 0;                     // its trades managed now
+int      g_smcWaitN = 0;                 // positions waiting (its trades + this EA's hedges / legs of them)
+double   g_smcWaitV = 0;
 string   g_hedgeWait = "";               // a hedge waits for the DDRecovery shield (panel)
 //--- day / risk
 bool     g_dayHit = false;               // day target reached: lot halves for the rest of the day
@@ -4013,13 +4040,27 @@ double SwingHD(const int d, const double px);
 double FamHD(const int fam, const int d);
 void   SwingTargets(const int d, const double px, double &t1, double &t2);
 
-// A manual trade (magic 0) is taken over: family by the H4 trend, its maths hedge distance from its open;
-// if it is already past that distance it is anchored at the current price (its hedge needs a fresh move).
+// SMCTrendHedgeEA magics: the input (+1 = its swing engine), or its presets Gold / BTC / ETH / Oil (scalp, swing).
+bool SmcMagic(const long mg)
+  {
+   if(InpSmcMagic > 0) return (mg == InpSmcMagic || mg == InpSmcMagic + 1);
+   return (mg == 770100 || mg == 770101 || mg == 770200 || mg == 770201 ||
+           mg == 770300 || mg == 770301 || mg == 770400 || mg == 770401);
+  }
+
+// Its swing engine (magic + 1) -> swing family; its scalps like manual trades (swing when the H4 trend is their way).
+bool SmcSwing(const long mg) { return (InpSmcMagic > 0) ? (mg == InpSmcMagic + 1) : (mg % 2 == 1); }
+
+int ManFam(const DP &p) { return (p.smc && SmcSwing(p.mg)) ? 2 : FamOf(p.dir); }
+
+// A manual trade (magic 0) or a SMCTrendHedgeEA trade is taken over: family (H4 trend; its swing engine = swing), its
+// maths hedge distance from its open; if it is already past that distance it is anchored at the current price (its
+// hedge needs a fresh move). A trade taken over with its own hedge keeps it (no anchor: it is locked).
 void Adopt(DP &p, const double bid, const double ask)
   {
    if(g_atr5 <= 0.0) return;                                  // volatility not known yet: next tick
    int    d   = p.dir;
-   int    fam = FamOf(d);
+   int    fam = ManFam(p);
    double hd  = FamHD(fam, d);
    if(hd <= 0.0) return;
    GSet(GK("F", p.tk), (double)fam);
@@ -4031,12 +4072,14 @@ void Adopt(DP &p, const double bid, const double ask)
       if(t1 > 0.0) { GSet(GK("T1", p.tk), t1); GSet(GK("T2", p.tk), t2); }
      }
    double against = (d > 0) ? p.open - bid : ask - p.open;
-   if(against >= hd) { GSet(GK("A", p.tk), (d > 0) ? bid : ask); p.anch = true; }
+   bool   hedged  = (p.hIdx >= 0);
+   if(!hedged && against >= hd) { GSet(GK("A", p.tk), (d > 0) ? bid : ask); p.anch = true; }
    GSet(GK("AD", p.tk), 1.0);
    p.fam = fam;
-   string m = StringFormat("manual %s %.2f #%I64u taken over as %s (hedge %.1f ATR%s)%s", (d > 0 ? "BUY" : "SELL"), p.vol, p.tk,
+   string m = StringFormat("%s %s %.2f #%I64u taken over as %s (hedge %.1f ATR%s)%s", (p.smc ? "SMCTrendHedgeEA" : "manual"),
+                           (d > 0 ? "BUY" : "SELL"), p.vol, p.tk,
                            (fam == 2 ? "SWING" : "SCALP"), (fam == 2 ? hd / MathMax(g_atr4, 1e-9) : hd / g_atr5), (fam == 2 ? "4" : "5"),
-                           (p.anch ? " - already past it: anchored here" : ""));
+                           (hedged ? " - keeps its hedge" : (p.anch ? " - already past it: anchored here" : "")));
    Print(m);
    g_last = m;
    LogAct("adopt", p.tk, d, p.vol, m);
@@ -4068,6 +4111,8 @@ void ReadAll(void)
       p.pid       = PositionGetInteger(POSITION_IDENTIFIER);
       p.kind      = -2;
       p.man       = false;
+      p.smc       = false;
+      p.hold      = false;
       p.ddrShield = false;
       p.fam       = 1;
       p.lt        = 0;
@@ -4097,6 +4142,18 @@ void ReadAll(void)
          g_ddrN++;
          if(p.ddrShield) g_ddrShieldV += p.vol;
         }
+      else if(SmcMagic(p.mg))                                 // SMCTrendHedgeEA trade
+        {
+         p.smc = true;
+         if(g_smcHold) p.hold = true;                         // it still runs (or the start check): waits untouched
+         else
+           {
+            p.man  = true;
+            p.kind = GlobalVariableCheck(GK("H", tk)) ? 2 : 1;
+            if(p.kind == 1 && StringFind(cm, "H") == 0 && StringLen(cm) > 1)
+               p.cpar = (ulong)StringToInteger(StringSubstr(cm, 1));      // its hedge: "H" + its trade's ticket
+           }
+        }
       else                                { p.kind = -2; g_otherN++; }
       if(p.kind == 2)
         {
@@ -4105,11 +4162,11 @@ void ReadAll(void)
         }
       if(p.kind == 1)
         {
-         if(p.man && !GlobalVariableCheck(GK("AD", tk))) Adopt(p, bid, ask);
+         if(p.man && !p.smc && !GlobalVariableCheck(GK("AD", tk))) Adopt(p, bid, ask);   // SMC trades: after the links
          p.anch = GlobalVariableCheck(GK("A", tk));
          if(GlobalVariableCheck(GK("F", tk)))       p.fam = (int)GlobalVariableGet(GK("F", tk));
          else if(StringFind(cm, "SSM|W|") == 0)     { p.fam = 2; GSet(GK("F", tk), 2.0); }
-         else if(p.man)                             p.fam = FamOf(p.dir);
+         else if(p.man)                             p.fam = ManFam(p);
          if(GlobalVariableCheck(GK("D", tk))) p.dpar = (ulong)GlobalVariableGet(GK("D", tk));
          else if(!p.anch && !p.man && StringFind(cm, "SSMD") == 0 && StringLen(cm) > 4)   // GV lost: link from the comment
            {
@@ -4123,10 +4180,34 @@ void ReadAll(void)
       g_p[g_n] = p;
       g_n++;
      }
-   //--- GV link lost (terminal crash): restore a hedge from its comment while its trade is open
+   //--- SMCTrendHedgeEA still runs: this EA's hedges / DCA legs of its trades (and their hedges) wait with them, so
+   //    no link is lost (they are not made orphans); they are managed again when its trades are taken over
+   if(g_smcHold)
+      for(int pass = 0; pass < 4; pass++)
+        {
+         bool more = false;
+         for(int i = 0; i < g_n; i++)
+           {
+            if(g_p[i].kind != 1 && g_p[i].kind != 2) continue;
+            ulong lk = (g_p[i].kind == 2) ? g_p[i].parent : ((g_p[i].dpar > 0) ? g_p[i].dpar : g_p[i].cpar);
+            if(lk == 0) continue;
+            for(int j = 0; j < g_n; j++)
+               if(g_p[j].hold && g_p[j].tk == lk)
+                 {
+                  g_p[i].kind = -2;
+                  g_p[i].hold = true;
+                  more = true;
+                  break;
+                 }
+           }
+         if(!more) break;
+        }
+   //--- GV link lost (terminal crash): restore a hedge from its comment while its trade is open. A SMCTrendHedgeEA
+   //    hedge ("H" + its trade's ticket) taken over is linked to its trade the same way (no second hedge).
    for(int i = 0; i < g_n; i++)
      {
-      if(g_p[i].kind != 1 || g_p[i].man || g_p[i].cpar == 0 || GlobalVariableCheck(GK("A", g_p[i].tk))) continue;
+      if(g_p[i].kind != 1 || g_p[i].cpar == 0 || (g_p[i].man && !g_p[i].smc) || GlobalVariableCheck(GK("A", g_p[i].tk))) continue;
+      bool sNew = (g_p[i].smc && !GlobalVariableCheck(GK("AD", g_p[i].tk)));
       for(int j = 0; j < g_n; j++)
          if(j != i && g_p[j].kind == 1 && g_p[j].tk == g_p[i].cpar && g_p[j].dir == -g_p[i].dir)
            {
@@ -4135,6 +4216,15 @@ void ReadAll(void)
             g_p[i].lt     = 0;
             g_p[i].dpar   = 0;
             GSet(GK("H", g_p[i].tk), (double)g_p[i].cpar);
+            if(sNew)
+              {
+               GSet(GK("AD", g_p[i].tk), 1.0);
+               string m = StringFormat("SMCTrendHedgeEA hedge %s %.2f #%I64u taken over with its trade #%I64u", (g_p[i].dir > 0 ? "BUY" : "SELL"),
+                                       g_p[i].vol, g_p[i].tk, g_p[i].cpar);
+               Print(m);
+               g_last = m;
+               LogAct("adopt", g_p[i].tk, g_p[i].dir, g_p[i].vol, m);
+              }
             break;
            }
      }
@@ -4156,6 +4246,14 @@ void ReadAll(void)
       g_p[o].hIdx = i;
       g_p[i].fam  = g_p[o].fam;
      }
+   //--- SMCTrendHedgeEA trades not taken over yet (its hedges without their trade too): like manual trades
+   for(int i = 0; i < g_n; i++)
+      if(g_p[i].kind == 1 && g_p[i].smc && !GlobalVariableCheck(GK("AD", g_p[i].tk)))
+        {
+         Adopt(g_p[i], bid, ask);
+         int h = g_p[i].hIdx;
+         if(h >= 0) g_p[h].fam = g_p[i].fam;
+        }
    //--- a trade whose hedge is gone without this EA booking it (closed by hand, stop-out, DDRecovery pay-down) is
    //    anchored here: its next hedge needs a fresh move (no instant re-hedge). A hedge just sent is waited for.
    double sv = (double)TimeCurrent();
@@ -4204,6 +4302,15 @@ void ReadAll(void)
       g_p[o].bMoney  = m;
       g_p[o].bPx     = (v > 0.0) ? pv / v : g_p[o].open;
       g_p[o].bHedged = hd;
+     }
+   //--- SMCTrendHedgeEA trades managed / waiting (panel)
+   g_smcN     = 0;
+   g_smcWaitN = 0;
+   g_smcWaitV = 0.0;
+   for(int i = 0; i < g_n; i++)
+     {
+      if(g_p[i].hold)                       { g_smcWaitN++; g_smcWaitV += g_p[i].vol; }
+      else if(g_p[i].smc && g_p[i].kind > 0) g_smcN++;
      }
   }
 
@@ -5961,6 +6068,70 @@ void Coord(void)
    Push(m);
   }
 
+// SMCTrendHedgeEA (the EA this one replaces) still runs -> its trades wait untouched. Checked every 5 s:
+//   input -1 = takeover off; a chart of this terminal runs it on this symbol; it opened / closed one of its trades in
+//   the last 30 min (another terminal / VPS); the first minute after start (the other charts are still loading).
+//   Strategy Tester: nothing of it can run there -> never waits.
+void SmcScan(void)
+  {
+   int    k   = 0, mins = 0;
+   string why = "";
+   if(InpSmcMagic < 0) { k = 1; why = "takeover OFF (input)"; }
+   else if(!MQLInfoInteger(MQL_TESTER))
+     {
+      uint t = GetTickCount();
+      if(g_smcWhyK >= 0 && t - g_smcScanT < (uint)SMC_SCAN_MS) return;
+      g_smcScanT = t;
+      long id = ChartFirst();
+      for(int c = 0; id >= 0 && c < 1000; c++)
+        {
+         if(ChartSymbol(id) == _Symbol && StringFind(ChartGetString(id, CHART_EXPERT_NAME), "SMCTrendHedge") >= 0)
+           {
+            k   = 2;
+            why = "SMCTrendHedgeEA on a " + _Symbol + " chart: remove it";
+            break;
+           }
+         id = ChartNext(id);
+        }
+      if(k == 0)
+        {
+         datetime tn = TimeCurrent();
+         if(tn > 0 && HistorySelect(tn - SMC_QUIET, tn + 60))
+           {
+            for(int d = HistoryDealsTotal() - 1; d >= 0; d--)
+              {
+               ulong dl = HistoryDealGetTicket(d);
+               if(dl == 0 || HistoryDealGetString(dl, DEAL_SYMBOL) != _Symbol) continue;
+               if(!SmcMagic(HistoryDealGetInteger(dl, DEAL_MAGIC)) || HistoryDealGetInteger(dl, DEAL_REASON) != DEAL_REASON_EXPERT) continue;
+               long ago = (long)(tn - (datetime)HistoryDealGetInteger(dl, DEAL_TIME));
+               k    = 3;
+               mins = (int)((ago > 0) ? ago / 60 : 0);
+               why  = StringFormat("its last trade %d min ago: waits 30 min quiet", mins);
+               break;
+              }
+           }
+        }
+      if(k == 0 && TimeGMT() - g_smcT0 < SMC_START) { k = 4; why = "start check (1 min)"; }
+     }
+   g_smcHold = (k != 0);
+   g_smcWhyK = k;
+   g_smcWhy  = why;
+   //--- announced once per state while it has trades open (counts: the last position read)
+   if(k == g_smcSaid || k == 4 || g_smcN + g_smcWaitN == 0) return;
+   g_smcSaid = k;
+   string m = "";
+   if(k == 0)      m = StringFormat("%s: SMCTrendHedgeEA runs nowhere now - ScalpSwingMasterEA manages its open trades like manual "
+                                    "trades (hedge, trail, DCA, pool); its hedges stay with their trades.", _Symbol);
+   else if(k == 1) m = StringFormat("%s: SMCTrendHedgeEA takeover is OFF (input) - its trades are left alone.", _Symbol);
+   else if(k == 2) m = StringFormat("%s: SMCTrendHedgeEA runs on a %s chart - its trades (and this EA's hedges / DCA legs of them) are "
+                                    "left alone. Remove it (keep its trades open): ScalpSwingMasterEA then takes them over.", _Symbol, _Symbol);
+   else            m = StringFormat("%s: SMCTrendHedgeEA traded here %d min ago - its trades wait until it has been quiet for 30 min "
+                                    "(if it still runs on a VPS / another terminal, stop it there too: two EAs on the same trades fight).", _Symbol, mins);
+   Print(m);
+   if(GGet(GS("SMCK"), -1.0) != (double)k) TgSend(m);       // Telegram only when it changed (not on every restart)
+   GSet(GS("SMCK"), (double)k);
+  }
+
 //+------------------------------------------------------------------+
 //| Panel + buttons                                                  |
 //+------------------------------------------------------------------+
@@ -6086,7 +6257,7 @@ void UpdatePanel(const bool force = false)
    last = now;
    if(g_dup)
      {
-      PL(0, StringFormat("SCALP SWING MASTER v1.00  [%s]  %s", g_symTag, _Symbol), clrGold);
+      PL(0, StringFormat("SCALP SWING MASTER v1.01  [%s]  %s", g_symTag, _Symbol), clrGold);
       if(g_claimWait)
         {
          PL(1, "STARTING : checking that no other chart runs ScalpSwingMasterEA on this symbol (5 s) ...", clrSilver);
@@ -6213,7 +6384,7 @@ void UpdatePanel(const bool force = false)
                                (lim > 0.0 ? " limit " + DoubleToString(lim, LotDigits()) : ""),
                                (g_sessKnown ? (InSession() ? "market open" : "market closed") : "sessions not listed"));
 
-   PL(0,  StringFormat("SCALP SWING MASTER v1.00  [%s]  %s  | %s", g_symTag, _Symbol, ModeName()), clrGold);
+   PL(0,  StringFormat("SCALP SWING MASTER v1.01  [%s]  %s  | %s", g_symTag, _Symbol, ModeName()), clrGold);
    PL(1,  "Scalp    : " + tr + " | trail " + TrailMode(), (g_tDir > 0) ? clrDodgerBlue : (g_tDir < 0) ? clrOrange : clrSilver);
    PL(2,  "Swing    : " + sw + htf + va + dp, (g_swDir > 0) ? clrDodgerBlue : (g_swDir < 0) ? clrOrange : clrSilver);
    PL(3,  "Maths    : Kalman " + ks + " | Hurst " + hs + StringFormat(" | ER M5 %+.2f H1 %+.2f | H4 %s | RVOL H1 %.2f", g_er, g_erH1,
@@ -6223,8 +6394,12 @@ void UpdatePanel(const bool force = false)
           mS >= 0.0 ? clrLimeGreen : clrTomato);
    PL(6,  StringFormat("Swings   : %d open %.2f lots | DCA baskets %d (%d legs) | pullback legs %d | hedges %d | net %.2f %s", nW, vW, nWb, nWlg, nPb, nWh, mW, cur),
           mW >= 0.0 ? clrLimeGreen : clrTomato);
-   PL(7,  StringFormat("Manual   : %d trades %.2f lots, managed like this EA's (never closed by Max DD) | net %.2f", nM, vM, mM),
-          (nM == 0) ? clrSilver : (mM >= 0.0 ? clrLimeGreen : clrTomato));
+   if(g_smcWaitN > 0)                                          // SMCTrendHedgeEA trades wait (it still runs / start)
+      PL(7, StringFormat("Manual   : %d trades %.2f lots | SMC wait: %d (%.2f lots) - %s", nM, vM, g_smcWaitN, g_smcWaitV, g_smcWhy), clrOrange);
+   else
+      PL(7, StringFormat("Manual   : %d trades %.2f lots%s, managed like this EA's (never closed by Max DD) | net %.2f", nM, vM,
+                         (g_smcN > 0 ? StringFormat(" (SMC %d)", g_smcN) : ""), mM),
+             (nM == 0) ? clrSilver : (mM >= 0.0 ? clrLimeGreen : clrTomato));
    PL(8,  ddr, ddrC);
    PL(9,  StringFormat("Pool     : %.2f | today booked +%.2f, recovered %.2f, net %+.2f%s%s", Pool(), GGet(GS("DB"), 0.0), GGet(GS("DR"), 0.0), dnet, dt,
                        (GroupClosing() ? " | GROUP PROFIT CLOSE" : "")), clrLimeGreen);
@@ -6395,6 +6570,8 @@ int OnInit(void)
    g_cmd = 0; g_armBtn = ""; g_armUntil = 0;
    g_sendCool = 0; g_hedgeCool = 0; g_dirCool[0] = 0; g_dirCool[1] = 0; g_brokerMsg = ""; g_tradeWhy = ""; g_hedgeWait = "";
    g_ddrAlive = false; g_ddrWarned = false; g_ddrSince = TimeGMT(); g_hbLast = 0; g_dup = false; g_claimWait = false;
+   g_smcHold = true; g_smcWhyK = -1; g_smcSaid = -1; g_smcWhy = ""; g_smcT0 = TimeGMT(); g_smcScanT = 0;
+   g_smcN = 0; g_smcWaitN = 0; g_smcWaitV = 0.0;
    g_state = "starting"; g_swState = "waiting for the next H1 candle"; g_last = "-"; g_sig = "-"; g_swSig = "-";
    //--- another account used this terminal before: start balance, pool, day values and group close start fresh
    long lg = AccountInfoInteger(ACCOUNT_LOGIN);
@@ -6432,10 +6609,11 @@ int OnInit(void)
    L_failMsg = false;
    OnnxTryLoad();
    Coord();                                                    // first heartbeat + duplicate-chart check
+   SmcScan();                                                  // SMCTrendHedgeEA trades wait until checked (1 min)
    if(!EventSetMillisecondTimer(TIMER_MS)) Print("Timer could not start - Telegram / push / learning / heartbeat need it. Reload the EA.");
    //--- what the broker allows
    double vmin = VMin(), vmax = VMax(), vst = VStep(), lim = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_LIMIT);
-   PrintFormat("ScalpSwingMasterEA v1.00 on %s [%s], %s: scalp lot %.2f, swing lot %.2f, 5X x%.1f, 2X DCA x%.1f, Max DD %s, day target %s, compounding %s, Telegram %s, magic %I64d (automatic).",
+   PrintFormat("ScalpSwingMasterEA v1.01 on %s [%s], %s: scalp lot %.2f, swing lot %.2f, 5X x%.1f, 2X DCA x%.1f, Max DD %s, day target %s, compounding %s, Telegram %s, magic %I64d (automatic).",
                _Symbol, g_symTag, ModeName(), InpScalpLot, InpSwingLot, InpHighProbMult, InpStrongDcaMult,
                (InpMaxDD > 0.0 ? DoubleToString(InpMaxDD, 1) + "%" : "OFF"), (InpDayTarget > 0.0 ? DoubleToString(InpDayTarget, 1) + "%" : "OFF"),
                (InpCompound ? "ON" : "OFF"), ((g_tgTok != "" && g_tgCh != "") ? "ON" : "OFF"), g_magic);
@@ -6449,8 +6627,12 @@ int OnInit(void)
    if(InpScalpLot * LOT_FLOOR < vmin || InpSwingLot * LOT_FLOOR < vmin)
       PrintFormat("Note: the lowest lot (0.25 x input) is below the broker minimum %s - the minimum is used then.", DoubleToString(vmin, LotDigits()));
    if(!g_friRule) Print("This symbol trades on Saturday: no Friday weekend rule.");
+   if(InpSmcMagic >= 0)
+      PrintFormat("SMCTrendHedgeEA trades (magic %s) are taken over like manual trades once it runs nowhere (no chart of it on %s, "
+                  "none of its trades opened / closed by it for 30 min, not in the first minute).",
+                  (InpSmcMagic > 0 ? StringFormat("%I64d / %I64d", InpSmcMagic, InpSmcMagic + 1) : "770100..770401"), _Symbol);
    if(UninitializeReason() != REASON_CHARTCHANGE)
-      TgSend(StringFormat("ScalpSwingMasterEA v1.00 started on %s (%s, magic %I64d).", _Symbol, ModeName(), g_magic));
+      TgSend(StringFormat("ScalpSwingMasterEA v1.01 started on %s (%s, magic %I64d).", _Symbol, ModeName(), g_magic));
    return INIT_SUCCEEDED;
   }
 
@@ -6479,6 +6661,7 @@ void OnTimer(void)
   {
    Coord();
    if(g_dup) { UpdatePanel(); return; }
+   SmcScan();
    static uint flushT = 0;                                     // global variables to disk once a minute (a crash
    if(!MQLInfoInteger(MQL_TESTER) && (flushT == 0 || GetTickCount() - flushT >= 60000))   // keeps links + pool)
      {
@@ -6553,6 +6736,7 @@ void OnTick(void)
       g_pend = true;
      }
 
+   SmcScan();                                                  // (every 5 s) SMCTrendHedgeEA still runs?
    ReadAll();
    g_algoOff = !PermOk(g_tradeWhy);
    if(g_algoOff) { g_pend = false; g_pendSw = false; g_m5New = false; UpdatePanel(); return; }   // nothing can be sent

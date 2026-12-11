@@ -1,4 +1,4 @@
-; ScalpSwingMasterEA v1.00 - BTCUSD chart (main EA). DDRecoveryScalperEA v1.05 runs on a 2nd chart of the same symbol.
+; ScalpSwingMasterEA v1.01 - BTCUSD chart (main EA). DDRecoveryScalperEA v1.05 runs on a 2nd chart of the same symbol.
 ; Magic number is automatic (from the symbol name, shown on the panel). Telegram token / chat ID: type them in the Inputs tab.
 InpScalpLot=1.00
 InpSwingLot=1.00
@@ -8,3 +8,6 @@ InpMaxDD=0.0
 InpMode=0
 InpDayTarget=3.0
 InpCompound=false
+; Old SMCTrendHedgeEA trades: 0 = its preset magics (770100 / 770200 / 770300 / 770400, swing +1) are taken over once it runs
+; nowhere (remove it from every chart / VPS, keep its trades open); type its own magic if you changed it; -1 = never touch them.
+InpSmcMagic=0
