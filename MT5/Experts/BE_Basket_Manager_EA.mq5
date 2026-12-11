@@ -1,0 +1,751 @@
+//+------------------------------------------------------------------+
+//|                                        BE_Basket_Manager_EA.mq5  |
+//|  One-tap SL / TP / Breakeven manager + $ panel  (MT5 EA)          |
+//+------------------------------------------------------------------+
+//  KYA KARTA HAI:
+//   - Chart ke symbol ki open positions ko ek "basket" maanta hai
+//     (Magic filter optional; default = sab, manual trades bhi)
+//   - Panel: BUY/SELL weighted average entry, NET BREAKEVEN, floating P/L,
+//     "If all SL hit" $, "If all TP hit" $, R:R, today realized, Bal/Eq/ML
+//   - Chart lines: BUY Avg, SELL Avg, BREAKEVEN
+//   - ONE-TAP BUTTONS (saari positions par ek saath):
+//       SET SL    : poori basket ka SL ek level par
+//       SET TP    : poori basket ka TP ek level par
+//       SL -> BE  : SL breakeven par (profit mein ho tab) - risk free
+//       TP -> BE  : TP breakeven par (loss mein ho tab) - price wapas BE
+//                   par aate hi sab 0 P/L par band (DCA recovery exit)
+//       REMOVE SL / REMOVE TP
+//   - SL/TP value 2 tarah se de sakte ho (Mode button se toggle):
+//       $ mode    : "SL 100" = poori basket max -$100 par band,
+//                   "TP 200" = poori basket +$200 par band
+//                   (breakeven se, swap + commission shamil)
+//       Price mode: seedha price level likho (e.g. 2650.50)
+//
+//  KYA NAHI KARTA: kabhi nayi position nahi kholta, kabhi khud se band nahi
+//  karta, koi automatic logic nahi - sirf tab SL/TP badalta hai jab aap
+//  button dabate ho.
+//
+//  BUY + SELL dono khule (hedge) hon to:
+//   Ek hi level L par Buy-side aur Sell-side dono band hon, isliye:
+//   L price ke NEECHE ho -> Buys ka SL = L, Sells ka TP = L
+//   L price ke UPAR  ho -> Buys ka TP = L, Sells ka SL = L
+//   (net lot ke hisaab se basket ka total P/L wahi aata hai jo aapne maanga)
+//   Fully hedged (net lot = 0) par level calculate nahi ho sakta - button
+//   mana kar dega.
+//
+//  NOTE: MT5 MOBILE APP par EA nahi chalta. Yeh sirf MT5 desktop
+//  (Windows / Mac) ya VPS par chalega. Mobile se manage karna ho to EA
+//  VPS par chalne do - lekin buttons desktop chart par hi dabenge.
+//
+//  INSTALL: MQL5/Experts mein rakho -> MetaEditor F7 -> chart par drag ->
+//  "Allow Algo Trading" ON + toolbar mein Algo Trading button ON.
+//+------------------------------------------------------------------+
+#property copyright "Educational"
+#property version   "1.00"
+#property description "One-tap basket SL/TP/Breakeven manager with $ panel. Never opens trades."
+
+#include <Trade/Trade.mqh>
+CTrade trade;
+
+//--------------------------------------------------------------------
+input group "Filter"
+input long   InpMagic        = -1;     // Magic (-1 = sab: manual + saare EA)
+
+input group "Buttons"
+input string InpDefSL        = "100";  // Default SL box value
+input string InpDefTP        = "200";  // Default TP box value
+input bool   InpStartDollar  = true;   // Start in $ mode (false = Price mode)
+input int    InpBEOffsetPts  = 0;      // BE offset (points, profit side; 0 = exact BE)
+input bool   InpConfirm      = false;  // Har button par Yes/No confirm poochho
+input int    InpDeviation    = 30;     // Deviation (points)
+
+input group "Calculation"
+input bool   InpIncSwap      = true;   // Swap shamil karo
+input bool   InpIncComm      = true;   // Commission shamil karo
+input bool   InpExitComm     = true;   // Close par bhi utni hi commission maano
+
+input group "Panel"
+input int    InpX            = 12;     // Panel X (left se)
+input int    InpY            = 28;     // Panel Y (top se)
+input int    InpWidth        = 330;    // Panel width (px)
+input int    InpFont         = 9;      // Font size
+input int    InpRefreshMs    = 500;    // Refresh (ms)
+
+input group "Chart Lines"
+input bool   InpShowLines    = true;              // Lines dikhao
+input color  InpBuyClr       = clrDodgerBlue;     // BUY Avg line
+input color  InpSellClr      = clrOrangeRed;      // SELL Avg line
+input color  InpBEClr        = clrDarkGoldenrod;  // Breakeven line
+
+//--------------------------------------------------------------------
+#define PFX   "BEM_"
+#define ROWS  11
+
+color  CLR_BG    = clrWhite;
+color  CLR_BRD   = C'209,212,220';
+color  CLR_TXT   = C'19,23,34';
+color  CLR_MUTE  = C'120,123,134';
+color  CLR_UP    = C'8,153,129';
+color  CLR_DN    = C'242,54,69';
+color  CLR_BTN   = C'240,243,250';
+color  CLR_BLUE  = C'41,98,255';
+string gCur      = "$";
+bool   gDollar   = true;
+string gMsg      = "Ready";
+color  gMsgClr   = C'120,123,134';
+
+struct Basket
+  {
+   int    nB, nS, noSL, noTP;
+   double bLots, bPx, sLots, sPx;
+   double costs, floatPL, slMoney, tpMoney;
+   double k, net, be;
+   bool   hasBE;
+  };
+
+//+------------------------------------------------------------------+
+int OnInit()
+  {
+   if(InpRefreshMs < 100 || InpWidth < 300 || InpFont < 6 || InpBEOffsetPts < 0)
+     {
+      Print("BE Manager: Refresh >= 100 ms, Width >= 300, Font >= 6, BE offset >= 0 rakho.");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+   string ac = AccountInfoString(ACCOUNT_CURRENCY);
+   gCur    = (ac == "USD" || ac == "USC" || ac == "") ? "$" : ac + " ";
+   gDollar = InpStartDollar;
+   trade.SetDeviationInPoints(InpDeviation);
+   trade.SetTypeFillingBySymbol(_Symbol);
+   BuildPanel();
+   EventSetMillisecondTimer(InpRefreshMs);
+   Update();
+   return(INIT_SUCCEEDED);
+  }
+
+void OnDeinit(const int reason)
+  {
+   EventKillTimer();
+   ObjectsDeleteAll(0, PFX);
+   ChartRedraw();
+  }
+
+void OnTick()  { Update(); }
+void OnTimer() { Update(); }
+
+//+------------------------------------------------------------------+
+//| Helpers                                                          |
+//+------------------------------------------------------------------+
+string Money(const double v, const bool sign = true)
+  {
+   string s = (v < 0 ? "-" : (sign && v > 0 ? "+" : ""));
+   return(s + gCur + DoubleToString(MathAbs(v), 2));
+  }
+
+string Px(const double p) { return(DoubleToString(p, _Digits)); }
+
+color PnlClr(const double v) { return(v > 0 ? CLR_UP : (v < 0 ? CLR_DN : CLR_TXT)); }
+
+void Msg(const string m, const color c)
+  {
+   gMsg    = m;
+   gMsgClr = c;
+   Print("BE Manager: ", m);
+  }
+
+bool PosMatch()
+  {
+   if(PositionGetString(POSITION_SYMBOL) != _Symbol)
+      return(false);
+   if(InpMagic >= 0 && PositionGetInteger(POSITION_MAGIC) != InpMagic)
+      return(false);
+   return(true);
+  }
+
+double EntryCommission(const long posId)
+  {
+   double c = 0.0;
+   if(!HistorySelectByPosition(posId))
+      return(0.0);
+   int n = HistoryDealsTotal();
+   for(int i = 0; i < n; i++)
+     {
+      ulong d = HistoryDealGetTicket(i);
+      if(d == 0)
+         continue;
+      if(HistoryDealGetInteger(d, DEAL_ENTRY) == DEAL_ENTRY_IN)
+         c += HistoryDealGetDouble(d, DEAL_COMMISSION) + HistoryDealGetDouble(d, DEAL_FEE);
+     }
+   return(c);
+  }
+
+double MoneyPerPoint1Lot()
+  {
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double k   = 0.0;
+   if(bid > 0 && OrderCalcProfit(ORDER_TYPE_BUY, _Symbol, 1.0, bid, bid + 1.0, k) && k > 0)
+      return(k);
+   double tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   return(ts > 0 ? tv / ts : 0.0);
+  }
+
+double TodayRealized()
+  {
+   MqlDateTime dt;
+   TimeToStruct(TimeCurrent(), dt);
+   dt.hour = 0; dt.min = 0; dt.sec = 0;
+   datetime dayStart = StructToTime(dt);
+   if(!HistorySelect(dayStart, TimeCurrent() + 60))
+      return(0.0);
+   double sum = 0.0;
+   int n = HistoryDealsTotal();
+   for(int i = 0; i < n; i++)
+     {
+      ulong d = HistoryDealGetTicket(i);
+      if(d == 0)
+         continue;
+      if(HistoryDealGetString(d, DEAL_SYMBOL) != _Symbol)
+         continue;
+      if(InpMagic >= 0 && HistoryDealGetInteger(d, DEAL_MAGIC) != InpMagic)
+         continue;
+      sum += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP)
+           + HistoryDealGetDouble(d, DEAL_COMMISSION) + HistoryDealGetDouble(d, DEAL_FEE);
+     }
+   return(sum);
+  }
+
+double NormPrice(const double p)
+  {
+   double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double v  = (ts > 0) ? MathRound(p / ts) * ts : p;
+   return(NormalizeDouble(v, _Digits));
+  }
+
+//+------------------------------------------------------------------+
+//| Basket calculation                                               |
+//+------------------------------------------------------------------+
+void Calc(Basket &b)
+  {
+   b.nB = 0; b.nS = 0; b.noSL = 0; b.noTP = 0;
+   b.bLots = 0; b.bPx = 0; b.sLots = 0; b.sPx = 0;
+   b.costs = 0; b.floatPL = 0; b.slMoney = 0; b.tpMoney = 0;
+
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || !PosMatch())
+         continue;
+      long   type = PositionGetInteger(POSITION_TYPE);
+      double vol  = PositionGetDouble(POSITION_VOLUME);
+      double op   = PositionGetDouble(POSITION_PRICE_OPEN);
+      double sl   = PositionGetDouble(POSITION_SL);
+      double tp   = PositionGetDouble(POSITION_TP);
+      double pr   = PositionGetDouble(POSITION_PROFIT);
+      double sw   = InpIncSwap ? PositionGetDouble(POSITION_SWAP) : 0.0;
+      double cm   = 0.0;
+      if(InpIncComm)
+        {
+         double ec = EntryCommission(PositionGetInteger(POSITION_IDENTIFIER));
+         cm = InpExitComm ? ec * 2.0 : ec;
+         b.floatPL += ec;
+        }
+      b.floatPL += pr + sw;
+      double posCost = sw + cm;
+      b.costs += posCost;
+
+      ENUM_ORDER_TYPE ot = (type == POSITION_TYPE_BUY) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+      if(type == POSITION_TYPE_BUY)
+        {
+         b.nB++;
+         b.bLots += vol;
+         b.bPx   += vol * op;
+        }
+      else
+        {
+         b.nS++;
+         b.sLots += vol;
+         b.sPx   += vol * op;
+        }
+      double p = 0.0;
+      if(sl > 0)
+        {
+         if(OrderCalcProfit(ot, _Symbol, vol, op, sl, p))
+            b.slMoney += p + posCost;
+        }
+      else
+         b.noSL++;
+      if(tp > 0)
+        {
+         if(OrderCalcProfit(ot, _Symbol, vol, op, tp, p))
+            b.tpMoney += p + posCost;
+        }
+      else
+         b.noTP++;
+     }
+
+   b.k   = MoneyPerPoint1Lot();
+   b.net = b.bLots - b.sLots;
+   b.be  = 0.0;
+   // Basket P/L at price X:  k*(net*X - bPx + sPx) + costs = 0
+   b.hasBE = (b.nB + b.nS > 0 && MathAbs(b.net) > 1e-8 && b.k > 0);
+   if(b.hasBE)
+      b.be = (b.bPx - b.sPx - b.costs / b.k) / b.net;
+   if(b.hasBE && b.be <= 0)
+      b.hasBE = false;
+  }
+
+//+------------------------------------------------------------------+
+//| Trade actions                                                    |
+//+------------------------------------------------------------------+
+bool Confirm(const string text)
+  {
+   if(!InpConfirm || MQLInfoInteger(MQL_TESTER))
+      return(true);
+   return(MessageBox(text, "BE Basket Manager", MB_YESNO | MB_ICONQUESTION) == IDYES);
+  }
+
+// slAction = true  -> level loss side par hona chahiye (SL / SL->BE)
+// slAction = false -> level profit side par hona chahiye (TP / TP->BE)
+void ApplyLevel(const bool slAction, double L, const string what)
+  {
+   Basket b;
+   Calc(b);
+   if(b.nB + b.nS == 0)
+     {
+      Msg(what + ": koi position nahi", CLR_DN);
+      return;
+     }
+   if(MathAbs(b.net) < 1e-8)
+     {
+      Msg(what + ": fully hedged (net 0) - level nahi ban sakta", CLR_DN);
+      return;
+     }
+   L = NormPrice(L);
+   if(L <= 0)
+     {
+      Msg(what + ": level galat hai", CLR_DN);
+      return;
+     }
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   bool longNet = (b.net > 0);
+   bool behind  = longNet ? (L < bid) : (L > ask);   // loss side?
+   if(slAction && !behind)
+     {
+      Msg(what + ": " + Px(L) + " loss side par nahi hai" + (StringFind(what, "BE") >= 0 ? " - price abhi BE ke paar nahi, TP->BE use karo" : ""), CLR_DN);
+      return;
+     }
+   if(!slAction && behind)
+     {
+      Msg(what + ": " + Px(L) + " profit side par nahi hai" + (StringFind(what, "BE") >= 0 ? " - basket profit mein hai, SL->BE use karo" : ""), CLR_DN);
+      return;
+     }
+   if(!Confirm(what + " @ " + Px(L) + " - saari " + IntegerToString(b.nB + b.nS) + " positions par lagaun?"))
+     {
+      Msg(what + ": cancel", CLR_MUTE);
+      return;
+     }
+
+   int    stopsPts = (int)MathMax(SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL), SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL));
+   double minDist  = stopsPts * _Point;
+   double half     = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE) / 2.0;
+   int ok = 0, fail = 0, tooClose = 0;
+
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || !PosMatch())
+         continue;
+      long   type = PositionGetInteger(POSITION_TYPE);
+      double cSL  = PositionGetDouble(POSITION_SL);
+      double cTP  = PositionGetDouble(POSITION_TP);
+      double nSL  = cSL, nTP = cTP;
+      if(type == POSITION_TYPE_BUY)
+        {
+         if(L < bid)
+           {
+            if(bid - L < minDist) { tooClose++; continue; }
+            nSL = L;
+           }
+         else
+           {
+            if(L - bid < minDist) { tooClose++; continue; }
+            nTP = L;
+           }
+        }
+      else
+        {
+         if(L > ask)
+           {
+            if(L - ask < minDist) { tooClose++; continue; }
+            nSL = L;
+           }
+         else
+           {
+            if(ask - L < minDist) { tooClose++; continue; }
+            nTP = L;
+           }
+        }
+      if(MathAbs(nSL - cSL) < half && MathAbs(nTP - cTP) < half)
+        {
+         ok++;
+         continue;
+        }
+      if(trade.PositionModify(tk, nSL, nTP) && trade.ResultRetcode() == TRADE_RETCODE_DONE)
+         ok++;
+      else
+        {
+         fail++;
+         Print("BE Manager: #", tk, " modify fail: ", trade.ResultRetcode(), " ", trade.ResultRetcodeDescription());
+        }
+     }
+   string m = what + " @ " + Px(L) + ": " + IntegerToString(ok) + " ok";
+   if(fail > 0)
+      m += ", " + IntegerToString(fail) + " fail";
+   if(tooClose > 0)
+      m += ", " + IntegerToString(tooClose) + " price ke bahut paas (stops level)";
+   Msg(m, fail + tooClose > 0 ? CLR_DN : CLR_UP);
+  }
+
+void RemoveField(const bool removeSL)
+  {
+   string what = removeSL ? "REMOVE SL" : "REMOVE TP";
+   if(!Confirm(what + " - saari positions se hata dun?"))
+     {
+      Msg(what + ": cancel", CLR_MUTE);
+      return;
+     }
+   int ok = 0, fail = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || !PosMatch())
+         continue;
+      double cSL = PositionGetDouble(POSITION_SL);
+      double cTP = PositionGetDouble(POSITION_TP);
+      if((removeSL && cSL == 0) || (!removeSL && cTP == 0))
+         continue;
+      if(trade.PositionModify(tk, removeSL ? 0.0 : cSL, removeSL ? cTP : 0.0) && trade.ResultRetcode() == TRADE_RETCODE_DONE)
+         ok++;
+      else
+        {
+         fail++;
+         Print("BE Manager: #", tk, " modify fail: ", trade.ResultRetcode(), " ", trade.ResultRetcodeDescription());
+        }
+     }
+   Msg(what + ": " + IntegerToString(ok) + " ok" + (fail > 0 ? ", " + IntegerToString(fail) + " fail" : ""), fail > 0 ? CLR_DN : CLR_UP);
+  }
+
+double EditValue(const string name)
+  {
+   string t = ObjectGetString(0, name, OBJPROP_TEXT);
+   StringTrimLeft(t);
+   StringTrimRight(t);
+   StringReplace(t, "$", "");
+   StringReplace(t, ",", ".");
+   return(StringToDouble(t));
+  }
+
+void OnSetLevel(const bool isSL)
+  {
+   string what = isSL ? "SET SL" : "SET TP";
+   double v = EditValue(PFX + (isSL ? "eSL" : "eTP"));
+   if(v <= 0)
+     {
+      Msg(what + ": box mein positive number likho", CLR_DN);
+      return;
+     }
+   if(!gDollar)
+     {
+      ApplyLevel(isSL, v, what);
+      return;
+     }
+   Basket b;
+   Calc(b);
+   if(!b.hasBE)
+     {
+      Msg(what + ": BE nahi hai (koi position nahi / fully hedged)", CLR_DN);
+      return;
+     }
+   // $ mode: basket P/L at L = -v (SL) / +v (TP)
+   double L = isSL ? b.be - v / (b.k * b.net) : b.be + v / (b.k * b.net);
+   ApplyLevel(isSL, L, what + " " + gCur + DoubleToString(v, 2));
+  }
+
+void OnBE(const bool asSL)
+  {
+   string what = asSL ? "SL -> BE" : "TP -> BE";
+   Basket b;
+   Calc(b);
+   if(!b.hasBE)
+     {
+      Msg(what + ": BE nahi hai (koi position nahi / fully hedged)", CLR_DN);
+      return;
+     }
+   double L = b.be + (b.net > 0 ? 1.0 : -1.0) * InpBEOffsetPts * _Point;
+   ApplyLevel(asSL, L, what);
+  }
+
+//+------------------------------------------------------------------+
+void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+  {
+   if(id != CHARTEVENT_OBJECT_CLICK || StringFind(sparam, PFX + "b") != 0)
+      return;
+   ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
+   if(sparam == PFX + "bMode")
+     {
+      gDollar = !gDollar;
+      ObjectSetString(0, PFX + "bMode", OBJPROP_TEXT, gDollar ? "Mode: $" : "Mode: Price");
+      Msg(gDollar ? "Mode: $ (box = dollars)" : "Mode: Price (box = price level)", CLR_BLUE);
+     }
+   else if(sparam == PFX + "bSetSL") OnSetLevel(true);
+   else if(sparam == PFX + "bSetTP") OnSetLevel(false);
+   else if(sparam == PFX + "bSLBE")  OnBE(true);
+   else if(sparam == PFX + "bTPBE")  OnBE(false);
+   else if(sparam == PFX + "bRmSL")  RemoveField(true);
+   else if(sparam == PFX + "bRmTP")  RemoveField(false);
+   Update();
+  }
+
+//+------------------------------------------------------------------+
+//| Panel objects                                                    |
+//+------------------------------------------------------------------+
+int RowH() { return(InpFont * 2 + 6); }
+int BtnH() { return(RowH() + 6); }
+
+void MakeLabel(const string name, const int x, const int y, const int size, const bool bold)
+  {
+   if(ObjectFind(0, name) < 0)
+      ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0);
+   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, name, OBJPROP_ANCHOR, ANCHOR_LEFT_UPPER);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetString(0, name, OBJPROP_FONT, bold ? "Arial Bold" : "Arial");
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, size);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, CLR_TXT);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+   ObjectSetString(0, name, OBJPROP_TEXT, " ");
+  }
+
+void MakeButton(const string name, const int x, const int y, const int w, const string txt, const color bg, const color fg)
+  {
+   if(ObjectFind(0, name) < 0)
+      ObjectCreate(0, name, OBJ_BUTTON, 0, 0, 0);
+   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, name, OBJPROP_XSIZE, w);
+   ObjectSetInteger(0, name, OBJPROP_YSIZE, BtnH());
+   ObjectSetString(0, name, OBJPROP_TEXT, txt);
+   ObjectSetString(0, name, OBJPROP_FONT, "Arial Bold");
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, InpFont);
+   ObjectSetInteger(0, name, OBJPROP_BGCOLOR, bg);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, fg);
+   ObjectSetInteger(0, name, OBJPROP_BORDER_COLOR, CLR_BRD);
+   ObjectSetInteger(0, name, OBJPROP_STATE, false);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+  }
+
+void MakeEdit(const string name, const int x, const int y, const int w, const string txt)
+  {
+   if(ObjectFind(0, name) < 0)
+     {
+      ObjectCreate(0, name, OBJ_EDIT, 0, 0, 0);
+      ObjectSetString(0, name, OBJPROP_TEXT, txt);
+     }
+   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, name, OBJPROP_XSIZE, w);
+   ObjectSetInteger(0, name, OBJPROP_YSIZE, BtnH());
+   ObjectSetString(0, name, OBJPROP_FONT, "Arial Bold");
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, InpFont);
+   ObjectSetInteger(0, name, OBJPROP_ALIGN, ALIGN_CENTER);
+   ObjectSetInteger(0, name, OBJPROP_READONLY, false);
+   ObjectSetInteger(0, name, OBJPROP_BGCOLOR, clrWhite);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, CLR_TXT);
+   ObjectSetInteger(0, name, OBJPROP_BORDER_COLOR, CLR_BLUE);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+  }
+
+void BuildPanel()
+  {
+   int rowsH  = RowH() * (ROWS + 1) + 8;
+   int ctrlH  = (BtnH() + 6) * 4 + RowH() + 10;
+   string bg  = PFX + "bg";
+   if(ObjectFind(0, bg) < 0)
+      ObjectCreate(0, bg, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+   ObjectSetInteger(0, bg, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, InpX);
+   ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, InpY);
+   ObjectSetInteger(0, bg, OBJPROP_XSIZE, InpWidth);
+   ObjectSetInteger(0, bg, OBJPROP_YSIZE, rowsH + ctrlH);
+   ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, CLR_BG);
+   ObjectSetInteger(0, bg, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+   ObjectSetInteger(0, bg, OBJPROP_COLOR, CLR_BRD);
+   ObjectSetInteger(0, bg, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, bg, OBJPROP_HIDDEN, true);
+
+   MakeLabel(PFX + "title", InpX + 10, InpY + 6, InpFont + 1, true);
+   int keyW = (int)(InpWidth * 0.40);
+   for(int r = 0; r < ROWS; r++)
+     {
+      int y = InpY + 8 + RowH() * (r + 1);
+      MakeLabel(PFX + "k" + IntegerToString(r), InpX + 10, y, InpFont, false);
+      MakeLabel(PFX + "v" + IntegerToString(r), InpX + 10 + keyW, y, InpFont, true);
+     }
+
+   // ---- Controls ----
+   int x0   = InpX + 10;
+   int full = InpWidth - 20;
+   int half = (full - 6) / 2;
+   int y    = InpY + rowsH;
+   int lblW = 22;
+   int modeW = 92;
+   int editW = (full - modeW - 6 - 2 * lblW - 6) / 2;
+
+   MakeButton(PFX + "bMode", x0, y, modeW, gDollar ? "Mode: $" : "Mode: Price", CLR_BTN, CLR_BLUE);
+   int xs = x0 + modeW + 6;
+   MakeLabel(PFX + "lSL", xs, y + 4, InpFont, true);
+   ObjectSetString(0, PFX + "lSL", OBJPROP_TEXT, "SL");
+   MakeEdit(PFX + "eSL", xs + lblW, y, editW, InpDefSL);
+   int xt = xs + lblW + editW + 6;
+   MakeLabel(PFX + "lTP", xt, y + 4, InpFont, true);
+   ObjectSetString(0, PFX + "lTP", OBJPROP_TEXT, "TP");
+   MakeEdit(PFX + "eTP", xt + lblW, y, editW, InpDefTP);
+
+   y += BtnH() + 6;
+   MakeButton(PFX + "bSetSL", x0,            y, half, "SET SL (all)", CLR_DN, clrWhite);
+   MakeButton(PFX + "bSetTP", x0 + half + 6, y, half, "SET TP (all)", CLR_UP, clrWhite);
+   y += BtnH() + 6;
+   MakeButton(PFX + "bSLBE",  x0,            y, half, "SL -> BREAKEVEN", InpBEClr, clrWhite);
+   MakeButton(PFX + "bTPBE",  x0 + half + 6, y, half, "TP -> BREAKEVEN", InpBEClr, clrWhite);
+   y += BtnH() + 6;
+   MakeButton(PFX + "bRmSL",  x0,            y, half, "REMOVE SL", CLR_BTN, CLR_TXT);
+   MakeButton(PFX + "bRmTP",  x0 + half + 6, y, half, "REMOVE TP", CLR_BTN, CLR_TXT);
+   y += BtnH() + 8;
+   MakeLabel(PFX + "msg", x0, y, InpFont - 1, false);
+  }
+
+void SetRow(const int r, const string key, const string val, const color vc)
+  {
+   ObjectSetString(0, PFX + "k" + IntegerToString(r), OBJPROP_TEXT, key == "" ? " " : key);
+   ObjectSetInteger(0, PFX + "k" + IntegerToString(r), OBJPROP_COLOR, CLR_MUTE);
+   ObjectSetString(0, PFX + "v" + IntegerToString(r), OBJPROP_TEXT, val == "" ? " " : val);
+   ObjectSetInteger(0, PFX + "v" + IntegerToString(r), OBJPROP_COLOR, vc);
+  }
+
+void SetLine(const string id, const bool show, const double price, const color c, const string txt)
+  {
+   string ln = PFX + "ln_" + id;
+   string lb = PFX + "lb_" + id;
+   if(!show || !InpShowLines || price <= 0)
+     {
+      ObjectDelete(0, ln);
+      ObjectDelete(0, lb);
+      return;
+     }
+   if(ObjectFind(0, ln) < 0)
+     {
+      ObjectCreate(0, ln, OBJ_HLINE, 0, 0, price);
+      ObjectSetInteger(0, ln, OBJPROP_STYLE, STYLE_DASH);
+      ObjectSetInteger(0, ln, OBJPROP_WIDTH, 1);
+      ObjectSetInteger(0, ln, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, ln, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(0, ln, OBJPROP_BACK, true);
+     }
+   ObjectSetDouble(0, ln, OBJPROP_PRICE, 0, price);
+   ObjectSetInteger(0, ln, OBJPROP_COLOR, c);
+   ObjectSetString(0, ln, OBJPROP_TOOLTIP, txt);
+
+   datetime t = iTime(_Symbol, PERIOD_CURRENT, 0) + (datetime)(PeriodSeconds() * 2);
+   if(ObjectFind(0, lb) < 0)
+     {
+      ObjectCreate(0, lb, OBJ_TEXT, 0, t, price);
+      ObjectSetInteger(0, lb, OBJPROP_ANCHOR, ANCHOR_LEFT_LOWER);
+      ObjectSetString(0, lb, OBJPROP_FONT, "Arial Bold");
+      ObjectSetInteger(0, lb, OBJPROP_FONTSIZE, InpFont);
+      ObjectSetInteger(0, lb, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, lb, OBJPROP_HIDDEN, true);
+     }
+   ObjectMove(0, lb, 0, t, price);
+   ObjectSetString(0, lb, OBJPROP_TEXT, txt);
+   ObjectSetInteger(0, lb, OBJPROP_COLOR, c);
+  }
+
+//+------------------------------------------------------------------+
+//| Panel update                                                     |
+//+------------------------------------------------------------------+
+void Update()
+  {
+   Basket b;
+   Calc(b);
+   double today = TodayRealized();
+   int    nAll  = b.nB + b.nS;
+   double bAvg  = b.bLots > 0 ? b.bPx / b.bLots : 0.0;
+   double sAvg  = b.sLots > 0 ? b.sPx / b.sLots : 0.0;
+   double bid   = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double ask   = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+
+   ObjectSetString(0, PFX + "title", OBJPROP_TEXT, "BASKET MANAGER  |  " + _Symbol);
+   ObjectSetInteger(0, PFX + "title", OBJPROP_COLOR, CLR_TXT);
+
+   int r = 0;
+   SetRow(r++, "BUY",  b.nB > 0 ? IntegerToString(b.nB) + " pos | " + DoubleToString(b.bLots, 2) + " lot | Avg " + Px(bAvg) : "-", b.nB > 0 ? InpBuyClr : CLR_MUTE);
+   SetRow(r++, "SELL", b.nS > 0 ? IntegerToString(b.nS) + " pos | " + DoubleToString(b.sLots, 2) + " lot | Avg " + Px(sAvg) : "-", b.nS > 0 ? InpSellClr : CLR_MUTE);
+
+   string netTxt = "-";
+   if(nAll > 0)
+      netTxt = MathAbs(b.net) < 1e-8 ? "0.00 lot  (fully hedged)" : DoubleToString(MathAbs(b.net), 2) + " lot " + (b.net > 0 ? "LONG" : "SHORT");
+   SetRow(r++, "Net Position", netTxt, CLR_TXT);
+
+   string beTxt = "-";
+   color  beClr = CLR_MUTE;
+   if(nAll > 0 && !b.hasBE)
+      beTxt = MathAbs(b.net) < 1e-8 ? "Locked - BE nahi (hedged)" : "N/A";
+   if(b.hasBE)
+     {
+      double ref  = b.net > 0 ? bid : ask;
+      double dist = (b.net > 0 ? ref - b.be : b.be - ref) / _Point;
+      beTxt = Px(b.be) + "  (" + (dist >= 0 ? "+" : "") + DoubleToString(dist, 0) + " pts)";
+      beClr = InpBEClr;
+     }
+   SetRow(r++, "Breakeven", beTxt, beClr);
+   SetRow(r++, "$ per 1.00 move", nAll > 0 ? Money(b.k * MathAbs(b.net), false) : "-", CLR_TXT);
+   SetRow(r++, "Floating P/L", nAll > 0 ? Money(b.floatPL) : "-", PnlClr(b.floatPL));
+   SetRow(r++, "Costs (swap+comm)", nAll > 0 ? Money(b.costs) : "-", PnlClr(b.costs));
+
+   string slTxt = "-";
+   if(nAll > 0)
+      slTxt = (nAll - b.noSL > 0 ? Money(b.slMoney) : "no SL") + (b.noSL > 0 ? "   !! " + IntegerToString(b.noSL) + " pos without SL" : "");
+   SetRow(r++, "If all SL hit", slTxt, b.noSL > 0 ? CLR_DN : PnlClr(b.slMoney));
+
+   string tpTxt = "-";
+   if(nAll > 0)
+      tpTxt = (nAll - b.noTP > 0 ? Money(b.tpMoney) : "no TP") + (b.noTP > 0 ? "   (" + IntegerToString(b.noTP) + " pos without TP)" : "");
+   SetRow(r++, "If all TP hit", tpTxt, nAll - b.noTP > 0 ? PnlClr(b.tpMoney) : CLR_MUTE);
+
+   string rrTxt = "-";
+   if(nAll > 0 && b.noSL == 0 && b.noTP == 0 && b.slMoney < 0 && b.tpMoney > 0)
+      rrTxt = "1 : " + DoubleToString(b.tpMoney / MathAbs(b.slMoney), 2);
+   SetRow(r++, "Risk : Reward", rrTxt, CLR_TXT);
+
+   double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+   double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
+   double ml  = AccountInfoDouble(ACCOUNT_MARGIN_LEVEL);
+   SetRow(r++, "Today | Bal | Eq", Money(today) + " | " + Money(bal, false) + " | " + Money(eq, false) + (ml > 0 ? " | ML " + DoubleToString(ml, 0) + "%" : ""), PnlClr(today));
+
+   ObjectSetString(0, PFX + "msg", OBJPROP_TEXT, gMsg);
+   ObjectSetInteger(0, PFX + "msg", OBJPROP_COLOR, gMsgClr);
+
+   SetLine("buy",  b.nB > 0, bAvg, InpBuyClr,  "BUY Avg " + Px(bAvg) + "  (" + DoubleToString(b.bLots, 2) + " lot)");
+   SetLine("sell", b.nS > 0, sAvg, InpSellClr, "SELL Avg " + Px(sAvg) + "  (" + DoubleToString(b.sLots, 2) + " lot)");
+   SetLine("be",   b.hasBE, b.be, InpBEClr, "BREAKEVEN " + Px(b.be) + "  | Float " + Money(b.floatPL));
+
+   ChartRedraw();
+  }
+//+------------------------------------------------------------------+
