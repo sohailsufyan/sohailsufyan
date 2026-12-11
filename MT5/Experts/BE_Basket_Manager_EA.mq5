@@ -152,6 +152,12 @@ double gTPq[5];             // QUICK TP values
 int    gTPqN     = 0;
 double gSLq[5];             // QUICK SL values
 int    gSLqN     = 0;
+string gLastBtn  = "";      // double-tap guard
+ulong  gLastBtnMs = 0;
+string gSym      = "";      // pichhla chart symbol (TF change par boxes bachao)
+long   gCId[];              // entry commission cache: position id
+double gCVol[];             //   volume jab cache bana
+double gCVal[];             //   commission
 
 struct Basket
   {
@@ -167,19 +173,34 @@ int OnInit()
   {
    if(InpRefreshMs < 100 || InpWidth < 300 || InpFont < 6 || InpBEOffset < 0 || InpMaxLegs < 1)
      {
-      Print("BE Manager: Refresh >= 100 ms, Width >= 300, Font >= 6, BE offset >= 0 rakho.");
+      Print("BE Manager: Refresh >= 100 ms, Width >= 300, Font >= 6, BE offset >= 0, Max legs >= 1 rakho.");
       return(INIT_PARAMETERS_INCORRECT);
      }
    string ac = AccountInfoString(ACCOUNT_CURRENCY);
    gCur    = (ac == "USD" || ac == "USC" || ac == "") ? "$" : ac + " ";
-   gDollar = InpStartDollar;
+   bool tfChange = (_UninitReason == REASON_CHARTCHANGE && gSym != "");
+   if(!tfChange)
+     {
+      gDollar = InpStartDollar;
+      gMin    = InpStartMin;
+     }
    gLockN = ParseSteps(InpLockSteps, gLock);
    gTPqN  = ParseSteps(InpTPSteps, gTPq);
    gSLqN  = ParseSteps(InpSLSteps, gSLq);
-   gMin    = InpStartMin;
    trade.SetDeviationInPoints(InpDeviation);
    trade.SetTypeFillingBySymbol(_Symbol);
    BuildPanel();
+   // Symbol badla (XAUUSD -> BTCUSD) to purane SL/TP price box saaf - galat level na lage
+   if(gSym != "" && gSym != _Symbol)
+     {
+      ObjectSetString(0, PFX + "eSL", OBJPROP_TEXT, InpDefSL);
+      ObjectSetString(0, PFX + "eTP", OBJPROP_TEXT, InpDefTP);
+      ArrayResize(gCId, 0); ArrayResize(gCVol, 0); ArrayResize(gCVal, 0);
+     }
+   gSym = _Symbol;
+   if(InpMagic >= 0 && InpEntryMagic != InpMagic)
+      Msg("WARNING: Entry magic " + IntegerToString(InpEntryMagic) + " != filter magic " + IntegerToString(InpMagic)
+          + " - BUY/SELL se khuli positions panel mein nahi dikhengi", CLR_DN);
    EventSetMillisecondTimer(InpRefreshMs);
    Update();
    return(INIT_SUCCEEDED);
@@ -188,6 +209,8 @@ int OnInit()
 void OnDeinit(const int reason)
   {
    EventKillTimer();
+   if(reason == REASON_CHARTCHANGE)
+      return;                       // TF / symbol change: panel + typed Lot/Legs/SL/TP bache rahen
    ObjectsDeleteAll(0, PFX);
    ChartRedraw();
   }
@@ -224,7 +247,32 @@ bool PosMatch()
    return(true);
   }
 
-double EntryCommission(const long posId)
+// Cache: har tick par history select bahut bhaari hai (BTC fast ticks + 20 legs = lag)
+double EntryCommission(const long posId, const double vol)
+  {
+   int n0 = ArraySize(gCId);
+   for(int j = 0; j < n0; j++)
+      if(gCId[j] == posId && MathAbs(gCVol[j] - vol) < 1e-9)
+         return(gCVal[j]);
+   double c = EntryCommissionRaw(posId);
+   if(n0 > 500)
+     {
+      ArrayResize(gCId, 0); ArrayResize(gCVol, 0); ArrayResize(gCVal, 0);
+      n0 = 0;
+     }
+   int k = -1;
+   for(int j = 0; j < n0; j++)
+      if(gCId[j] == posId) { k = j; break; }
+   if(k < 0)
+     {
+      k = n0;
+      ArrayResize(gCId, n0 + 1); ArrayResize(gCVol, n0 + 1); ArrayResize(gCVal, n0 + 1);
+     }
+   gCId[k] = posId; gCVol[k] = vol; gCVal[k] = c;
+   return(c);
+  }
+
+double EntryCommissionRaw(const long posId)
   {
    double c = 0.0;
    if(!HistorySelectByPosition(posId))
@@ -308,7 +356,7 @@ void Calc(Basket &b)
       double cm   = 0.0;
       if(InpIncComm)
         {
-         double ec = EntryCommission(PositionGetInteger(POSITION_IDENTIFIER));
+         double ec = EntryCommission(PositionGetInteger(POSITION_IDENTIFIER), vol);
          cm = InpExitComm ? ec * 2.0 : ec;
          b.floatPL += ec;
         }
@@ -395,12 +443,22 @@ void ApplyLevel(const bool slAction, double L, const string what)
    bool behind  = longNet ? (L < bid) : (L > ask);   // loss side?
    if(slAction && !behind)
      {
-      Msg(what + ": " + Px(L) + " loss side par nahi hai" + (StringFind(what, "BE") >= 0 ? " - price abhi itna aage nahi gaya" : ""), CLR_DN);
+      string h = "";
+      if(StringFind(what, "LOCK") >= 0 || StringFind(what, "SL -> BE") >= 0)
+         h = " - price abhi itna aage nahi gaya";
+      else if(StringFind(what, "SL = BE-") >= 0)
+         h = " - price pehle hi is level ke paar hai, bada number chuno";
+      Msg(what + ": " + Px(L) + " loss side par nahi hai" + h, CLR_DN);
       return;
      }
    if(!slAction && behind)
      {
-      Msg(what + ": " + Px(L) + " profit side par nahi hai" + (StringFind(what, "BE") >= 0 ? " - basket profit mein hai, SL->BE use karo" : ""), CLR_DN);
+      string h = "";
+      if(StringFind(what, "TP -> BE") >= 0)
+         h = " - basket profit mein hai, SL->BE use karo";
+      else if(StringFind(what, "TP = BE+") >= 0)
+         h = " - price pehle hi is level ke paar hai, bada number ya LOCK use karo";
+      Msg(what + ": " + Px(L) + " profit side par nahi hai" + h, CLR_DN);
       return;
      }
    if(!Confirm(what + " @ " + Px(L) + " - saari " + IntegerToString(b.nB + b.nS) + " positions par lagaun?"))
@@ -914,6 +972,15 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    if(id != CHARTEVENT_OBJECT_CLICK || StringFind(sparam, PFX + "b") != 0)
       return;
    ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
+   // Double-tap guard: wahi trade button 0.8 sec ke andar dobara = ignore
+   // (galti se double click par 10 ki jagah 20 legs na khulein)
+   bool tradeBtn = (sparam != PFX + "bMin" && sparam != PFX + "bMode");
+   if(tradeBtn && sparam == gLastBtn && GetTickCount64() - gLastBtnMs < 800)
+     {
+      Msg("Double tap ignore kiya (0.8 sec ruk ke dobara dabao)", CLR_MUTE);
+      Update();
+      return;
+     }
    if(sparam == PFX + "bMin")
      {
       gMin = !gMin;
@@ -948,6 +1015,11 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    else if(sparam == PFX + "bCP")    CloseGroup(2);
    else if(sparam == PFX + "bCSym")  CloseGroup(3);
    else if(sparam == PFX + "bCAll")  CloseGroup(4);
+   if(tradeBtn)
+     {
+      gLastBtn   = sparam;
+      gLastBtnMs = GetTickCount64();   // action KHATAM hone ke baad ka time
+     }
    Update();
   }
 
@@ -1182,7 +1254,7 @@ void SetRow(const int r, const string key, const string val, const color vc)
    ObjectSetInteger(0, PFX + "v" + IntegerToString(r), OBJPROP_COLOR, vc);
   }
 
-void SetLine(const string id, const bool show, const double price, const color c, const string txt)
+void SetLine(const string id, const bool show, const double price, const color c, const string txt, const bool below = false)
   {
    string ln = PFX + "ln_" + id;
    string lb = PFX + "lb_" + id;
@@ -1209,7 +1281,7 @@ void SetLine(const string id, const bool show, const double price, const color c
    if(ObjectFind(0, lb) < 0)
      {
       ObjectCreate(0, lb, OBJ_TEXT, 0, t, price);
-      ObjectSetInteger(0, lb, OBJPROP_ANCHOR, ANCHOR_LEFT_LOWER);
+      ObjectSetInteger(0, lb, OBJPROP_ANCHOR, below ? ANCHOR_LEFT_UPPER : ANCHOR_LEFT_LOWER);
       ObjectSetString(0, lb, OBJPROP_FONT, "Arial Bold");
       ObjectSetInteger(0, lb, OBJPROP_FONTSIZE, InpFont);
       ObjectSetInteger(0, lb, OBJPROP_SELECTABLE, false);
@@ -1300,7 +1372,7 @@ void Update()
 
    SetLine("buy",  b.nB > 0, bAvg, InpBuyClr,  "BUY Avg " + Px(bAvg) + "  (" + DoubleToString(b.bLots, 2) + " lot)");
    SetLine("sell", b.nS > 0, sAvg, InpSellClr, "SELL Avg " + Px(sAvg) + "  (" + DoubleToString(b.sLots, 2) + " lot)");
-   SetLine("be",   b.hasBE, b.be, InpBEClr, "BREAKEVEN " + Px(b.be) + "  | Float " + Money(b.floatPL));
+   SetLine("be",   b.hasBE, b.be, InpBEClr, "BREAKEVEN " + Px(b.be) + "  | Float " + Money(b.floatPL), true);
 
    ChartRedraw();
   }
