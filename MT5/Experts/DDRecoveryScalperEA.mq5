@@ -4086,14 +4086,24 @@ bool ScalpHedges(void)
    return false;
   }
 
+double ShockSev(const int mdir);
+double MarginSev(const double netLots);
+
 // Pool -> cut the OLDEST losing trade: other trades on the symbol, the shield, or a scalp whose
 // hedge was already booked (anchor set). A fresh scalp / DCA basket is never cut - it gets its own trail / hedge.
+// The shield only once it is not needed any more: SHIELD_COOL_SEC old, no shock its way, no margin danger
+// (a fresh shield is always a little in loss - the spread - and was cut at once, then opened again: a loop).
 int OldestLoser(void)
   {
-   int o = -1;
+   int    o   = -1;
+   double net = 0.0;
+   for(int i = 0; i < g_n; i++) if(g_p[i].kind >= 0) net += g_p[i].dir * g_p[i].vol;
+   bool     shFree = (MarginSev(net) <= 0.0);
+   datetime now    = TimeCurrent();
    for(int i = 0; i < g_n; i++)
      {
-      bool cand = (g_p[i].kind == 0) || (g_p[i].kind == 3) ||
+      bool cand = (g_p[i].kind == 0) ||
+                  (g_p[i].kind == 3 && shFree && now - (datetime)(g_p[i].tmsc / 1000) >= SHIELD_COOL_SEC && ShockSev(g_p[i].dir) <= 0.0) ||
                   (g_p[i].kind == 1 && g_p[i].hIdx < 0 && g_p[i].anch);
       if(!cand || g_p[i].money >= 0.0 || g_p[i].vol <= 0.0 || Cooling(g_p[i].tk)) continue;
       if(o < 0 || g_p[i].tmsc < g_p[o].tmsc) o = i;

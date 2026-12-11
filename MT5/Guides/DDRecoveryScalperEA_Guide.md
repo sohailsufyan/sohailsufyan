@@ -21,6 +21,11 @@ trend me scalping karke profit kamana, aur **har profit se sabse purane loss wal
 - **Account badla** (doosra login) → purana pool / din ka hisaab / shield reset. Start pe band trades ke purane GV saaf.
 - Inputs abhi bhi **sirf 4**. ONNX model ka naam `_v104_` hi (features same).
 
+**v1.05 bug fix (runtime test me mila):** pool (recovery cut) **naye shield ko nahi kaatta**. Shield khulte hi spread ki wajah
+se thoda loss me hota hai – pehle pool use "sabse purana loser" maan ke turant kaat deta tha, phir shield dobara khulta
+(loop: ek din me ~66 baar). Ab shield pool me tabhi aata hai jab **5 min purana** ho, uski taraf **shock na ho** aur
+**margin danger na ho**. Is fix ke liye sirf `DDRecoveryScalperEA.mq5` dobara copy karke **F7** compile karo.
+
 **v1.04 me naya (survival + DCA + maths hedge + profit):**
 - **Maths hedge:** hedge ab fixed 2 ATR pe nahi – **GARCH(1,1)** volatility (agle 30 min) × **Cornish-Fisher** 95% tail
   quantile (skew + fat tail), 1.5–4 ATR, aur strong zone ke **just paar** snap. Zone pe bounce = hedge nahi, zone toota = hedge.
