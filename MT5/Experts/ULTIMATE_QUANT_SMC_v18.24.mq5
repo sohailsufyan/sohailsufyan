@@ -8,6 +8,9 @@
 //|   FIX5 Auto lot = real risk % using ATR SL distance + tick value |
 //|   v18.25: spread filter removed (no max-spread input)            |
 //|   v18.26: ATR-adaptive recovery step, trail arm and Kalman buffer|
+//|   v18.27: Order Flow suite: footprint, tick volume profile,      |
+//|           liquidity heatmap (Binance / DOM), big-trade bubbles,  |
+//|           estimated stop-liquidity (BSL/SSL) map                 |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
 //|   2. Exact Math-Based Hedge Sizing (No Blind Martingale)         |
 //|   3. Anti-Whipsaw Structure Hedge + Choppy Zone Auto-Expansion   |
@@ -133,11 +136,27 @@ input bool               InpFridayCloseGuard     = true  ; // Friday Profit-Lock
 
 input group "=== 6. DISPLAY ==="
 input bool               InpShowHUD              = true  ; // Show On-Chart Quant Dashboard
+input bool               InpShowOrderFlow        = true  ; // Footprint + Volume Profile + Liquidity Heatmap
+input bool               InpUseBinanceCrypto     = true  ; // Crypto: real order book + trades from Binance (WebRequest)
 
 //+------------------------------------------------------------------+
 //| FIXED SETTINGS (not shown as inputs; edit here only if needed)   |
 //+------------------------------------------------------------------+
 // v18.26 ATR adaptation (ATR14 on M15). Step inputs above act as the MINIMUM step.
+// v18.27 Order flow settings
+#define OF_PB 4000                          // tick-profile price bins
+const int    OF_FP_BARS       = 8;          // footprint on last N chart bars
+const int    OF_FP_ROWS_MAX   = 14;         // max price rows per footprint bar
+const double OF_IMBAL_RATIO   = 3.0;        // diagonal imbalance ratio (green/red text)
+const int    OF_PROFILE_BINS  = 60;         // drawn rows of the session profile
+const int    OF_HEAT_MAX      = 40;         // max heatmap bands
+const int    OF_LIQ_MAX       = 30;         // max estimated liquidity bands
+const int    OF_BOOK_SEC      = 4;          // order book refresh (seconds)
+const double OF_BIG_TRADE_X   = 20.0;       // big trade = this x average trade size
+const int    OF_BUBBLES_MAX   = 60;
+const string OF_HOST1         = "https://data-api.binance.vision";
+const string OF_HOST2         = "https://api.binance.com";
+
 const double ATR_STEP_MULT_SCALP  = 0.80;  // Recovery step = 0.80 x ATR (scalp)
 const double ATR_STEP_MULT_SWING  = 1.60;  // Recovery step = 1.60 x ATR (swing)
 const double ATR_ARM_MULT_SCALP   = 0.50;  // Trail arms at 0.50 x ATR move on open lots (scalp)
@@ -321,6 +340,39 @@ datetime    gLastUiUpdate       = 0;
 string      gStatusText         = "Initializing v18.24...";
 string      gPrefix             = "UQ1823_";
 int         gArrowCounter       = 0;
+
+//--- v18.27 Order Flow state ---
+struct OfHeatLvl { double price; double qty; double heat; datetime since; int side; };
+struct OfBubble  { datetime t; double px; double q; int side; };
+struct OfLiqLvl  { double price; double w; int side; };
+double      gOfPBuy[OF_PB];
+double      gOfPSell[OF_PB];
+double      gOfBin = 0.0, gOfBase = 0.0, gOfPrevMid = 0.0;
+int         gOfLastSide = 0;
+ulong       gOfLastMsc = 0;
+datetime    gOfDayStart = 0;
+bool        gOfProfileReady = false;
+double      gOfPoc = 0.0, gOfVah = 0.0, gOfVal = 0.0;
+double      gOfDayDelta = 0.0, gOfDelta2m = 0.0, gOfBuyPct2m = 50.0;
+string      gOfBnSym = "";
+int         gOfHostIdx = 0;
+bool        gOfWebWarned = false;
+double      gOfBnOffset = 0.0;
+double      gOfRealDelta = 0.0, gOfRealBuyPct = 50.0;
+datetime    gOfRealTime = 0;
+long        gOfLastAggId = 0, gOfMaxIdSeen = 0;
+OfHeatLvl   gOfHeat[];
+int         gOfHeatN = 0;
+double      gOfHeatBucket = 0.0;
+datetime    gOfBookTime = 0;
+string      gOfBookSrc = "NONE";
+double      gOfAskWallPx = 0.0, gOfBidWallPx = 0.0;
+OfBubble    gOfBub[];
+int         gOfBubN = 0;
+OfLiqLvl    gOfLiq[];
+int         gOfLiqN = 0;
+double      gOfNearBSL = 0.0, gOfNearSSL = 0.0;
+int         gTimerSec = 0;
 
 //--- Forward Declarations ---
 void   CloseBasketSafe(BasketState &st, string reason);
@@ -1346,7 +1398,7 @@ void UpdateInstitutionalVolumeSuite()
    }
    if(volSum > 0.0) gSessionVwap = pvSum / volSum;
 
-   if(maxP > minP + _Point)
+   if(!gOfProfileReady && maxP > minP + _Point) // v18.27: tick profile takes over when ready
    {
       const int BINS = 24;
       double binVol[24];
@@ -2742,6 +2794,19 @@ void ExecuteScalpEntry()
    }
    if(gCurrentRvol < gEffMinRvol * 0.85) return;
 
+   // v18.27 Order flow filters (only when REAL data is fresh)
+   if(gOfRealTime > 0 && TimeCurrent() - gOfRealTime < 30)
+   {
+      if(dir > 0 && gOfRealBuyPct < 40.0) return;   // sellers hitting bids hard
+      if(dir < 0 && gOfRealBuyPct > 60.0) return;   // buyers lifting offers hard
+   }
+   double atrOf = GetAtrM15();
+   if(atrOf > 0.0 && TimeCurrent() - gOfBookTime < 30)
+   {
+      if(dir > 0 && gOfAskWallPx > 0.0 && gOfAskWallPx - ask < atrOf * 0.30) return; // big sell wall just above
+      if(dir < 0 && gOfBidWallPx > 0.0 && bid - gOfBidWallPx < atrOf * 0.30) return; // big buy wall just below
+   }
+
    double lot = CalcBaseLot(true);
    ENUM_ORDER_TYPE oType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    if(!HasEnoughMargin(oType, lot) || !CanAddExposure(InpMagicScalp, lot)) return;
@@ -2916,7 +2981,7 @@ void UpdatePanel(bool force = false)
    GetBasketInfo(InpMagicScalp, sc);
    GetBasketInfo(InpMagicSwing, sw);
 
-   int x = 12, y = 18, w = 445, h = 232;
+   int x = 12, y = 18, w = 445, h = 270;
    CreateRect(gPrefix + "BG", x, y, w, h, C'16,20,28', C'55,80,120');
 
    string advTag = (gSwingFreezeLocked || gScalpFreezeLocked)
@@ -2962,13 +3027,28 @@ void UpdatePanel(bool force = false)
    CreateLabel(gPrefix + "L8", x + 10, y + 158,
                "Harvested:+$" + DoubleToString(gHarvestNetBank, 2) + " | Status: " + gStatusText, C'200,220,245', 8);
 
+   // v18.27 Order flow lines
+   bool realFlow = (gOfRealTime > 0 && TimeCurrent() - gOfRealTime < 30);
+   string flowTxt = realFlow
+      ? ("FLOW[BINANCE] 2m D:" + DoubleToString(gOfRealDelta, 2) + " Buy:" + DoubleToString(gOfRealBuyPct, 0) + "%")
+      : ("FLOW[TICKS] 2m D:" + DoubleToString(gOfDelta2m, 0) + " Buy:" + DoubleToString(gOfBuyPct2m, 0) + "%");
+   CreateLabel(gPrefix + "L9", x + 10, y + 176,
+               flowTxt + " | DayD:" + DoubleToString(gOfDayDelta, 0) + " | tPOC:" + DoubleToString(gOfPoc, _Digits),
+               C'120,220,255', 8);
+   CreateLabel(gPrefix + "L10", x + 10, y + 194,
+               "LIQ BSL:" + (gOfNearBSL > 0.0 ? DoubleToString(gOfNearBSL, _Digits) : "-") +
+               " SSL:" + (gOfNearSSL > 0.0 ? DoubleToString(gOfNearSSL, _Digits) : "-") +
+               " | BOOK[" + gOfBookSrc + "] AskWall:" + (gOfAskWallPx > 0.0 ? DoubleToString(gOfAskWallPx, _Digits) : "-") +
+               " BidWall:" + (gOfBidWallPx > 0.0 ? DoubleToString(gOfBidWallPx, _Digits) : "-"),
+               C'255,190,120', 8);
+
    // One-Click Live Control Buttons
-   CreateButton(gPrefix + "BTN_PAUSE", x + 10,  y + 186, 135, 32,
+   CreateButton(gPrefix + "BTN_PAUSE", x + 10,  y + 224, 135, 32,
                 gTradingPaused ? "RESUME ENTRIES" : "PAUSE ENTRIES",
                 gTradingPaused ? C'40,140,70' : C'170,120,25', clrWhite);
-   CreateButton(gPrefix + "BTN_CLOSE", x + 155, y + 186, 135, 32,
+   CreateButton(gPrefix + "BTN_CLOSE", x + 155, y + 224, 135, 32,
                 "CLOSE ALL", C'185,45,45', clrWhite);
-   CreateButton(gPrefix + "BTN_RESET", x + 300, y + 186, 135, 32,
+   CreateButton(gPrefix + "BTN_RESET", x + 300, y + 224, 135, 32,
                 "RESET HALT", gDailyHalted ? C'60,90,170' : C'60,65,80', clrWhite);
 }
 
@@ -2993,6 +3073,804 @@ void ReconcilePersistedBasketState(BasketState &st)
          st.statusText = "RESTART RECONCILE: FREEZE FLAG CLEARED; NET EXPOSURE ACTIVE";
       }
    }
+}
+
+//+------------------------------------------------------------------+
+//| v18.27 ORDER FLOW SUITE                                          |
+//|  - Footprint (bid x ask volume per price row, delta, POC,        |
+//|    diagonal imbalances) on the last OF_FP_BARS chart bars        |
+//|  - Session volume profile built from ticks (POC / VAH / VAL)     |
+//|  - Liquidity heatmap from a REAL order book: Binance (crypto) or |
+//|    broker DOM when the broker sends one. Persistence = Bookmap   |
+//|    style: a level that stays in the book glows longer.           |
+//|  - Big-trade bubbles + real buy/sell delta from Binance trades   |
+//|  - Estimated liquidity (all symbols, gold too): unswept swing    |
+//|    highs/lows, equal highs/lows, PDH/PDL, Asian H/L, round       |
+//|    numbers = where stop orders usually sit (BSL above, SSL below)|
+//| Data honesty: XAUUSD CFD has no exchange volume or book at most  |
+//| brokers, so gold footprint/delta use broker ticks (tick rule:    |
+//| up-tick = buy, down-tick = sell, volume = tick count).           |
+//+------------------------------------------------------------------+
+
+//--- tick helpers ---
+double OfTickVol(const MqlTick &tk)
+{
+   if(tk.volume_real > 0.0) return tk.volume_real;
+   if(tk.volume > 0) return (double)tk.volume;
+   return 1.0;
+}
+
+// +1 buy aggressor, -1 sell aggressor, 0 unknown.
+// Exchange flags first; otherwise tick rule on the mid price.
+int OfTickSide(const MqlTick &tk, double &prevMid, int &lastSide)
+{
+   bool fb = ((tk.flags & TICK_FLAG_BUY)  == TICK_FLAG_BUY);
+   bool fs = ((tk.flags & TICK_FLAG_SELL) == TICK_FLAG_SELL);
+   if(fb && !fs) { lastSide = 1;  return 1; }
+   if(fs && !fb) { lastSide = -1; return -1; }
+   double mid = (tk.bid > 0.0 && tk.ask > 0.0) ? (tk.bid + tk.ask) * 0.5 : tk.last;
+   if(mid <= 0.0) return lastSide;
+   if(prevMid > 0.0)
+   {
+      if(mid > prevMid)      lastSide = 1;
+      else if(mid < prevMid) lastSide = -1;
+   }
+   prevMid = mid;
+   return lastSide;
+}
+
+string OfFmtVol(double v)
+{
+   if(v >= 10000.0) return DoubleToString(v / 1000.0, 0) + "k";
+   if(v >= 1000.0)  return DoubleToString(v / 1000.0, 1) + "k";
+   if(v >= 10.0 || MathAbs(v - MathRound(v)) < 1e-6) return DoubleToString(v, 0);
+   return DoubleToString(v, 2);
+}
+
+color OfBlend(color c1, color c2, double t)
+{
+   if(t < 0.0) t = 0.0;
+   if(t > 1.0) t = 1.0;
+   int r1 = (int)(c1 & 0xFF), g1 = (int)((c1 >> 8) & 0xFF), b1 = (int)((c1 >> 16) & 0xFF);
+   int r2 = (int)(c2 & 0xFF), g2 = (int)((c2 >> 8) & 0xFF), b2 = (int)((c2 >> 16) & 0xFF);
+   int r = (int)MathRound(r1 + (r2 - r1) * t);
+   int g = (int)MathRound(g1 + (g2 - g1) * t);
+   int b = (int)MathRound(b1 + (b2 - b1) * t);
+   return (color)(r | (g << 8) | (b << 16));
+}
+
+void OfRect(string nm, datetime t1, double p1, datetime t2, double p2, color clr, bool fill)
+{
+   if(ObjectFind(0, nm) < 0) ObjectCreate(0, nm, OBJ_RECTANGLE, 0, t1, p1, t2, p2);
+   else { ObjectMove(0, nm, 0, t1, p1); ObjectMove(0, nm, 1, t2, p2); }
+   ObjectSetInteger(0, nm, OBJPROP_COLOR, clr);
+   ObjectSetInteger(0, nm, OBJPROP_FILL, fill);
+   ObjectSetInteger(0, nm, OBJPROP_BACK, true);
+   ObjectSetInteger(0, nm, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, nm, OBJPROP_HIDDEN, true);
+}
+
+void OfText(string nm, datetime t, double p, string txt, color clr, int fs, ENUM_ANCHOR_POINT anc)
+{
+   if(ObjectFind(0, nm) < 0) ObjectCreate(0, nm, OBJ_TEXT, 0, t, p);
+   else ObjectMove(0, nm, 0, t, p);
+   ObjectSetString(0, nm, OBJPROP_TEXT, txt);
+   ObjectSetString(0, nm, OBJPROP_FONT, "Arial");
+   ObjectSetInteger(0, nm, OBJPROP_FONTSIZE, fs);
+   ObjectSetInteger(0, nm, OBJPROP_COLOR, clr);
+   ObjectSetInteger(0, nm, OBJPROP_ANCHOR, anc);
+   ObjectSetInteger(0, nm, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, nm, OBJPROP_HIDDEN, true);
+}
+
+double OfTickSize()
+{
+   double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   return (ts > 0.0) ? ts : _Point;
+}
+
+//+------------------------------------------------------------------+
+//| 1) FOOTPRINT                                                     |
+//+------------------------------------------------------------------+
+void OfDrawFootprint()
+{
+   string pre = gPrefix + "OFF_";
+   ObjectsDeleteAll(0, pre);
+   ENUM_TIMEFRAMES tf = (ENUM_TIMEFRAMES)Period();
+   int ps = PeriodSeconds(tf);
+   int bars = MathMin(OF_FP_BARS, iBars(_Symbol, tf) - 1);
+   if(ps <= 0 || bars <= 0) return;
+
+   double baseRow = MathMax(OfTickSize(), GetAtrM15() * 0.08);
+   for(int sh = bars - 1; sh >= 0; sh--)
+   {
+      datetime t0 = iTime(_Symbol, tf, sh);
+      double hi = iHigh(_Symbol, tf, sh), lo = iLow(_Symbol, tf, sh);
+      if(t0 <= 0 || hi <= lo) continue;
+
+      double row = baseRow;
+      int rows = (int)MathFloor((hi - lo) / row) + 1;
+      if(rows > OF_FP_ROWS_MAX) { rows = OF_FP_ROWS_MAX; row = (hi - lo) / (double)(rows - 1); }
+      if(row <= 0.0 || rows <= 0) continue;
+
+      MqlTick tk[];
+      int n = CopyTicksRange(_Symbol, tk, COPY_TICKS_ALL, (ulong)t0 * 1000, (ulong)(t0 + ps) * 1000 - 1);
+      if(n <= 0) continue;
+
+      double buyV[], sellV[];
+      ArrayResize(buyV, rows);
+      ArrayResize(sellV, rows);
+      ArrayInitialize(buyV, 0.0);
+      ArrayInitialize(sellV, 0.0);
+      double prevMid = 0.0, bTot = 0.0, sTot = 0.0;
+      int lastSide = 0;
+      for(int i = 0; i < n; i++)
+      {
+         int side = OfTickSide(tk[i], prevMid, lastSide);
+         if(side == 0) continue;
+         double px = (tk[i].bid > 0.0) ? tk[i].bid : tk[i].last;
+         if(px <= 0.0) continue;
+         int r = (int)MathFloor((px - lo) / row);
+         if(r < 0) r = 0;
+         if(r >= rows) r = rows - 1;
+         double v = OfTickVol(tk[i]);
+         if(side > 0) { buyV[r] += v; bTot += v; }
+         else         { sellV[r] += v; sTot += v; }
+      }
+      if(bTot + sTot <= 0.0) continue;
+
+      int poc = 0;
+      double best = -1.0;
+      for(int r = 0; r < rows; r++)
+         if(buyV[r] + sellV[r] > best) { best = buyV[r] + sellV[r]; poc = r; }
+
+      string bn = pre + IntegerToString((long)t0) + "_";
+      for(int r = 0; r < rows; r++)
+      {
+         if(buyV[r] + sellV[r] <= 0.0) continue;
+         double price = lo + (r + 0.5) * row;
+         color clr = C'175,175,175';
+         // Diagonal imbalance: ask (buy) at row r vs bid (sell) one row lower, and vice versa.
+         if(r > 0 && buyV[r] >= OF_IMBAL_RATIO * MathMax(sellV[r - 1], 1.0)) clr = C'60,220,120';
+         if(r < rows - 1 && sellV[r] >= OF_IMBAL_RATIO * MathMax(buyV[r + 1], 1.0)) clr = C'255,90,90';
+         OfText(bn + "R" + IntegerToString(r), t0, price, OfFmtVol(sellV[r]) + " x " + OfFmtVol(buyV[r]), clr, 7, ANCHOR_CENTER);
+      }
+      double pocLo = lo + poc * row, pocHi = pocLo + row;
+      OfRect(bn + "POC", t0 - ps / 2, pocLo, t0 + ps / 2, pocHi, clrGold, false);
+
+      double d = bTot - sTot;
+      string dTxt = "D " + (d >= 0.0 ? "+" : "-") + OfFmtVol(MathAbs(d));
+      OfText(bn + "D", t0, lo - row * 0.8, dTxt, (d >= 0.0) ? C'60,220,120' : C'255,90,90', 7, ANCHOR_CENTER);
+   }
+}
+
+//+------------------------------------------------------------------+
+//| 2) SESSION VOLUME PROFILE FROM TICKS + 2-MIN DELTA               |
+//+------------------------------------------------------------------+
+void OfUpdateProfile()
+{
+   datetime ds = iTime(_Symbol, PERIOD_D1, 0);
+   if(ds <= 0) return;
+   if(ds != gOfDayStart)
+   {
+      gOfDayStart = ds;
+      ArrayInitialize(gOfPBuy, 0.0);
+      ArrayInitialize(gOfPSell, 0.0);
+      double atrH1 = CalcFastAtr(PERIOD_H1, 14);
+      gOfBin  = MathMax(OfTickSize(), (atrH1 > 0.0) ? atrH1 * 0.05 : 100.0 * _Point);
+      gOfBase = iOpen(_Symbol, PERIOD_D1, 0) - (OF_PB / 2) * gOfBin;
+      gOfLastMsc = 0;
+      gOfPrevMid = 0.0;
+      gOfLastSide = 0;
+      gOfDayDelta = 0.0;
+      gOfProfileReady = false;
+   }
+   if(gOfBin <= 0.0) return;
+
+   ulong fromMs = (gOfLastMsc > 0) ? gOfLastMsc + 1 : (ulong)gOfDayStart * 1000;
+   ulong toMs   = (ulong)TimeCurrent() * 1000 + 999;
+   MqlTick tk[];
+   int n = CopyTicksRange(_Symbol, tk, COPY_TICKS_ALL, fromMs, toMs);
+   for(int i = 0; i < n; i++)
+   {
+      int side = OfTickSide(tk[i], gOfPrevMid, gOfLastSide);
+      if(side == 0) continue;
+      double px = (tk[i].bid > 0.0) ? tk[i].bid : tk[i].last;
+      if(px <= 0.0) continue;
+      int idx = (int)MathFloor((px - gOfBase) / gOfBin);
+      if(idx < 0 || idx >= OF_PB) continue;
+      double v = OfTickVol(tk[i]);
+      if(side > 0) gOfPBuy[idx] += v; else gOfPSell[idx] += v;
+      gOfDayDelta += side * v;
+   }
+   if(n > 0) gOfLastMsc = (ulong)tk[n - 1].time_msc;
+
+   // POC / 70% value area
+   int lo = -1, hi = -1, poc = -1;
+   double tot = 0.0, best = -1.0;
+   for(int i = 0; i < OF_PB; i++)
+   {
+      double v = gOfPBuy[i] + gOfPSell[i];
+      if(v <= 0.0) continue;
+      if(lo < 0) lo = i;
+      hi = i;
+      tot += v;
+      if(v > best) { best = v; poc = i; }
+   }
+   if(poc >= 0 && tot > 0.0)
+   {
+      double acc = gOfPBuy[poc] + gOfPSell[poc];
+      int up = poc, dn = poc;
+      while(acc < tot * 0.70 && (up < hi || dn > lo))
+      {
+         double vUp = (up < hi) ? gOfPBuy[up + 1] + gOfPSell[up + 1] : -1.0;
+         double vDn = (dn > lo) ? gOfPBuy[dn - 1] + gOfPSell[dn - 1] : -1.0;
+         if(vUp >= vDn && up < hi) { up++; acc += gOfPBuy[up] + gOfPSell[up]; }
+         else if(dn > lo)          { dn--; acc += gOfPBuy[dn] + gOfPSell[dn]; }
+         else break;
+      }
+      gOfPoc = gOfBase + (poc + 0.5) * gOfBin;
+      gOfVah = gOfBase + (up + 1.0) * gOfBin;
+      gOfVal = gOfBase + dn * gOfBin;
+      gOfProfileReady = true;
+      // Tick profile replaces the bar-based approximation used by the swing score.
+      gSessionPoc = gOfPoc;
+      gSessionVah = gOfVah;
+      gSessionVal = gOfVal;
+      OfDrawProfile(lo, hi, poc, dn, up);
+   }
+
+   // 2-minute delta from broker ticks (used when no exchange trade feed)
+   MqlTick t2[];
+   int m = CopyTicksRange(_Symbol, t2, COPY_TICKS_ALL, (ulong)(TimeCurrent() - 120) * 1000, toMs);
+   double pm = 0.0, b2 = 0.0, s2 = 0.0;
+   int ls = 0;
+   for(int i = 0; i < m; i++)
+   {
+      int side = OfTickSide(t2[i], pm, ls);
+      double v = OfTickVol(t2[i]);
+      if(side > 0) b2 += v; else if(side < 0) s2 += v;
+   }
+   gOfDelta2m  = b2 - s2;
+   gOfBuyPct2m = (b2 + s2 > 0.0) ? b2 * 100.0 / (b2 + s2) : 50.0;
+}
+
+void OfDrawProfile(int lo, int hi, int poc, int vaDn, int vaUp)
+{
+   string pre = gPrefix + "OFP_";
+   ObjectsDeleteAll(0, pre);
+   int span = hi - lo + 1;
+   if(span <= 0) return;
+   int grp = (int)MathCeil((double)span / (double)OF_PROFILE_BINS);
+   if(grp < 1) grp = 1;
+
+   double maxV = 0.0;
+   for(int s = lo; s <= hi; s += grp)
+   {
+      double v = 0.0;
+      for(int k = s; k < s + grp && k <= hi; k++) v += gOfPBuy[k] + gOfPSell[k];
+      if(v > maxV) maxV = v;
+   }
+   if(maxV <= 0.0) return;
+
+   datetime x0 = gOfDayStart;
+   long width = (long)(TimeCurrent() - gOfDayStart);
+   if(width < 3600) width = 3600;
+   for(int s = lo; s <= hi; s += grp)
+   {
+      double vb = 0.0, vs = 0.0;
+      bool hasPoc = false, inVa = false;
+      for(int k = s; k < s + grp && k <= hi; k++)
+      {
+         vb += gOfPBuy[k]; vs += gOfPSell[k];
+         if(k == poc) hasPoc = true;
+         if(k >= vaDn && k <= vaUp) inVa = true;
+      }
+      double v = vb + vs;
+      if(v <= 0.0) continue;
+      datetime x1 = x0 + (int)MathMax(60.0, (v / maxV) * (double)width * 0.35);
+      color c;
+      if(hasPoc)      c = C'150,125,20';
+      else if(inVa)   c = (vb >= vs) ? C'25,85,55'  : C'95,35,40';
+      else            c = (vb >= vs) ? C'20,45,35'  : C'50,25,30';
+      double pLo = gOfBase + s * gOfBin;
+      double pHi = gOfBase + MathMin(s + grp, hi + 1) * gOfBin;
+      OfRect(pre + IntegerToString(s), x0, pLo, x1, pHi, c, true);
+   }
+   DrawHorizontalLine("sPOC", gOfPoc, clrAqua,  STYLE_DOT, "Session POC (ticks)");
+   DrawHorizontalLine("sVAH", gOfVah, clrGray,  STYLE_DOT, "Session VAH (ticks)");
+   DrawHorizontalLine("sVAL", gOfVal, clrGray,  STYLE_DOT, "Session VAL (ticks)");
+}
+
+//+------------------------------------------------------------------+
+//| 3) REAL ORDER BOOK HEATMAP (Binance crypto / broker DOM)         |
+//+------------------------------------------------------------------+
+string OfBinanceSymbol()
+{
+   string s = _Symbol;
+   StringToUpper(s);
+   if(StringFind(s, "BTC") >= 0) return "BTCUSDT";
+   if(StringFind(s, "ETH") >= 0) return "ETHUSDT";
+   if(StringFind(s, "SOL") >= 0) return "SOLUSDT";
+   if(StringFind(s, "XRP") >= 0) return "XRPUSDT";
+   return "";
+}
+
+bool OfHttpGet(string path, string &out)
+{
+   string hosts[2];
+   hosts[0] = OF_HOST1;
+   hosts[1] = OF_HOST2;
+   for(int k = 0; k < 2; k++)
+   {
+      int h = (gOfHostIdx + k) % 2;
+      char data[], res[];
+      string rh;
+      ResetLastError();
+      int code = WebRequest("GET", hosts[h] + path, "", 3000, data, res, rh);
+      if(code == 200)
+      {
+         gOfHostIdx = h;
+         out = CharArrayToString(res, 0, WHOLE_ARRAY, CP_UTF8);
+         return true;
+      }
+      if(!gOfWebWarned)
+      {
+         gOfWebWarned = true;
+         Print("ORDER FLOW: WebRequest to ", hosts[h], " failed (code ", code, ", err ", GetLastError(),
+               "). Add https://data-api.binance.vision and https://api.binance.com in Tools > Options > Expert Advisors > Allow WebRequest.");
+      }
+   }
+   return false;
+}
+
+// Parses ["price","qty"] pairs after "key":[
+int OfParseLevels(const string &js, string key, double &px[], double &qty[])
+{
+   ArrayResize(px, 0);
+   ArrayResize(qty, 0);
+   int k = StringFind(js, "\"" + key + "\":[");
+   if(k < 0) return 0;
+   int pos = k + StringLen(key) + 4;
+   if(StringGetCharacter(js, pos) == ']') return 0;
+   int end = StringFind(js, "]]", pos);
+   if(end < 0) end = StringLen(js);
+   int n = 0;
+   while(pos < end)
+   {
+      int a = StringFind(js, "[\"", pos);
+      if(a < 0 || a > end) break;
+      int b = StringFind(js, "\",\"", a);
+      if(b < 0) break;
+      int c = StringFind(js, "\"", b + 3);
+      if(c < 0) break;
+      ArrayResize(px, n + 1, 1024);
+      ArrayResize(qty, n + 1, 1024);
+      px[n]  = StringToDouble(StringSubstr(js, a + 2, b - a - 2));
+      qty[n] = StringToDouble(StringSubstr(js, b + 3, c - b - 3));
+      n++;
+      pos = c + 1;
+   }
+   return n;
+}
+
+string OfJsonStr(const string &o, string k)
+{
+   int i = StringFind(o, "\"" + k + "\":\"");
+   if(i < 0) return "";
+   i += StringLen(k) + 4;
+   int j = StringFind(o, "\"", i);
+   return (j < 0) ? "" : StringSubstr(o, i, j - i);
+}
+
+string OfJsonRaw(const string &o, string k)
+{
+   int i = StringFind(o, "\"" + k + "\":");
+   if(i < 0) return "";
+   i += StringLen(k) + 3;
+   int j = i, len = StringLen(o);
+   while(j < len)
+   {
+      ushort ch = StringGetCharacter(o, j);
+      if(ch == ',' || ch == '}') break;
+      j++;
+   }
+   return StringSubstr(o, i, j - i);
+}
+
+// Feeds one book snapshot (prices already in broker terms) into the persistent heat list.
+void OfFeedBook(const double &px[], const double &qty[], const int &side[], int n)
+{
+   double atr = GetAtrM15();
+   double bucket = MathMax(OfTickSize(), (atr > 0.0) ? atr * 0.10 : 50.0 * _Point);
+   double mid = (SymbolInfoDouble(_Symbol, SYMBOL_BID) + SymbolInfoDouble(_Symbol, SYMBOL_ASK)) * 0.5;
+   double range = (atr > 0.0) ? atr * 3.0 : 0.0;
+
+   for(int j = 0; j < gOfHeatN; j++) gOfHeat[j].qty = 0.0;
+   for(int i = 0; i < n; i++)
+   {
+      if(qty[i] <= 0.0 || px[i] <= 0.0) continue;
+      if(range > 0.0 && MathAbs(px[i] - mid) > range) continue;
+      double bp = MathRound(px[i] / bucket) * bucket;
+      int f = -1;
+      for(int j = 0; j < gOfHeatN; j++)
+         if(MathAbs(gOfHeat[j].price - bp) < bucket * 0.5 && gOfHeat[j].side == side[i]) { f = j; break; }
+      if(f < 0)
+      {
+         ArrayResize(gOfHeat, gOfHeatN + 1, 64);
+         f = gOfHeatN++;
+         gOfHeat[f].price = bp;
+         gOfHeat[f].qty   = 0.0;
+         gOfHeat[f].heat  = 0.0;
+         gOfHeat[f].since = TimeCurrent();
+         gOfHeat[f].side  = side[i];
+      }
+      gOfHeat[f].qty += qty[i];
+   }
+
+   double maxH = 0.0;
+   for(int j = 0; j < gOfHeatN; j++)
+   {
+      if(gOfHeat[j].heat <= 0.0) gOfHeat[j].heat = gOfHeat[j].qty;
+      else gOfHeat[j].heat = gOfHeat[j].heat * 0.70 + gOfHeat[j].qty * 0.30;
+      if(gOfHeat[j].heat > maxH) maxH = gOfHeat[j].heat;
+   }
+   // Drop faded levels
+   int w = 0;
+   for(int j = 0; j < gOfHeatN; j++)
+   {
+      if(maxH > 0.0 && gOfHeat[j].heat < maxH * 0.02) continue;
+      if(range > 0.0 && MathAbs(gOfHeat[j].price - mid) > range * 1.5) continue;
+      gOfHeat[w++] = gOfHeat[j];
+   }
+   gOfHeatN = w;
+   ArrayResize(gOfHeat, gOfHeatN, 64);
+   gOfHeatBucket = bucket;
+   gOfBookTime = TimeCurrent();
+}
+
+bool OfFetchBinanceBook()
+{
+   string js;
+   if(!OfHttpGet("/api/v3/depth?symbol=" + gOfBnSym + "&limit=5000", js)) return false;
+   double bpx[], bq[], apx[], aq[];
+   int nb = OfParseLevels(js, "bids", bpx, bq);
+   int na = OfParseLevels(js, "asks", apx, aq);
+   if(nb <= 0 || na <= 0) return false;
+   double bnMid = (bpx[0] + apx[0]) * 0.5;
+   double brMid = (SymbolInfoDouble(_Symbol, SYMBOL_BID) + SymbolInfoDouble(_Symbol, SYMBOL_ASK)) * 0.5;
+   if(bnMid <= 0.0 || brMid <= 0.0) return false;
+   gOfBnOffset = brMid - bnMid; // broker vs exchange basis
+
+   double px[], q[];
+   int sd[];
+   int n = nb + na;
+   ArrayResize(px, n); ArrayResize(q, n); ArrayResize(sd, n);
+   for(int i = 0; i < nb; i++) { px[i] = bpx[i] + gOfBnOffset; q[i] = bq[i]; sd[i] = 1; }
+   for(int i = 0; i < na; i++) { px[nb + i] = apx[i] + gOfBnOffset; q[nb + i] = aq[i]; sd[nb + i] = -1; }
+   OfFeedBook(px, q, sd, n);
+   gOfBookSrc = "BINANCE";
+   return true;
+}
+
+bool OfFetchBrokerBook()
+{
+   if(!gDomSubscribed) return false;
+   MqlBookInfo book[];
+   if(!MarketBookGet(_Symbol, book)) return false;
+   int n = ArraySize(book);
+   if(n < 2) return false;
+   double px[], q[];
+   int sd[];
+   ArrayResize(px, n); ArrayResize(q, n); ArrayResize(sd, n);
+   int m = 0;
+   for(int i = 0; i < n; i++)
+   {
+      double v = (book[i].volume_real > 0.0) ? book[i].volume_real : (double)book[i].volume;
+      int s = 0;
+      if(book[i].type == BOOK_TYPE_BUY || book[i].type == BOOK_TYPE_BUY_MARKET) s = 1;
+      else if(book[i].type == BOOK_TYPE_SELL || book[i].type == BOOK_TYPE_SELL_MARKET) s = -1;
+      if(s == 0 || v <= 0.0) continue;
+      px[m] = book[i].price; q[m] = v; sd[m] = s; m++;
+   }
+   if(m < 2) return false;
+   OfFeedBook(px, q, sd, m);
+   gOfBookSrc = "BROKER DOM";
+   return true;
+}
+
+bool OfFetchBinanceTrades()
+{
+   string js;
+   if(!OfHttpGet("/api/v3/aggTrades?symbol=" + gOfBnSym + "&limit=1000", js)) return false;
+   int pos = 0;
+   long maxT = 0;
+   int cnt = 0;
+   double sumQ = 0.0;
+   // first pass: newest time + average size
+   while(true)
+   {
+      int a = StringFind(js, "{\"a\":", pos);
+      if(a < 0) break;
+      int e = StringFind(js, "}", a);
+      if(e < 0) break;
+      string o = StringSubstr(js, a, e - a + 1);
+      long T = StringToInteger(OfJsonRaw(o, "T"));
+      if(T > maxT) maxT = T;
+      sumQ += StringToDouble(OfJsonStr(o, "q"));
+      cnt++;
+      pos = e + 1;
+   }
+   if(cnt == 0 || maxT == 0) return false;
+   double avgQ = sumQ / cnt;
+   long srvOff = (long)MathRound((double)(TimeCurrent() - TimeGMT()) / 900.0) * 900;
+
+   double b = 0.0, s = 0.0;
+   pos = 0;
+   while(true)
+   {
+      int a = StringFind(js, "{\"a\":", pos);
+      if(a < 0) break;
+      int e = StringFind(js, "}", a);
+      if(e < 0) break;
+      string o = StringSubstr(js, a, e - a + 1);
+      pos = e + 1;
+      long   id = StringToInteger(OfJsonRaw(o, "a"));
+      double p  = StringToDouble(OfJsonStr(o, "p"));
+      double q  = StringToDouble(OfJsonStr(o, "q"));
+      long   T  = StringToInteger(OfJsonRaw(o, "T"));
+      bool sellAggr = (StringFind(o, "\"m\":true") >= 0); // buyer is maker -> seller hit the bid
+      if(T >= maxT - 120000) { if(sellAggr) s += q; else b += q; }
+
+      // Big-trade bubbles (Bookmap style)
+      if(id > gOfLastAggId && avgQ > 0.0 && q >= avgQ * OF_BIG_TRADE_X)
+      {
+         ArrayResize(gOfBub, gOfBubN + 1, 16);
+         gOfBub[gOfBubN].t    = (datetime)(T / 1000 + srvOff);
+         gOfBub[gOfBubN].px   = p + gOfBnOffset;
+         gOfBub[gOfBubN].q    = q;
+         gOfBub[gOfBubN].side = sellAggr ? -1 : 1;
+         gOfBubN++;
+      }
+      if(id > gOfMaxIdSeen) gOfMaxIdSeen = id;
+   }
+   gOfLastAggId = gOfMaxIdSeen;
+   // keep the newest OF_BUBBLES_MAX
+   if(gOfBubN > OF_BUBBLES_MAX)
+   {
+      int drop = gOfBubN - OF_BUBBLES_MAX;
+      for(int i = 0; i < OF_BUBBLES_MAX; i++) gOfBub[i] = gOfBub[i + drop];
+      gOfBubN = OF_BUBBLES_MAX;
+      ArrayResize(gOfBub, gOfBubN, 16);
+   }
+   gOfRealDelta  = b - s;
+   gOfRealBuyPct = (b + s > 0.0) ? b * 100.0 / (b + s) : 50.0;
+   gOfRealTime   = TimeCurrent();
+   return true;
+}
+
+void OfDrawHeat()
+{
+   string pre = gPrefix + "OFH_";
+   ObjectsDeleteAll(0, pre);
+   gOfAskWallPx = 0.0;
+   gOfBidWallPx = 0.0;
+   if(gOfHeatN <= 0 || TimeCurrent() - gOfBookTime > 30) return;
+
+   ENUM_TIMEFRAMES tf = (ENUM_TIMEFRAMES)Period();
+   int ps = PeriodSeconds(tf);
+   double maxH = 0.0;
+   for(int j = 0; j < gOfHeatN; j++) if(gOfHeat[j].heat > maxH) maxH = gOfHeat[j].heat;
+   if(maxH <= 0.0) return;
+
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double atr = GetAtrM15();
+   bool used[];
+   ArrayResize(used, gOfHeatN);
+   for(int j = 0; j < gOfHeatN; j++) used[j] = false;
+
+   for(int k = 0; k < OF_HEAT_MAX && k < gOfHeatN; k++)
+   {
+      int bi = -1;
+      double bh = -1.0;
+      for(int j = 0; j < gOfHeatN; j++)
+         if(!used[j] && gOfHeat[j].heat > bh) { bh = gOfHeat[j].heat; bi = j; }
+      if(bi < 0) break;
+      used[bi] = true;
+
+      double t = gOfHeat[bi].heat / maxH;
+      color c = (gOfHeat[bi].side < 0) ? OfBlend(C'45,20,20', C'255,70,30', t)
+                                      : OfBlend(C'15,30,45', C'40,180,255', t);
+      if(t > 0.85) c = OfBlend(c, C'255,240,120', (t - 0.85) / 0.15);
+      datetime t1 = gOfHeat[bi].since;
+      if(TimeCurrent() - t1 > 6 * 3600) t1 = TimeCurrent() - 6 * 3600;
+      datetime t2 = TimeCurrent() + ps * 3;
+      double half = gOfHeatBucket * 0.45;
+      OfRect(pre + IntegerToString(k), t1, gOfHeat[bi].price - half, t2, gOfHeat[bi].price + half, c, true);
+      if(k < 6)
+         OfText(pre + "T" + IntegerToString(k), t2, gOfHeat[bi].price,
+                (gOfHeat[bi].side < 0 ? "ASK " : "BID ") + OfFmtVol(gOfHeat[bi].qty), c, 7, ANCHOR_LEFT);
+
+      // Walls: strong levels (>= 70% of max) closest to price
+      if(t >= 0.70 && atr > 0.0)
+      {
+         double p = gOfHeat[bi].price;
+         if(gOfHeat[bi].side < 0 && p > ask && p - ask < atr * 2.0 && (gOfAskWallPx <= 0.0 || p < gOfAskWallPx)) gOfAskWallPx = p;
+         if(gOfHeat[bi].side > 0 && p < bid && bid - p < atr * 2.0 && (gOfBidWallPx <= 0.0 || p > gOfBidWallPx)) gOfBidWallPx = p;
+      }
+   }
+
+   // Big-trade bubbles
+   string pb = gPrefix + "OFB_";
+   ObjectsDeleteAll(0, pb);
+   for(int i = 0; i < gOfBubN; i++)
+   {
+      string nm = pb + IntegerToString(i);
+      if(ObjectCreate(0, nm, OBJ_ARROW, 0, gOfBub[i].t, gOfBub[i].px))
+      {
+         ObjectSetInteger(0, nm, OBJPROP_ARROWCODE, 159);
+         ObjectSetInteger(0, nm, OBJPROP_COLOR, gOfBub[i].side > 0 ? C'60,230,120' : C'255,80,80');
+         int wdt = (int)MathMin(5.0, 1.0 + MathLog(1.0 + gOfBub[i].q) * 1.2);
+         ObjectSetInteger(0, nm, OBJPROP_WIDTH, MathMax(1, wdt));
+         ObjectSetInteger(0, nm, OBJPROP_ANCHOR, ANCHOR_CENTER);
+         ObjectSetInteger(0, nm, OBJPROP_SELECTABLE, false);
+         ObjectSetInteger(0, nm, OBJPROP_HIDDEN, true);
+         ObjectSetString(0, nm, OBJPROP_TOOLTIP, (gOfBub[i].side > 0 ? "BIG BUY " : "BIG SELL ") + DoubleToString(gOfBub[i].q, 3));
+      }
+   }
+}
+
+//+------------------------------------------------------------------+
+//| 4) ESTIMATED LIQUIDITY (stop clusters) - works on gold too       |
+//+------------------------------------------------------------------+
+void OfAddLiq(double price, double w, int side)
+{
+   ArrayResize(gOfLiq, gOfLiqN + 1, 64);
+   gOfLiq[gOfLiqN].price = price;
+   gOfLiq[gOfLiqN].w     = w;
+   gOfLiq[gOfLiqN].side  = side;
+   gOfLiqN++;
+}
+
+// Confirmed fractal swings (3 bars each side) that price has NOT traded through since.
+void OfCollectSwings(ENUM_TIMEFRAMES tf, int lookback, double wt)
+{
+   int bars = MathMin(lookback, iBars(_Symbol, tf) - 5);
+   const int N = 3;
+   for(int i = N + 1; i < bars; i++)
+   {
+      double h = iHigh(_Symbol, tf, i), l = iLow(_Symbol, tf, i);
+      bool isH = true, isL = true;
+      for(int k = 1; k <= N; k++)
+      {
+         if(iHigh(_Symbol, tf, i - k) >= h || iHigh(_Symbol, tf, i + k) > h) isH = false;
+         if(iLow(_Symbol, tf, i - k)  <= l || iLow(_Symbol, tf, i + k)  < l) isL = false;
+      }
+      if(isH)
+      {
+         int hiIdx = iHighest(_Symbol, tf, MODE_HIGH, i, 0);
+         if(hiIdx >= 0 && iHigh(_Symbol, tf, hiIdx) <= h) OfAddLiq(h, wt, 1);   // buy stops above = BSL
+      }
+      if(isL)
+      {
+         int loIdx = iLowest(_Symbol, tf, MODE_LOW, i, 0);
+         if(loIdx >= 0 && iLow(_Symbol, tf, loIdx) >= l) OfAddLiq(l, wt, -1);   // sell stops below = SSL
+      }
+   }
+}
+
+void OfDrawLiquidityEst()
+{
+   string pre = gPrefix + "OFL_";
+   ObjectsDeleteAll(0, pre);
+   gOfLiqN = 0;
+   ArrayResize(gOfLiq, 0, 64);
+   gOfNearBSL = 0.0;
+   gOfNearSSL = 0.0;
+
+   double atr = GetAtrM15();
+   double atrH1 = CalcFastAtr(PERIOD_H1, 14);
+   if(atr <= 0.0 || atrH1 <= 0.0) return;
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+
+   OfCollectSwings(PERIOD_M15, 150, 1.0);
+   OfCollectSwings(PERIOD_H1, 120, 2.0);
+
+   double dHi = iHigh(_Symbol, PERIOD_D1, 0), dLo = iLow(_Symbol, PERIOD_D1, 0);
+   if(gPrevDayHigh > 0.0 && dHi <= gPrevDayHigh) OfAddLiq(gPrevDayHigh, 3.0, 1);
+   if(gPrevDayLow  > 0.0 && dLo >= gPrevDayLow)  OfAddLiq(gPrevDayLow,  3.0, -1);
+   if(gAsianHigh > 0.0 && gCurrentSession != "ASIAN")
+   {
+      if(dHi <= gAsianHigh + OfTickSize()) OfAddLiq(gAsianHigh, 2.0, 1);
+      if(dLo >= gAsianLow  - OfTickSize()) OfAddLiq(gAsianLow,  2.0, -1);
+   }
+   // Round numbers near price (gold: every 10, BTC: every 1000)
+   double rStep = MathPow(10.0, MathFloor(MathLog10(MathMax(bid, 1e-9))) - 2.0);
+   if(rStep > 0.0)
+   {
+      double r0 = MathFloor(bid / rStep) * rStep;
+      for(int k = -3; k <= 4; k++)
+      {
+         double rp = r0 + k * rStep;
+         if(MathAbs(rp - bid) <= atrH1 * 3.0 && MathAbs(rp - bid) > OfTickSize())
+            OfAddLiq(rp, 0.5, (rp > bid) ? 1 : -1);
+      }
+   }
+
+   // Merge levels within 0.10 x ATR (equal highs/lows stack up)
+   double tol = atr * 0.10;
+   for(int i = 0; i < gOfLiqN; i++)
+   {
+      if(gOfLiq[i].w <= 0.0) continue;
+      for(int j = i + 1; j < gOfLiqN; j++)
+      {
+         if(gOfLiq[j].w <= 0.0 || gOfLiq[j].side != gOfLiq[i].side) continue;
+         if(MathAbs(gOfLiq[j].price - gOfLiq[i].price) <= tol)
+         {
+            double wsum = gOfLiq[i].w + gOfLiq[j].w;
+            gOfLiq[i].price = (gOfLiq[i].price * gOfLiq[i].w + gOfLiq[j].price * gOfLiq[j].w) / wsum;
+            gOfLiq[i].w = wsum;
+            gOfLiq[j].w = 0.0;
+         }
+      }
+   }
+
+   double maxW = 0.0;
+   for(int i = 0; i < gOfLiqN; i++)
+      if(gOfLiq[i].w > maxW && MathAbs(gOfLiq[i].price - bid) <= atrH1 * 4.0) maxW = gOfLiq[i].w;
+   if(maxW <= 0.0) return;
+
+   ENUM_TIMEFRAMES tf = (ENUM_TIMEFRAMES)Period();
+   int ps = PeriodSeconds(tf);
+   datetime t1 = TimeCurrent() - ps * 60, t2 = TimeCurrent() + ps * 6;
+   double half = atr * 0.025;
+   int drawn = 0;
+   for(int i = 0; i < gOfLiqN && drawn < OF_LIQ_MAX; i++)
+   {
+      double w = gOfLiq[i].w, p = gOfLiq[i].price;
+      if(w < 1.0 || MathAbs(p - bid) > atrH1 * 4.0) continue;
+      bool bsl = (p > bid);
+      double t = w / maxW;
+      color c = bsl ? OfBlend(C'60,40,15', C'255,165,0', t) : OfBlend(C'15,45,55', C'0,220,255', t);
+      OfRect(pre + IntegerToString(i), t1, p - half, t2, p + half, c, true);
+      OfText(pre + "T" + IntegerToString(i), t2, p, (bsl ? "BSL " : "SSL ") + DoubleToString(w, 1), c, 7, ANCHOR_LEFT);
+      drawn++;
+      if(w >= 2.0)
+      {
+         if(bsl  && (gOfNearBSL <= 0.0 || p < gOfNearBSL)) gOfNearBSL = p;
+         if(!bsl && (gOfNearSSL <= 0.0 || p > gOfNearSSL)) gOfNearSSL = p;
+      }
+   }
+}
+
+//+------------------------------------------------------------------+
+//| ORDER FLOW SCHEDULER (called from OnTimer once per second)       |
+//+------------------------------------------------------------------+
+void OfOnTimer(int sec)
+{
+   if(!InpShowOrderFlow) return;
+   bool tester = (MQLInfoInteger(MQL_TESTER) != 0);
+   if(tester && MQLInfoInteger(MQL_VISUAL_MODE) == 0) return;
+
+   if(sec % 2 == 0)
+   {
+      OfUpdateProfile();
+      OfDrawFootprint();
+   }
+   if(sec % OF_BOOK_SEC == 0)
+   {
+      bool got = false;
+      if(InpUseBinanceCrypto && !tester && gOfBnSym != "")
+      {
+         got = OfFetchBinanceBook();
+         OfFetchBinanceTrades();
+      }
+      if(!got) got = OfFetchBrokerBook();
+      if(!got && TimeCurrent() - gOfBookTime > 30) gOfBookSrc = "NONE";
+      OfDrawHeat();
+   }
+   if(sec % 5 == 1) OfDrawLiquidityEst();
+   ChartRedraw();
 }
 
 //+------------------------------------------------------------------+
@@ -3046,7 +3924,8 @@ int OnInit()
    SaveCoreStateGV();
    SaveAdvHedgeStateGV();
 
-   EventSetTimer(15);
+   gOfBnSym = (gIsCrypto && InpUseBinanceCrypto) ? OfBinanceSymbol() : "";
+   EventSetTimer(1); // v18.27: 1 s timer; heavy models still every 15 s
    gStatusText = "v18.24 Fix Build Ready [" + gAssetProfile + "]";
    UpdatePanel(true);
 
@@ -3104,12 +3983,17 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
 
 void OnTimer()
 {
-   UpdateSessionsAndRanges();
-   UpdateGarchAndHmm();
-   UpdateMonteCarloProb();
-   UpdateMtfEma21Matrix();
-   UpdateMtfWickTrendMatrix();
-   UpdateInstitutionalVolumeSuite();
+   gTimerSec++;
+   if(gTimerSec % 15 == 1)
+   {
+      UpdateSessionsAndRanges();
+      UpdateGarchAndHmm();
+      UpdateMonteCarloProb();
+      UpdateMtfEma21Matrix();
+      UpdateMtfWickTrendMatrix();
+      UpdateInstitutionalVolumeSuite();
+   }
+   OfOnTimer(gTimerSec); // v18.27 order flow suite
    UpdatePanel(true);
 }
 
