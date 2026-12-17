@@ -95,110 +95,104 @@ struct TagStat
 //+------------------------------------------------------------------+
 //| INPUT PARAMETERS                                                 |
 //+------------------------------------------------------------------+
-input group "=== 1. DUAL ENGINE CORE & AUTO-CALIBRATION ==="
-input bool   InpEnableScalpEngine    = true;   // Enable M1 Fast Scalp Engine
-input bool   InpEnableSwingEngine    = true;   // Enable Swing Quant Engine
-input ulong  InpMagicScalp           = 182001; // Magic Number: Scalp Engine
-input ulong  InpMagicSwing           = 182002; // Magic Number: Swing Engine
-input bool   InpAutoCalibrateAsset   = true;   // Auto-Calibrate Gold / Crypto / FX
-input double InpScalpBaseLot         = 0.01;   // Scalp Base Lot (0 = Auto Risk)
-input double InpSwingBaseLot         = 0.01;   // Swing Base Lot (0 = Auto Risk)
-input double InpAutoRiskPct          = 0.50;   // Auto Lot Risk % (when BaseLot = 0)
-input double InpMaxSingleLot         = 2.00;   // Hard Max Lot Per Order
-input double InpMaxBasketLots        = 0.10;   // Hard gross-lot cap per engine basket
-input double InpMaxCombinedLots      = 0.20;   // Hard gross-lot cap for both EA engines on this symbol
-input bool   InpSwapFreeMode         = true;   // Ignore Broker Swap in Net P/L
-input bool   InpShowHUD              = true;   // Show On-Chart Quant Dashboard
-input bool   InpDrawSignalArrows     = true;   // Draw Buy/Sell Signal Arrows
-input bool   InpLogCsvJournal        = true;   // Log Closed Trades to CSV Journal
+input group "=== 1. ENGINES ==="
+input bool               InpEnableScalpEngine    = true  ; // Enable M1 Fast Scalp Engine
+input bool               InpEnableSwingEngine    = true  ; // Enable Swing Quant Engine
+input ulong              InpMagicScalp           = 182001; // Magic Number: Scalp Engine
+input ulong              InpMagicSwing           = 182002; // Magic Number: Swing Engine
 
-input group "=== 2. UNLIMITED TREND RUNNER (NO FIXED SL / NO FIXED TP) ==="
-input double InpScalpMinProfitUsd    = 4.0;    // Scalp Min Profit ($) to Arm Trail
-input double InpSwingMinProfitUsd    = 12.0;   // Swing Min Profit ($) to Arm Trail
-input double InpProfitRetracePct     = 32.0;   // Trail Retrace % from Peak Profit
-input double InpTightFlipRetracePct  = 12.0;   // Tight Profit-Only SL % on Trend Flip
-input int    InpKalmanRidePts        = 180;    // Kalman Pullback Buffer (Points)
-input bool   InpUseSpikeAndStag      = true;   // M1 Spike Lock + Stagnation Profit Exit
-input int    InpStagnationSec        = 420;    // Scalp Stagnation Exit Time (Sec)
-input bool   InpPromoteScalpToSwg    = true;   // Promote Sustained Scalp -> Swing Ride
-input bool   InpScalpPlusSwingDual   = true;   // Open Companion Swing on Strong Sustain
-input bool   InpUseTrendPyramiding   = true;   // Safe Trend Pyramiding on Strong Runners
-input int    InpMaxPyramidAdds       = 2;      // Max Pyramid Adds per Runner
+input group "=== 2. LOTS ==="
+input double             InpScalpBaseLot         = 0.01  ; // Scalp Base Lot (0 = Auto Risk)
+input double             InpSwingBaseLot         = 0.01  ; // Swing Base Lot (0 = Auto Risk)
+input double             InpAutoRiskPct          = 0.50  ; // Auto Lot Risk % (when BaseLot = 0)
+input double             InpMaxSingleLot         = 2.00  ; // Hard Max Lot Per Order
+input double             InpMaxBasketLots        = 0.10  ; // Hard gross-lot cap per engine basket
+input double             InpMaxCombinedLots      = 0.20  ; // Hard gross-lot cap for both EA engines on this symbol
 
-input group "=== 3. SMART RECOVERY (HYBRID DCA + ZERO-DEADLOCK HEDGE) ==="
-input ENUM_RECOVERY_MODE InpRecMode  = REC_HYBRID_DCA_HEDGE; // Recovery Mode
-input int    InpScalpStepPts         = 220;    // Scalp Recovery Step (Points)
-input int    InpSwingStepPts         = 450;    // Swing Recovery Step (Points)
-input double InpDcaMultiplier        = 1.25;   // Smart DCA Multiplier
-input double InpHedgeMultiplier      = 1.50;   // Fallback Hedge Multiplier
-input int    InpMaxDcaCount          = 6;      // Hard Max Legs per Basket
-input bool   InpSpreadAdaptiveRec    = true;   // Spread-Adaptive Recovery Step
-input bool   InpUsePartialPrune      = true;   // Dynamic Partial DD Pruning
+input group "=== 3. PROFIT EXIT ==="
+input double             InpScalpMinProfitUsd    = 4.0   ; // Scalp Min Profit ($) to Arm Trail
+input double             InpSwingMinProfitUsd    = 12.0  ; // Swing Min Profit ($) to Arm Trail
+input double             InpProfitRetracePct     = 32.0  ; // Trail Retrace % from Peak Profit
 
-input group "=== 4. v18.22 ADVANCED INSTITUTIONAL HEDGING ENGINE ==="
-input bool   InpUseHedgeHarvest      = true;   // 1. Partial Liquidation / Hedge Harvesting
-input double InpHarvestMinProfitUsd  = 6.0;    // Min Winning Leg ($) to Trigger Harvest
-input double InpHarvestKeepPct       = 25.0;   // Guaranteed Net Profit % Kept per Harvest
-input int    InpHarvestCooldownSec   = 30;     // Cooldown (Sec) Between Partial Harvests
+input group "=== 4. RECOVERY (DCA / HEDGE) ==="
+input ENUM_RECOVERY_MODE InpRecMode              = REC_HYBRID_DCA_HEDGE; // Recovery Mode
+input int                InpScalpStepPts         = 220   ; // Scalp Recovery Step (Points)
+input int                InpSwingStepPts         = 450   ; // Swing Recovery Step (Points)
+input double             InpDcaMultiplier        = 1.25  ; // Smart DCA Multiplier
+input int                InpMaxDcaCount          = 6     ; // Hard Max Legs per Basket
+input bool               InpUseFreezeLock        = true  ; // Emergency 1:1 Freeze Lock + Unwind
+input int                InpFreezeTriggerLegs    = 4     ; // Trigger 1:1 Freeze at N Open Legs
 
-input bool   InpUseMathHedgeSize     = true;   // 2. Exact Math-Based Hedge Sizing
-input double InpMathTargetAtrMult    = 1.50;   // Target Recovery Distance (x M15 ATR)
-input double InpMathNetProfitUsd     = 5.0;    // Target Net Profit ($) for Math Sizing
-input double InpMathMaxMultCap       = 2.20;   // Safety Max Multiplier Cap Over Base Lot
+input group "=== 5. DRAWDOWN % ==="
+input double             InpMaxDailyDDPct        = 5.0   ; // Hard Daily Drawdown Limit (%)
+input double             InpMaxPeakDDPct         = 12.0  ; // Peak-equity drawdown halt; rechecked every tick
+input double             InpThrottleDDPct        = 4.0   ; // Drawdown % to Trigger Auto-Throttle
+input bool               InpPeakDDResetDaily     = true  ; // Reset peak equity at each new server day
+input bool               InpFridayCloseGuard     = true  ; // Friday Profit-Lock Guard (Gold/FX Only)
 
-input bool   InpUseStructHedge       = true;   // 3. Anti-Whipsaw Structure Hedge Filter
-input bool   InpUseChopZoneExpand    = true;   // Dynamic Zone Expansion in Choppy Regime
-input double InpChopZoneExpandMult   = 1.45;   // Zone Width Expansion Mult in Chop
+input group "=== 6. DISPLAY ==="
+input bool               InpShowHUD              = true  ; // Show On-Chart Quant Dashboard
 
-input bool   InpUseFreezeLock        = true;   // 4. Emergency 1:1 Freeze Lock + Unwind
-input int    InpFreezeTriggerLegs    = 4;      // Trigger 1:1 Freeze at N Open Legs
-input double InpFreezeTriggerDDPct   = 5.0;    // OR Trigger Freeze at Basket DD % Equity
-input double InpUnwindMinProfitUsd   = 10.0;   // Min Profit ($) on Win Side to Unwind
-input double InpUnwindRelockAtrMult  = 0.85;   // Protective Re-Lock Distance (x M15 ATR)
-
-input bool   InpUseCrossRescue       = true;   // 5. Scalp-to-Swing Cross-Rescue Bank
-input double InpCrossRescuePct       = 50.0;   // % of Closed Scalp Profit to Rescue Bank
-input double InpCrossRescueMinUsd    = 5.0;    // Min Rescue Bank ($) to Trim Swing Loser
-
-input group "=== 5. MTF EMA21 MATRIX & WICK-RANGE TREND ==="
-input bool   InpUseEma21Scalp        = true;   // Enable EMA21 Near + Structure Scalping
-input double InpEma21TouchAtrMult    = 0.45;   // Max Distance to EMA21 (x ATR)
-input bool   InpUseWickRangeTrend    = true;   // Enable Wick Rejection -> Range Trend
-input double InpMinWickRatioPct      = 38.0;   // Min Dominant Wick % of Candle Range
-input double InpMaxOppWickPct        = 28.0;   // Max Opposite Wick % of Candle Range
-
-input group "=== 6. INSTITUTIONAL VOLUME, ORDER FLOW & L2 DOM ==="
-input bool   InpUseVolumeSuite       = true;   // Enable CVD, Buy/Sell %, sPOC, nPOC, CMF/MFI
-input bool   InpUseTickTapeFilter    = true;   // Enable Live 60-Tick Tape Pressure Filter
-input bool   InpVwapScalpFilter      = true;   // Enable VWAP Alignment Filter for M1 Scalp
-input bool   InpUseDomOrderbook      = true;   // Enable Broker L2 DOM Liquidity Walls
-input double InpMinRvolThreshold     = 1.05;   // Min Relative Volume (RVOL) Confirmation
-input bool   InpDrawPocLines         = true;   // Draw Session POC & Prev Day nPOC Lines
-
-input group "=== 7. SMC / ICT / PA & QUANT ENGINE ==="
-input double InpSwingBayesThreshold  = 0.62;   // Min Bayesian Score for Swing Entry (0-1)
-input double InpMcMinWinProb         = 0.52;   // Min Monte Carlo Win Probability (0-1)
-input bool   InpUseSmcObFvg          = true;   // Enable Order Block + FVG + BPR
-input bool   InpUseCrtTrap           = true;   // Enable CRT / C2-C3 / Stop-Hunt Traps
-input bool   InpUseClassicPA         = true;   // Enable Pinbar, Engulfing, DT/DB
-input bool   InpUseTrendline3rd      = true;   // Enable Trendline 3rd Touch (TL3)
-input bool   InpUseTrendlineBreak    = true;   // Enable Trendline Breakout (TLB)
-input bool   InpUseAdaptiveWeights   = true;   // Self-Learning Adaptive Tag Weight Pruning
-
-input group "=== 8. SAFETY GUARDS, THROTTLE & VPS PERSISTENCE ==="
-input double InpMaxDailyDDPct        = 5.0;    // Hard Daily Drawdown Limit (%)
-input double InpMaxPeakDDPct          = 12.0;   // Peak-equity drawdown halt; rechecked every tick
-input double InpMinFreeMarginPct     = 35.0;   // Multi-Chart Free Margin Floor (%)
-input bool   InpUseEquityThrottle    = true;   // Auto-Throttle Lots & Grade-B on DD
-input double InpThrottleDDPct        = 4.0;    // Drawdown % to Trigger Auto-Throttle
-input bool   InpFridayCloseGuard     = true;   // Friday Profit-Lock Guard (Gold/FX Only)
-input int    InpFridayGuardHourUTC   = 20;     // Friday Guard Start Hour (UTC)
-input bool   InpPersistStateGV       = true;   // VPS Restart Self-Healing (GlobalVars)
-
-input group "=== 9. v18.24 FIX SETTINGS ==="
-input double InpPanicAtrRatio        = 1.80;   // PANIC if ATR14(M15) > this x ATR100(M15)
-input double InpAutoSLAtrMult        = 1.50;   // Auto lot: assumed SL = this x ATR14(M15)
-input bool   InpPeakDDResetDaily     = true;   // Reset peak equity at each new server day
+//+------------------------------------------------------------------+
+//| FIXED SETTINGS (not shown as inputs; edit here only if needed)   |
+//+------------------------------------------------------------------+
+const bool               InpAutoCalibrateAsset   = true  ; // Auto-Calibrate Gold / Crypto / FX
+const bool               InpSwapFreeMode         = true  ; // Ignore Broker Swap in Net P/L
+const bool               InpDrawSignalArrows     = true  ; // Draw Buy/Sell Signal Arrows
+const bool               InpLogCsvJournal        = true  ; // Log Closed Trades to CSV Journal
+const double             InpTightFlipRetracePct  = 12.0  ; // Tight Profit-Only SL % on Trend Flip
+const int                InpKalmanRidePts        = 180   ; // Kalman Pullback Buffer (Points)
+const bool               InpUseSpikeAndStag      = true  ; // M1 Spike Lock + Stagnation Profit Exit
+const int                InpStagnationSec        = 420   ; // Scalp Stagnation Exit Time (Sec)
+const bool               InpPromoteScalpToSwg    = true  ; // Promote Sustained Scalp -> Swing Ride
+const bool               InpScalpPlusSwingDual   = true  ; // Open Companion Swing on Strong Sustain
+const bool               InpUseTrendPyramiding   = true  ; // Safe Trend Pyramiding on Strong Runners
+const int                InpMaxPyramidAdds       = 2     ; // Max Pyramid Adds per Runner
+const double             InpHedgeMultiplier      = 1.50  ; // Fallback Hedge Multiplier
+const bool               InpSpreadAdaptiveRec    = true  ; // Spread-Adaptive Recovery Step
+const bool               InpUsePartialPrune      = true  ; // Dynamic Partial DD Pruning
+const bool               InpUseHedgeHarvest      = true  ; // 1. Partial Liquidation / Hedge Harvesting
+const double             InpHarvestMinProfitUsd  = 6.0   ; // Min Winning Leg ($) to Trigger Harvest
+const double             InpHarvestKeepPct       = 25.0  ; // Guaranteed Net Profit % Kept per Harvest
+const int                InpHarvestCooldownSec   = 30    ; // Cooldown (Sec) Between Partial Harvests
+const bool               InpUseMathHedgeSize     = true  ; // 2. Exact Math-Based Hedge Sizing
+const double             InpMathTargetAtrMult    = 1.50  ; // Target Recovery Distance (x M15 ATR)
+const double             InpMathNetProfitUsd     = 5.0   ; // Target Net Profit ($) for Math Sizing
+const double             InpMathMaxMultCap       = 2.20  ; // Safety Max Multiplier Cap Over Base Lot
+const bool               InpUseStructHedge       = true  ; // 3. Anti-Whipsaw Structure Hedge Filter
+const bool               InpUseChopZoneExpand    = true  ; // Dynamic Zone Expansion in Choppy Regime
+const double             InpChopZoneExpandMult   = 1.45  ; // Zone Width Expansion Mult in Chop
+const double             InpFreezeTriggerDDPct   = 5.0   ; // OR Trigger Freeze at Basket DD % Equity
+const double             InpUnwindMinProfitUsd   = 10.0  ; // Min Profit ($) on Win Side to Unwind
+const double             InpUnwindRelockAtrMult  = 0.85  ; // Protective Re-Lock Distance (x M15 ATR)
+const bool               InpUseCrossRescue       = true  ; // 5. Scalp-to-Swing Cross-Rescue Bank
+const double             InpCrossRescuePct       = 50.0  ; // % of Closed Scalp Profit to Rescue Bank
+const double             InpCrossRescueMinUsd    = 5.0   ; // Min Rescue Bank ($) to Trim Swing Loser
+const bool               InpUseEma21Scalp        = true  ; // Enable EMA21 Near + Structure Scalping
+const double             InpEma21TouchAtrMult    = 0.45  ; // Max Distance to EMA21 (x ATR)
+const bool               InpUseWickRangeTrend    = true  ; // Enable Wick Rejection -> Range Trend
+const double             InpMinWickRatioPct      = 38.0  ; // Min Dominant Wick % of Candle Range
+const double             InpMaxOppWickPct        = 28.0  ; // Max Opposite Wick % of Candle Range
+const bool               InpUseVolumeSuite       = true  ; // Enable CVD, Buy/Sell %, sPOC, nPOC, CMF/MFI
+const bool               InpUseTickTapeFilter    = true  ; // Enable Live 60-Tick Tape Pressure Filter
+const bool               InpVwapScalpFilter      = true  ; // Enable VWAP Alignment Filter for M1 Scalp
+const bool               InpUseDomOrderbook      = true  ; // Enable Broker L2 DOM Liquidity Walls
+const double             InpMinRvolThreshold     = 1.05  ; // Min Relative Volume (RVOL) Confirmation
+const bool               InpDrawPocLines         = true  ; // Draw Session POC & Prev Day nPOC Lines
+const double             InpSwingBayesThreshold  = 0.62  ; // Min Bayesian Score for Swing Entry (0-1)
+const double             InpMcMinWinProb         = 0.52  ; // Min Monte Carlo Win Probability (0-1)
+const bool               InpUseSmcObFvg          = true  ; // Enable Order Block + FVG + BPR
+const bool               InpUseCrtTrap           = true  ; // Enable CRT / C2-C3 / Stop-Hunt Traps
+const bool               InpUseClassicPA         = true  ; // Enable Pinbar, Engulfing, DT/DB
+const bool               InpUseTrendline3rd      = true  ; // Enable Trendline 3rd Touch (TL3)
+const bool               InpUseTrendlineBreak    = true  ; // Enable Trendline Breakout (TLB)
+const bool               InpUseAdaptiveWeights   = true  ; // Self-Learning Adaptive Tag Weight Pruning
+const double             InpMinFreeMarginPct     = 35.0  ; // Multi-Chart Free Margin Floor (%)
+const bool               InpUseEquityThrottle    = true  ; // Auto-Throttle Lots & Grade-B on DD
+const int                InpFridayGuardHourUTC   = 20    ; // Friday Guard Start Hour (UTC)
+const bool               InpPersistStateGV       = true  ; // VPS Restart Self-Healing (GlobalVars)
+const double             InpPanicAtrRatio        = 1.80  ; // PANIC if ATR14(M15) > this x ATR100(M15)
+const double             InpAutoSLAtrMult        = 1.50  ; // Auto lot: assumed SL = this x ATR14(M15)
 
 //+------------------------------------------------------------------+
 //| GLOBAL VARIABLES                                                 |
