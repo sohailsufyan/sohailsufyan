@@ -6,7 +6,7 @@
 //|   FIX3 Freeze lock exempt from gross-lot cap (it cuts risk)      |
 //|   FIX4 Peak-DD halt: daily reset option + RESET HALT button      |
 //|   FIX5 Auto lot = real risk % using ATR SL distance + tick value |
-//|   FIX6 Crypto spread floor (BTC no longer blocked by 80 pts)     |
+//|   v18.25: spread filter removed (no max-spread input)            |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
 //|   2. Exact Math-Based Hedge Sizing (No Blind Martingale)         |
 //|   3. Anti-Whipsaw Structure Hedge + Choppy Zone Auto-Expansion   |
@@ -108,7 +108,6 @@ input double InpMaxSingleLot         = 2.00;   // Hard Max Lot Per Order
 input double InpMaxBasketLots        = 0.10;   // Hard gross-lot cap per engine basket
 input double InpMaxCombinedLots      = 0.20;   // Hard gross-lot cap for both EA engines on this symbol
 input bool   InpSwapFreeMode         = true;   // Ignore Broker Swap in Net P/L
-input int    InpMaxSpreadPts         = 80;     // Max Allowed Spread (Points, 0=Auto)
 input bool   InpShowHUD              = true;   // Show On-Chart Quant Dashboard
 input bool   InpDrawSignalArrows     = true;   // Draw Buy/Sell Signal Arrows
 input bool   InpLogCsvJournal        = true;   // Log Closed Trades to CSV Journal
@@ -200,7 +199,6 @@ input group "=== 9. v18.24 FIX SETTINGS ==="
 input double InpPanicAtrRatio        = 1.80;   // PANIC if ATR14(M15) > this x ATR100(M15)
 input double InpAutoSLAtrMult        = 1.50;   // Auto lot: assumed SL = this x ATR14(M15)
 input bool   InpPeakDDResetDaily     = true;   // Reset peak equity at each new server day
-input int    InpCryptoMinSpreadPts   = 3500;   // Crypto: min allowed spread (points) when auto-calibrated
 
 //+------------------------------------------------------------------+
 //| GLOBAL VARIABLES                                                 |
@@ -218,7 +216,6 @@ string      gAssetProfile       = "FOREX";
 int         gEffScalpStepPts    = 220;
 int         gEffSwingStepPts    = 450;
 int         gEffKalmanRidePts   = 180;
-int         gEffMaxSpreadPts    = 80;
 double      gEffMinRvol         = 1.05;
 
 //--- Equity & Daily Risk Tracking ---
@@ -457,10 +454,10 @@ bool HasMarginForLock(ENUM_ORDER_TYPE oType, double lot)
    return (freeM > reqMargin);
 }
 
+// v18.25: spread filter removed on request. Always allowed.
 bool IsSpreadAcceptable()
 {
-   int sp = (int)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
-   return (sp <= gEffMaxSpreadPts);
+   return true;
 }
 
 bool IsTradeExecutionAllowed()
@@ -612,7 +609,6 @@ void CalibrateAssetProfile()
    gEffScalpStepPts  = InpScalpStepPts;
    gEffSwingStepPts  = InpSwingStepPts;
    gEffKalmanRidePts = InpKalmanRidePts;
-   gEffMaxSpreadPts  = (InpMaxSpreadPts > 0) ? InpMaxSpreadPts : 80;
    gEffMinRvol       = InpMinRvolThreshold;
    gAssetProfile     = "FOREX";
 
@@ -624,7 +620,6 @@ void CalibrateAssetProfile()
       gEffScalpStepPts  = MathMax(InpScalpStepPts, 240);
       gEffSwingStepPts  = MathMax(InpSwingStepPts, 520);
       gEffKalmanRidePts = MathMax(InpKalmanRidePts, 200);
-      if(InpMaxSpreadPts <= 0) gEffMaxSpreadPts = 65;
       gEffMinRvol       = MathMax(1.00, InpMinRvolThreshold);
    }
    else if(gIsCrypto)
@@ -633,13 +628,11 @@ void CalibrateAssetProfile()
       gEffScalpStepPts  = MathMax(InpScalpStepPts, 1800);
       gEffSwingStepPts  = MathMax(InpSwingStepPts, 4500);
       gEffKalmanRidePts = MathMax(InpKalmanRidePts, 1500);
-      gEffMaxSpreadPts  = MathMax(gEffMaxSpreadPts, MathMax(1, InpCryptoMinSpreadPts)); // v18.24 FIX6
       gEffMinRvol       = MathMax(0.95, InpMinRvolThreshold);
    }
    else
    {
       gAssetProfile     = "FOREX";
-      if(InpMaxSpreadPts <= 0) gEffMaxSpreadPts = 45;
    }
 }
 
