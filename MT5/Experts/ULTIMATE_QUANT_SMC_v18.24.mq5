@@ -7,6 +7,7 @@
 //|   FIX4 Peak-DD halt: daily reset option + RESET HALT button      |
 //|   FIX5 Auto lot = real risk % using ATR SL distance + tick value |
 //|   v18.25: spread filter removed (no max-spread input)            |
+//|   v18.26: ATR-adaptive recovery step, trail arm and Kalman buffer|
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
 //|   2. Exact Math-Based Hedge Sizing (No Blind Martingale)         |
 //|   3. Anti-Whipsaw Structure Hedge + Choppy Zone Auto-Expansion   |
@@ -110,14 +111,14 @@ input double             InpMaxBasketLots        = 0.10  ; // Hard gross-lot cap
 input double             InpMaxCombinedLots      = 0.20  ; // Hard gross-lot cap for both EA engines on this symbol
 
 input group "=== 3. PROFIT EXIT ==="
-input double             InpScalpMinProfitUsd    = 4.0   ; // Scalp Min Profit ($) to Arm Trail
-input double             InpSwingMinProfitUsd    = 12.0  ; // Swing Min Profit ($) to Arm Trail
+input double             InpScalpMinProfitUsd    = 4.0   ; // Scalp MIN Profit ($) to Arm Trail (auto-raised by ATR x lots)
+input double             InpSwingMinProfitUsd    = 12.0  ; // Swing MIN Profit ($) to Arm Trail (auto-raised by ATR x lots)
 input double             InpProfitRetracePct     = 32.0  ; // Trail Retrace % from Peak Profit
 
 input group "=== 4. RECOVERY (DCA / HEDGE) ==="
 input ENUM_RECOVERY_MODE InpRecMode              = REC_HYBRID_DCA_HEDGE; // Recovery Mode
-input int                InpScalpStepPts         = 220   ; // Scalp Recovery Step (Points)
-input int                InpSwingStepPts         = 450   ; // Swing Recovery Step (Points)
+input int                InpScalpStepPts         = 220   ; // Scalp MIN Recovery Step (Points); real step = 0.8 x ATR(M15)
+input int                InpSwingStepPts         = 450   ; // Swing MIN Recovery Step (Points); real step = 1.6 x ATR(M15)
 input double             InpDcaMultiplier        = 1.25  ; // Smart DCA Multiplier
 input int                InpMaxDcaCount          = 6     ; // Hard Max Legs per Basket
 input bool               InpUseFreezeLock        = true  ; // Emergency 1:1 Freeze Lock + Unwind
@@ -136,6 +137,13 @@ input bool               InpShowHUD              = true  ; // Show On-Chart Quan
 //+------------------------------------------------------------------+
 //| FIXED SETTINGS (not shown as inputs; edit here only if needed)   |
 //+------------------------------------------------------------------+
+// v18.26 ATR adaptation (ATR14 on M15). Step inputs above act as the MINIMUM step.
+const double ATR_STEP_MULT_SCALP  = 0.80;  // Recovery step = 0.80 x ATR (scalp)
+const double ATR_STEP_MULT_SWING  = 1.60;  // Recovery step = 1.60 x ATR (swing)
+const double ATR_ARM_MULT_SCALP   = 0.50;  // Trail arms at 0.50 x ATR move on open lots (scalp)
+const double ATR_ARM_MULT_SWING   = 1.00;  // Trail arms at 1.00 x ATR move on open lots (swing)
+const double ATR_RIDE_MULT_SCALP  = 0.30;  // Kalman flip buffer = 0.30 x ATR (scalp)
+const double ATR_RIDE_MULT_SWING  = 0.45;  // Kalman flip buffer = 0.45 x ATR (swing)
 const bool               InpAutoCalibrateAsset   = true  ; // Auto-Calibrate Gold / Crypto / FX
 const bool               InpSwapFreeMode         = true  ; // Ignore Broker Swap in Net P/L
 const bool               InpDrawSignalArrows     = true  ; // Draw Buy/Sell Signal Arrows
@@ -211,6 +219,7 @@ int         gEffScalpStepPts    = 220;
 int         gEffSwingStepPts    = 450;
 int         gEffKalmanRidePts   = 180;
 double      gEffMinRvol         = 1.05;
+double      gAtrM15             = 0.0;   // v18.26 cached ATR14(M15), refreshed each new M5 bar
 
 //--- Equity & Daily Risk Tracking ---
 double      gDayStartEquity     = 0.0;
@@ -452,6 +461,31 @@ bool HasMarginForLock(ENUM_ORDER_TYPE oType, double lot)
 bool IsSpreadAcceptable()
 {
    return true;
+}
+
+//--- v18.26 ATR-adaptive helpers ---
+double GetAtrM15()
+{
+   if(gAtrM15 <= 0.0) gAtrM15 = CalcFastAtr(PERIOD_M15, 14);
+   return gAtrM15;
+}
+
+// Recovery step: ATR-based, never below the input/calibrated minimum (points).
+double GetRecoveryStepDist(bool isScalp)
+{
+   double minDist = (isScalp ? gEffScalpStepPts : gEffSwingStepPts) * _Point;
+   double atr = GetAtrM15();
+   if(atr <= 0.0) return minDist;
+   return MathMax(minDist, atr * (isScalp ? ATR_STEP_MULT_SCALP : ATR_STEP_MULT_SWING));
+}
+
+// Money value of a 1.0 price move for the given lots.
+double MoneyPerPriceUnit(double lots)
+{
+   double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tickVal  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   if(tickSize <= 0.0 || tickVal <= 0.0 || lots <= 0.0) return 0.0;
+   return (tickVal / tickSize) * lots;
 }
 
 bool IsTradeExecutionAllowed()
@@ -773,7 +807,7 @@ void ReconstructZoneState(BasketState &st)
    if(b.totalCount == 0) { ResetZoneState(st); return; }
    if(st.zoneUpper > 0.0 && st.zoneLower > 0.0) return;
 
-   double stepDist = (st.isScalp ? gEffScalpStepPts : gEffSwingStepPts) * _Point;
+   double stepDist = GetRecoveryStepDist(st.isScalp); // v18.26 ATR-adaptive
    double refPx = (b.lastOpenPrice > 0.0) ? b.lastOpenPrice : SymbolInfoDouble(_Symbol, SYMBOL_BID);
    st.zoneInitDir = (b.buyLots >= b.sellLots) ? 1 : -1;
    if(st.zoneInitDir > 0)
@@ -1074,6 +1108,7 @@ void UpdateGarchAndHmm()
    double avgAbsRet = sumAbsRet / 30.0;
 
    double atr14 = CalcFastAtr(PERIOD_M15, 14);
+   if(atr14 > 0.0) gAtrM15 = atr14; // v18.26 cache
    double cNow  = iClose(_Symbol, PERIOD_M15, 1);
    double c10   = iClose(_Symbol, PERIOD_M15, 11);
    double er    = 0.0;
@@ -2416,7 +2451,12 @@ void ManageUnlimitedTrendExit(BasketState &st)
    }
 
    // Arm & Trail Unlimited Profit Runner (No Fixed TP / Profit-Only Tight SL on Trend Flip)
+   // v18.26: arm level = ATR move on the open (net) lots; the $ input is the minimum.
    double minArm = actAsSwing ? InpSwingMinProfitUsd : InpScalpMinProfitUsd;
+   double armLots = MathAbs(b.buyLots - b.sellLots);
+   if(armLots <= 0.0) armLots = MathMax(b.buyLots, b.sellLots);
+   double armAtrUsd = GetAtrM15() * (actAsSwing ? ATR_ARM_MULT_SWING : ATR_ARM_MULT_SCALP) * MoneyPerPriceUnit(armLots);
+   if(armAtrUsd > minArm) minArm = armAtrUsd;
    if(b.totalCount > 1) minArm = MathMax(2.0, minArm * 0.55); // Faster breakeven+ exit on recovery baskets
 
    if(b.netPL >= minArm)
@@ -2441,7 +2481,9 @@ void ManageUnlimitedTrendExit(BasketState &st)
       }
 
       // Detect Trend Flip -> Switch to Tight Profit-Only SL
-      double rideBuf = (gEffKalmanRidePts * _Point) * (actAsSwing ? 1.5 : 1.0);
+      // v18.26: Kalman flip buffer from ATR; fixed points only as fallback.
+      double rideBuf = GetAtrM15() * (actAsSwing ? ATR_RIDE_MULT_SWING : ATR_RIDE_MULT_SCALP);
+      if(rideBuf <= 0.0) rideBuf = (gEffKalmanRidePts * _Point) * (actAsSwing ? 1.5 : 1.0);
       bool kalmanFlip = (domDir > 0 && st.peakKalmanBuy  > 0.0 && gKalmanPrice < st.peakKalmanBuy  - rideBuf) ||
                         (domDir < 0 && st.peakKalmanSell > 0.0 && gKalmanPrice > st.peakKalmanSell + rideBuf);
       bool wickFlip   = (gWickConsensusDir != 0 && gWickConsensusDir != domDir);
@@ -2499,7 +2541,7 @@ void ManageSmartRecovery(BasketState &st)
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    double spDist = (ask - bid);
 
-   double stepDist = (st.isScalp ? gEffScalpStepPts : gEffSwingStepPts) * _Point;
+   double stepDist = GetRecoveryStepDist(st.isScalp); // v18.26 ATR-adaptive
    if(InpSpreadAdaptiveRec && spDist > 0.0)
       stepDist = MathMax(stepDist, spDist * 4.5);
 
