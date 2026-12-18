@@ -34,6 +34,8 @@
 //|   v18.37: never miss a trend: re-entry, missed-move catcher,     |
 //|           runner pyramiding, scalps follow the swing runner,    |
 //|           easier swing in strong trend, missed-move report      |
+//|   v18.38: built-in Trading Mode (DUAL / SCALP ONLY / SWING ONLY) |
+//|           + v18.37 review fixes                                 |
 //|           candle -> entry on 50% pullback; failed breakout never |
 //|           gets DCA (hedge only); M1 pullback only in trend       |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
@@ -63,6 +65,13 @@ enum ENUM_HMM_REGIME
    HMM_RANGING = 0,
    HMM_TRENDING = 1,
    HMM_PANIC = 2
+};
+
+enum ENUM_TRADE_MODE
+{
+   TM_DUAL       = 0, // Scalp + Swing (dual)
+   TM_SCALP_ONLY = 1, // Pure scalping (no swing, no promotion)
+   TM_SWING_ONLY = 2  // Swing only
 };
 
 enum ENUM_RECOVERY_MODE
@@ -125,6 +134,7 @@ struct TagStat
 //| INPUT PARAMETERS                                                 |
 //+------------------------------------------------------------------+
 input group "=== 1. ENGINES ==="
+input ENUM_TRADE_MODE    InpTradeMode            = TM_DUAL; // Trading Mode: Dual / Pure Scalping / Swing Only
 input bool               InpEnableScalpEngine    = true  ; // Enable M1 Fast Scalp Engine
 input bool               InpEnableSwingEngine    = true  ; // Enable Swing Quant Engine
 input ulong              InpMagicScalp           = 182001; // Magic Number: Scalp Engine
@@ -261,6 +271,11 @@ const bool               InpUseSpikeAndStag      = true  ; // M1 Spike Lock + St
 const int                InpStagnationSec        = 420   ; // Scalp Stagnation Exit Time (Sec)
 const bool               InpPromoteScalpToSwg    = true  ; // Promote Sustained Scalp -> Swing Ride
 const bool               InpScalpPlusSwingDual   = true  ; // Open Companion Swing on Strong Sustain
+
+// v18.38 Trading Mode switches
+bool ScalpOn()      { return InpEnableScalpEngine && InpTradeMode != TM_SWING_ONLY; }
+bool SwingOn()      { return InpEnableSwingEngine && InpTradeMode != TM_SCALP_ONLY; }
+bool PureScalping() { return InpTradeMode == TM_SCALP_ONLY; }
 const bool               InpUseTrendPyramiding   = true  ; // Safe Trend Pyramiding on Strong Runners
 const int                InpMaxPyramidAdds       = 2     ; // Max Pyramid Adds per Runner
 const double             InpHedgeMultiplier      = 1.50  ; // Fallback Hedge Multiplier
@@ -465,6 +480,7 @@ double      gOfNearBSL = 0.0, gOfNearSSL = 0.0;
 int         gTimerSec = 0;
 
 //--- v18.37 trend capture state ---
+int         gScCloseDir = 0, gSwCloseDir = 0; // v18.38: basket direction kept across close retries
 int         gSwReDir = 0, gScReDir = 0;       // re-entry direction after a profitable close
 datetime    gSwReExp = 0, gScReExp = 0;
 int         gMissDir = 0;                     // armed missed-move catcher direction
@@ -2117,6 +2133,8 @@ void CloseBasketSafe(BasketState &st, string reason)
    BasketInfo b;
    GetBasketInfo(st.magic, b);
    int closedDir = (b.buyLots > b.sellLots) ? 1 : ((b.sellLots > b.buyLots) ? -1 : 0); // v18.37
+   if(closedDir != 0) { if(st.isScalp) gScCloseDir = closedDir; else gSwCloseDir = closedDir; }
+   else closedDir = st.isScalp ? gScCloseDir : gSwCloseDir; // v18.38: retry after a partial close
    double pendingPL = st.isScalp ? gPendingClosePLScalp : gPendingClosePLSwing;
    if(b.totalCount == 0 && MathAbs(pendingPL) < 0.000001)
    {
@@ -2170,6 +2188,7 @@ void CloseBasketSafe(BasketState &st, string reason)
       if(st.isScalp) { gScReDir = closedDir; gScReExp = TimeCurrent() + RE_SCALP_MIN * 60; }
       else           { gSwReDir = closedDir; gSwReExp = TimeCurrent() + RE_SWING_MIN * 60; }
    }
+   if(st.isScalp) gScCloseDir = 0; else gSwCloseDir = 0;
    SaveCoreStateGV();
    RecordTagOutcome(st.entryTag, realizedPL);
    LogTradeJournalCSV(st, reason, realizedPL);
@@ -2790,7 +2809,7 @@ void ManageDynamicPartialPruning(BasketState &st)
 //+------------------------------------------------------------------+
 void TryOpenCompanionSwing(int dir, string tag)
 {
-   if(!InpEnableSwingEngine || !InpScalpPlusSwingDual || gTradingPaused || !IsTradeExecutionAllowed()) return;
+   if(!SwingOn() || !InpScalpPlusSwingDual || gTradingPaused || !IsTradeExecutionAllowed()) return;
    if(MxBlocksEntry(dir) || IsFridayGuardWindow()) return; // v18.28 / v18.30
    BasketInfo sw;
    GetBasketInfo(InpMagicSwing, sw);
@@ -2857,7 +2876,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
    if(b.netPL < -0.50 && st.trailArmed) ResetTrailPeaks(st);
 
    // Scalp-to-Swing Sustain Promotion + Companion Swing Co-Entry
-   if(st.isScalp && !st.promotedToSwing && InpPromoteScalpToSwg && b.totalCount == 1 && b.netPL >= InpScalpMinProfitUsd * 1.6)
+   if(st.isScalp && !st.promotedToSwing && InpPromoteScalpToSwg && !PureScalping() && b.totalCount == 1 && b.netPL >= InpScalpMinProfitUsd * 1.6)
    {
       int domDir = (b.buyLots >= b.sellLots) ? 1 : -1;
       bool sustained = (gMtfEmaDir[2] == domDir && gMtfEmaDir[3] == domDir &&
@@ -3313,7 +3332,8 @@ void DetectMissedTrend()
    bool inScalp = (sc.totalCount > 0 && ((dir > 0 && sc.buyLots > sc.sellLots) || (dir < 0 && sc.sellLots > sc.buyLots)));
    bool inSwing = (sw.totalCount > 0 && ((dir > 0 && sw.buyLots > sw.sellLots) || (dir < 0 && sw.sellLots > sw.buyLots)));
    if(inScalp || inSwing) return;
-   datetime lastIn = MathMax(gScalp.lastEntryTime, gSwing.lastEntryTime);
+   datetime lastIn = gScalp.lastEntryTime;
+   if(gSwing.lastEntryTime > lastIn) lastIn = gSwing.lastEntryTime;
    if(TimeCurrent() - lastIn < MISS_BARS * 300) return;     // a trade was taken during the move
    if(gMissDir == dir && TimeCurrent() < gMissExp) return;  // already reported
 
@@ -3326,8 +3346,7 @@ void DetectMissedTrend()
    gMissExp = TimeCurrent() + MISS_WINDOW_MIN * 60;
    string why = (gLastBlockWhy != "" && TimeCurrent() - gLastBlockTime <= MISS_BARS * 300) ? gLastBlockWhy : "no entry setup";
    gMissText = "MISSED " + (dir > 0 ? "UP " : "DOWN ") + DoubleToString(mv, 1) + "xATR @" +
-               TimeToString(TimeCurrent(), TIME_MINUTES) + " | block: " + why + " | today " + IntegerToString(gMissCount) +
-               " | catcher armed";
+               TimeToString(TimeCurrent(), TIME_MINUTES) + " | block: " + why + " | today " + IntegerToString(gMissCount);
    Print("[UQ] ", gMissText);
 }
 
@@ -3410,7 +3429,7 @@ bool BbCheckSequence(int dir, double L, double atr5)
 // Runs once per new M1 bar.
 void DetectBreakoutBoom()
 {
-   if(!InpEnableScalpEngine || iBars(_Symbol, PERIOD_M1) < 40 || iBars(_Symbol, PERIOD_M5) < 30) return;
+   if(!ScalpOn() || iBars(_Symbol, PERIOD_M1) < 40 || iBars(_Symbol, PERIOD_M5) < 30) return;
 
    // Pending setup: drop it when it expires or price closes back inside the level.
    if(gBbDir != 0)
@@ -3481,7 +3500,7 @@ void DetectBreakoutBoom()
 
 void ExecuteScalpEntry()
 {
-   if(!InpEnableScalpEngine || gTradingPaused) return;
+   if(!ScalpOn() || gTradingPaused) return;
    if(!IsTradeExecutionAllowed()) { NoteBlock("TRADING NOT ALLOWED / HALT"); return; }
    if(!IsSpreadAcceptable()) { NoteBlock("SPREAD"); return; }
    if((TimeCurrent() - gLastOrderFailTime) < 10) return;
@@ -3552,6 +3571,7 @@ void ExecuteScalpEntry()
          runDir = (swr.buyLots > 0.0) ? 1 : -1;
    }
    if(gScReDir != 0 && TimeCurrent() > gScReExp) gScReDir = 0;
+   if(gMissDir != 0 && TimeCurrent() > gMissExp) gMissDir = 0;
    if(dir == 0)
    {
       int pd = (runDir != 0) ? runDir : ((gScReDir != 0 && StrongTrendDir() == gScReDir) ? gScReDir : 0);
@@ -3560,8 +3580,15 @@ void ExecuteScalpEntry()
          dir = pd;
          tag = (runDir != 0) ? "RUN_PULL" : "RE_TREND";
       }
+      // v18.38: with the swing engine off, the missed-move catcher enters as a scalp
+      else if(!SwingOn() && gMissDir != 0 && gHmmState == HMM_TRENDING &&
+              MtfInDir(gMissDir) >= MISS_MIN_MTF && TrendPullbackOk(PERIOD_M1, gMissDir))
+      {
+         dir = gMissDir;
+         tag = "MISS_TR";
+      }
    }
-   bool trendEntry = (tag == "RUN_PULL" || tag == "RE_TREND");
+   bool trendEntry = (tag == "RUN_PULL" || tag == "RE_TREND" || tag == "MISS_TR");
 
    if(dir == 0) return;
    // v18.37: while a strong swing runner is open, no scalp against it
@@ -3630,6 +3657,7 @@ void ExecuteScalpEntry()
       gScalpBrkDir   = bbEntry ? gBbDir : 0;
       if(bbEntry) BbClear();
       if(tag == "RE_TREND") gScReDir = 0; // v18.37
+      if(tag == "MISS_TR")  gMissDir = 0; // v18.38
       gStatusText          = "[SCALP] " + cmt + " " + DoubleToString(lot, 2) + "L";
       ReconstructZoneState(gScalp);
       SaveCoreStateGV();
@@ -3640,7 +3668,7 @@ void ExecuteScalpEntry()
 
 void ExecuteSwingEntry()
 {
-   if(!InpEnableSwingEngine || gTradingPaused) return;
+   if(!SwingOn() || gTradingPaused) return;
    if(!IsTradeExecutionAllowed()) { NoteBlock("TRADING NOT ALLOWED / HALT"); return; }
    if(!IsSpreadAcceptable()) { NoteBlock("SPREAD"); return; }
    if((TimeCurrent() - gLastOrderFailTime) < 10) return;
@@ -3684,7 +3712,8 @@ void ExecuteSwingEntry()
       gBasketCacheValid    = false;
       gSwing.entryTag      = tag;
       gSwing.lastEntryTime = TimeCurrent();
-      double bScore = (dir > 0) ? gLastBayesBuy : gLastBayesSell;
+      // v18.38: trend re-entry / catcher do not refresh the Bayes score -> judge them on HMM + MTF only
+      double bScore = (tag == "RE_TREND" || tag == "MISS_TR") ? 0.0 : ((dir > 0) ? gLastBayesBuy : gLastBayesSell);
       int    mtfIn  = (dir > 0) ? gMtfBullCount : gMtfBearCount;
       gSwingStrong  = (bScore >= SW_STRONG_BAYES) || (gHmmState == HMM_TRENDING && mtfIn >= SW_STRONG_MTF); // v18.34
       gSwingPeakPx  = 0.0;
@@ -3824,10 +3853,11 @@ void UpdatePanel(bool force = false)
                    ? " | [1:1 LOCKED]"
                    : (" | RBank:$" + DoubleToString(gScalpRescueBank, 1));
    CreateLabel(gPrefix + "HDR", x + 10, y + 8,
-               "DUAL QUANT v18.37 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
+               "DUAL QUANT v18.38 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
 
    string hmmStr = (gHmmState == HMM_TRENDING) ? "TREND" : (gHmmState == HMM_PANIC ? "PANIC" : "RANGE");
    CreateLabel(gPrefix + "L1", x + 10, y + 28,
+               (InpTradeMode == TM_SCALP_ONLY ? "[SCALP ONLY] " : (InpTradeMode == TM_SWING_ONLY ? "[SWING ONLY] " : "")) +
                "Sess:" + gCurrentSession + " | HMM:" + hmmStr + " | Spd:" + IntegerToString((int)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD)) +
                " | Throttle:" + (gEquityThrottled ? "ON(50%)" : "OFF"), clrWhiteSmoke, 8);
 
@@ -3881,7 +3911,8 @@ void UpdatePanel(bool force = false)
    // v18.37 trend capture line
    string reTxt = (gSwReDir != 0 ? (" SW-RE:" + (gSwReDir > 0 ? "B" : "S")) : "") +
                   (gScReDir != 0 ? (" SC-RE:" + (gScReDir > 0 ? "B" : "S")) : "");
-   CreateLabel(gPrefix + "L11", x + 10, y + 212, gMissText + reTxt, C'255,150,150', 8);
+   bool catchArmed = (gMissDir != 0 && TimeCurrent() < gMissExp); // v18.38: live, not stale
+   CreateLabel(gPrefix + "L11", x + 10, y + 212, gMissText + (catchArmed ? " | CATCHER ON" : "") + reTxt, C'255,150,150', 8);
 
    // One-Click Live Control Buttons
    CreateButton(gPrefix + "BTN_PAUSE", x + 10,  y + 242, 135, 32,
