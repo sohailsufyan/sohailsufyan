@@ -12,8 +12,11 @@
 //|           liquidity heatmap (Binance / DOM), big-trade bubbles,  |
 //|           estimated stop-liquidity (BSL/SSL) map                 |
 //|   v18.28: News & Macro: calendar blackout + US data (IST), Fed,  |
-//|           DXY, Fed, BTC futures                             |
+//|           DXY, BTC futures                                       |
 //|           (funding, OI, L/S, taker), whales, Fear & Greed        |
+//|   v18.29: Scalp fixes: smart cut on trend flip (no hedge/DCA     |
+//|           into a reversal), spread-cost entry guard, stricter    |
+//|           M1 pullback (M5 aligned, not stretched from EMA21)     |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
 //|   2. Exact Math-Based Hedge Sizing (No Blind Martingale)         |
 //|   3. Anti-Whipsaw Structure Hedge + Choppy Zone Auto-Expansion   |
@@ -129,6 +132,7 @@ input double             InpDcaMultiplier        = 1.25  ; // Smart DCA Multipli
 input int                InpMaxDcaCount          = 6     ; // Hard Max Legs per Basket
 input bool               InpUseFreezeLock        = true  ; // Emergency 1:1 Freeze Lock + Unwind
 input int                InpFreezeTriggerLegs    = 4     ; // Trigger 1:1 Freeze at N Open Legs
+input bool               InpScalpSmartCut        = true  ; // Scalp: close 1st leg if trend flips (no DCA/hedge into reversal)
 
 input group "=== 5. DRAWDOWN % ==="
 input double             InpMaxDailyDDPct        = 5.0   ; // Hard Daily Drawdown Limit (%)
@@ -179,6 +183,10 @@ const double ATR_ARM_MULT_SCALP   = 0.50;  // Trail arms at 0.50 x ATR move on o
 const double ATR_ARM_MULT_SWING   = 1.00;  // Trail arms at 1.00 x ATR move on open lots (swing)
 const double ATR_RIDE_MULT_SCALP  = 0.30;  // Kalman flip buffer = 0.30 x ATR (scalp)
 const double ATR_RIDE_MULT_SWING  = 0.45;  // Kalman flip buffer = 0.45 x ATR (swing)
+// v18.29 Scalp fixes
+const int    SCALP_CUT_FLIP_COUNT   = 6;     // smart cut: >= this many of 10 TFs against the scalp
+const double SCALP_SPREAD_MAX_SHARE = 0.25;  // skip scalp if spread cost > 25% of scalp min profit
+const double SCALP_PULL_MAX_ATR     = 1.20;  // M1 pullback: close must be within 1.2 x ATR(M1) of EMA21
 const bool               InpAutoCalibrateAsset   = true  ; // Auto-Calibrate Gold / Crypto / FX
 const bool               InpSwapFreeMode         = true  ; // Ignore Broker Swap in Net P/L
 const bool               InpDrawSignalArrows     = true  ; // Draw Buy/Sell Signal Arrows
@@ -2666,6 +2674,23 @@ void ManageSmartRecovery(BasketState &st)
       }
    }
 
+   // v18.29 Scalp smart cut: one losing leg + trend flipped against it -> close it
+   // at the first recovery step instead of averaging or hedging into a reversal.
+   if(st.isScalp && InpScalpSmartCut && b.totalCount == 1 && b.lastOpenPrice > 0.0)
+   {
+      double cutDist = GetRecoveryStepDist(true);
+      int    legDir  = (b.buyLots >= b.sellLots) ? 1 : -1;
+      double cBid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      double cAsk = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+      bool   atStep  = (legDir > 0) ? (cBid <= b.lastOpenPrice - cutDist) : (cAsk >= b.lastOpenPrice + cutDist);
+      bool   flipped = (legDir > 0) ? (gMtfBearCount >= SCALP_CUT_FLIP_COUNT) : (gMtfBullCount >= SCALP_CUT_FLIP_COUNT);
+      if(atStep && flipped)
+      {
+         CloseBasketSafe(st, "SCALP SMART CUT (trend flip)");
+         return;
+      }
+   }
+
    // Pause blocks strategy recovery/DCA orders, but not emergency freeze protection above.
    if(gTradingPaused) return;
    if(b.totalCount >= InpMaxDcaCount) return;
@@ -2852,10 +2877,15 @@ void ExecuteScalpEntry()
       double e21 = CalcFastEma(PERIOD_M1, 21, 1);
       double rsi = CalcFastRsi(PERIOD_M1, 14, 1);
       double c1  = iClose(_Symbol, PERIOD_M1, 1), o1 = iOpen(_Symbol, PERIOD_M1, 1);
+      // v18.29: M5 must agree and price must not be stretched far from EMA21 (late-trend chase)
+      double m5e9  = CalcFastEma(PERIOD_M5, 9, 1);
+      double m5e21 = CalcFastEma(PERIOD_M5, 21, 1);
+      double atr1  = CalcFastAtr(PERIOD_M1, 14);
+      bool   near21 = (atr1 <= 0.0 || MathAbs(c1 - e21) <= atr1 * SCALP_PULL_MAX_ATR);
 
-      if(e9 > e21 && c1 > e9 && c1 > o1 && rsi >= 48.0 && rsi <= 72.0 && gMtfBullCount >= 6)
+      if(near21 && m5e9 > m5e21 && e9 > e21 && c1 > e9 && c1 > o1 && rsi >= 48.0 && rsi <= 68.0 && gMtfBullCount >= 6)
       { dir = 1; tag = "TK_PULL"; }
-      else if(e9 < e21 && c1 < e9 && c1 < o1 && rsi <= 52.0 && rsi >= 28.0 && gMtfBearCount >= 6)
+      else if(near21 && m5e9 < m5e21 && e9 < e21 && c1 < e9 && c1 < o1 && rsi <= 52.0 && rsi >= 32.0 && gMtfBearCount >= 6)
       { dir = -1; tag = "TK_PULL"; }
    }
 
@@ -2896,6 +2926,13 @@ void ExecuteScalpEntry()
    }
 
    double lot = CalcBaseLot(true);
+   // v18.29: skip the scalp when the spread alone would eat too much of the profit target
+   double spreadCost = (ask - bid) * MoneyPerPriceUnit(lot);
+   if(spreadCost > InpScalpMinProfitUsd * SCALP_SPREAD_MAX_SHARE)
+   {
+      gScalp.statusText = "SPREAD WIDE $" + DoubleToString(spreadCost, 2);
+      return;
+   }
    ENUM_ORDER_TYPE oType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    if(!HasEnoughMargin(oType, lot) || !CanAddExposure(InpMagicScalp, lot)) return;
 
