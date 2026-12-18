@@ -30,6 +30,7 @@
 //|   v18.33: Scalp BRK_BOOM: level -> breakout -> sustain -> boom   |
 //|   v18.34: Strong swing runner: loose 3xATR trail, 50% giveback   |
 //|   v18.35: Smart martingale DCA + trend-only profit exits         |
+//|   v18.36: trail peak survives restart, marti x on DCA status     |
 //|           candle -> entry on 50% pullback; failed breakout never |
 //|           gets DCA (hedge only); M1 pullback only in trend       |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
@@ -921,6 +922,14 @@ void ResetZoneState(BasketState &st)
    st.promotedToSwing = false;
 }
 
+string CoreGvKey(string suffix);
+// v18.36: persist the armed trail peak so a restart does not restart the trail from zero
+void SaveTrailPeakGV(const BasketState &st)
+{
+   if(!InpPersistStateGV) return;
+   GlobalVariableSet(CoreGvKey(st.isScalp ? "SC_PKPL" : "SW_PKPL"), st.trailArmed ? st.peakProfit : 0.0);
+}
+
 void ResetTrailPeaks(BasketState &st)
 {
    st.trailArmed     = false;
@@ -928,6 +937,7 @@ void ResetTrailPeaks(BasketState &st)
    st.peakKalmanBuy  = 0.0;
    st.peakKalmanSell = 0.0;
    if(!st.isScalp) gSwingPeakPx = 0.0; // v18.34
+   SaveTrailPeakGV(st);                 // v18.36
 }
 
 void ResetPruneState(BasketState &st)
@@ -1107,6 +1117,11 @@ void LoadCoreStateGV()
    if(GlobalVariableCheck(CoreGvKey("DAY_HALT"))) gDailyHalted           = (GlobalVariableGet(CoreGvKey("DAY_HALT")) > 0.5);
    if(GlobalVariableCheck(CoreGvKey("SW_STRONG"))) gSwingStrong          = (GlobalVariableGet(CoreGvKey("SW_STRONG")) > 0.5); // v18.34
    if(GlobalVariableCheck(CoreGvKey("SW_PEAKPX"))) gSwingPeakPx          = GlobalVariableGet(CoreGvKey("SW_PEAKPX"));
+   // v18.36: restore armed trail peaks (an empty basket is reset on the first tick)
+   if(GlobalVariableCheck(CoreGvKey("SC_PKPL")) && GlobalVariableGet(CoreGvKey("SC_PKPL")) > 0.0)
+   { gScalp.trailArmed = true; gScalp.peakProfit = GlobalVariableGet(CoreGvKey("SC_PKPL")); }
+   if(GlobalVariableCheck(CoreGvKey("SW_PKPL")) && GlobalVariableGet(CoreGvKey("SW_PKPL")) > 0.0)
+   { gSwing.trailArmed = true; gSwing.peakProfit = GlobalVariableGet(CoreGvKey("SW_PKPL")); }
 }
 
 void SaveAdvHedgeStateGV()
@@ -2843,8 +2858,9 @@ void ManageUnlimitedTrendExit(BasketState &st)
          st.peakProfit     = b.netPL;
          st.peakKalmanBuy  = gKalmanPrice;
          st.peakKalmanSell = gKalmanPrice;
+         SaveTrailPeakGV(st); // v18.36
       }
-      if(b.netPL > st.peakProfit) st.peakProfit = b.netPL;
+      if(b.netPL > st.peakProfit) { st.peakProfit = b.netPL; SaveTrailPeakGV(st); }
 
       int domDir = (b.buyLots >= b.sellLots) ? 1 : -1;
 
@@ -3065,6 +3081,8 @@ void ManageSmartRecovery(BasketState &st)
    }
 
    double nextLot = 0.0;
+   double mStr = 0.0;
+   string martiTag = ""; // v18.36: multiplier shown on the DCA status
    if(isHedge)
    {
       // v18.23 Upgrade 3A: Dynamic Zone Expansion in Choppy Markets
@@ -3115,16 +3133,15 @@ void ManageSmartRecovery(BasketState &st)
    }
    else
    {
-      double mult = InpDcaMultiplier, mStr = 0.0;
+      double mult = InpDcaMultiplier;
       if(InpUseSmartMarti) mult = SmartMartiMult(st, b, wantDir, mStr); // v18.35
+      martiTag = " x" + DoubleToString(mult, 2) + (InpUseSmartMarti ? " str " + DoubleToString(mStr, 2) : "");
       nextLot = NormalizeLot(b.lastLot * mult, false);
       if(InpUseSmartMarti && InpMartiMaxLegX > 0.0)
       {
          double legCap = NormalizeLot(CalcBaseLot(st.isScalp) * InpMartiMaxLegX, false);
          if(legCap > 0.0 && nextLot > legCap) nextLot = legCap;
       }
-      if(InpUseSmartMarti)
-         st.statusText = "MARTI x" + DoubleToString(mult, 2) + " str " + DoubleToString(mStr, 2);
    }
 
    ENUM_ORDER_TYPE oType = (wantDir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
@@ -3152,7 +3169,7 @@ void ManageSmartRecovery(BasketState &st)
       }
       SaveCoreStateGV();
       DrawSignalArrow(isHedge ? "HDG" : "DCA", wantDir, (wantDir > 0) ? ask : bid);
-      st.statusText = (isHedge ? "MATH HDG " : "SMART DCA ") + DoubleToString(nextLot, 2) + "L";
+      st.statusText = (isHedge ? "MATH HDG " : "SMART DCA ") + DoubleToString(nextLot, 2) + "L" + (isHedge ? "" : martiTag);
       gStatusText   = "[" + st.tag + "] " + st.statusText;
    }
    else gLastOrderFailTime = TimeCurrent();
@@ -3611,7 +3628,7 @@ void UpdatePanel(bool force = false)
                    ? " | [1:1 LOCKED]"
                    : (" | RBank:$" + DoubleToString(gScalpRescueBank, 1));
    CreateLabel(gPrefix + "HDR", x + 10, y + 8,
-               "DUAL QUANT v18.35 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
+               "DUAL QUANT v18.36 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
 
    string hmmStr = (gHmmState == HMM_TRENDING) ? "TREND" : (gHmmState == HMM_PANIC ? "PANIC" : "RANGE");
    CreateLabel(gPrefix + "L1", x + 10, y + 28,

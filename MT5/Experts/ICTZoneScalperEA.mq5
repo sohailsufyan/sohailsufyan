@@ -67,7 +67,7 @@
 //|    Tester because the calendar is not available there.
 //+------------------------------------------------------------------+
 #property copyright   "ICTZoneScalperEA"
-#property version     "1.30"
+#property version     "1.31"
 #property description "HTF key-level zones + M1 liquidity sweep / BOS scalper for XAUUSD and BTCUSD"
 
 #include <Trade/Trade.mqh>
@@ -888,7 +888,7 @@ bool UpdateH1()
    gT_H1 = h0;
    gH1OK = true;
    gZonesDirty = true;
-   if(oldTrend != StratTrend()) PrintFormat("H1 trend now %s", StratTrend() > 0 ? "UP" : (StratTrend() < 0 ? "DOWN" : "UNCLEAR"));
+   if(!UseFastTf() && oldTrend != StratTrend()) PrintFormat("H1 trend now %s", StratTrend() > 0 ? "UP" : (StratTrend() < 0 ? "DOWN" : "UNCLEAR"));
    DrawLevels();
    DrawFib();
    return true;
@@ -2078,6 +2078,12 @@ void FastCheck()
    gFastDir = 0;
    gFastPlanned = false;
    int dir = StratTrend();
+   static int lastTfTrend = 99; // v1.31: log M15 / M5 trend changes with the right timeframe name
+   if(UseFastTf() && dir != lastTfTrend)
+     {
+      if(lastTfTrend != 99) PrintFormat("%s trend now %s", TrendTfName(), dir > 0 ? "UP" : (dir < 0 ? "DOWN" : "UNCLEAR"));
+      lastTfTrend = dir;
+     }
    string why = "";
    int score = 0;
    if(dir == 0) why = TrendTfName() + " trend unclear";
@@ -2411,7 +2417,7 @@ void Panel(bool force)
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    string mode = InpMode == MODE_AUTO ? (gPaused ? "AUTO (PAUSED)" : "AUTO TRADE") : "SIGNALS ONLY";
    bool fast = InpStrategy == STRAT_FAST;
-   PLabel(0, StringFormat("ICT ZONE SCALPER v1.30 | %s | %s | %s | magic %s", _Symbol, fast ? "SCALPING" : "ICT", mode, IntegerToString(InpMagic)), clrOrange);
+   PLabel(0, StringFormat("ICT ZONE SCALPER v1.31 | %s | %s | %s | magic %s", _Symbol, fast ? "SCALPING" : "ICT", mode, IntegerToString(InpMagic)), clrOrange);
    int stt = StratTrend();
    string tr = stt > 0 ? "UP (BUY only)" : (stt < 0 ? "DOWN (SELL only)" : "UNCLEAR (no trades)");
    color tc = stt > 0 ? clrLime : (stt < 0 ? clrTomato : clrGold);
