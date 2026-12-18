@@ -17,6 +17,10 @@
 //|   v18.29: Scalp fixes: smart cut on trend flip (no hedge/DCA     |
 //|           into a reversal), spread-cost entry guard, stricter    |
 //|           M1 pullback (M5 aligned, not stretched from EMA21)     |
+//|   v18.30: Bug fixes: relock guard no longer re-freezes at once,  |
+//|           DXY retry, Friday no-new-risk window, one entry per    |
+//|           bar, no scalp against a flipped trend, struct ternary, |
+//|           halt-close retry throttle                              |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
 //|   2. Exact Math-Based Hedge Sizing (No Blind Martingale)         |
 //|   3. Anti-Whipsaw Structure Hedge + Choppy Zone Auto-Expansion   |
@@ -642,6 +646,15 @@ bool IsTradeExecutionAllowed()
    return true;
 }
 
+// v18.30: Friday evening (gold/FX): no new entries and no DCA before the weekend gap.
+bool IsFridayGuardWindow()
+{
+   if(!InpFridayCloseGuard || gIsCrypto) return false;
+   MqlDateTime u;
+   TimeToStruct(TimeGMT(), u);
+   return (u.day_of_week == 5 && u.hour >= InpFridayGuardHourUTC);
+}
+
 double GetEffectiveBarVol(ENUM_TIMEFRAMES tf, int shift)
 {
    long rv = iRealVolume(_Symbol, tf, shift);
@@ -892,7 +905,8 @@ void RefreshBasketCache()
       if(mg != InpMagicScalp && mg != InpMagicSwing) continue;
 
       bool isSc = (mg == InpMagicScalp);
-      BasketInfo b = isSc ? gCacheScalpInfo : gCacheSwingInfo;
+      BasketInfo b;
+      if(isSc) b = gCacheScalpInfo; else b = gCacheSwingInfo;
 
       int      pt    = (int)PositionGetInteger(POSITION_TYPE);
       double   vol   = PositionGetDouble(POSITION_VOLUME);
@@ -2485,7 +2499,7 @@ void ManageDynamicPartialPruning(BasketState &st)
 void TryOpenCompanionSwing(int dir, string tag)
 {
    if(!InpEnableSwingEngine || !InpScalpPlusSwingDual || gTradingPaused || !IsTradeExecutionAllowed()) return;
-   if(MxBlocksEntry(dir)) return; // v18.28
+   if(MxBlocksEntry(dir) || IsFridayGuardWindow()) return; // v18.28 / v18.30
    BasketInfo sw;
    GetBasketInfo(InpMagicSwing, sw);
    if(sw.totalCount > 0) return;
@@ -2660,11 +2674,14 @@ void ManageSmartRecovery(BasketState &st)
 
    // Emergency freeze remains enabled while entries are paused; it is a risk-control action.
    // v18.23 Upgrade 4: Emergency 1:1 Drawdown Freeze Trigger
+   // v18.30: after an unwind the basket waits behind its relock guard; the leg-count trigger
+   // must not re-freeze it at once, and no new recovery legs are added meanwhile.
+   bool relockGuard = (GetBasketRelockPrice(st) > 0.0);
    if(InpUseFreezeLock && gIsHedgingAccount)
    {
       double eq = AccountInfoDouble(ACCOUNT_EQUITY);
       double basketDDPct = (eq > 0.0) ? ((-b.netPL / eq) * 100.0) : 0.0;
-      if(b.totalCount >= InpFreezeTriggerLegs || basketDDPct >= InpFreezeTriggerDDPct)
+      if((!relockGuard && b.totalCount >= InpFreezeTriggerLegs) || basketDDPct >= InpFreezeTriggerDDPct)
       {
          string rsn = (basketDDPct >= InpFreezeTriggerDDPct)
                       ? ("DD " + DoubleToString(basketDDPct, 1) + "%")
@@ -2690,6 +2707,8 @@ void ManageSmartRecovery(BasketState &st)
          return;
       }
    }
+
+   if(relockGuard) { st.statusText = "UNWOUND | RELOCK GUARD ACTIVE"; return; }
 
    // Pause blocks strategy recovery/DCA orders, but not emergency freeze protection above.
    if(gTradingPaused) return;
@@ -2748,6 +2767,7 @@ void ManageSmartRecovery(BasketState &st)
 
    if(wantDir == 0) return;
    if(!isHedge && gMxBlock) { st.statusText = "DCA PAUSED: NEWS"; return; } // v18.28: hedges/locks still allowed
+   if(!isHedge && IsFridayGuardWindow()) { st.statusText = "DCA PAUSED: FRIDAY"; return; } // v18.30
 
    double nextLot = 0.0;
    if(isHedge)
@@ -2848,7 +2868,9 @@ void ExecuteScalpEntry()
    GetBasketInfo(InpMagicScalp, b);
    if(b.totalCount > 0) return;
    if((TimeCurrent() - gScalp.lastCloseTime) < 20) return;
+   if(gScalp.lastEntryTime >= iTime(_Symbol, PERIOD_M1, 0)) return; // v18.30: one scalp per M1 bar
    if(gHmmState == HMM_PANIC) return;
+   if(IsFridayGuardWindow()) return; // v18.30
 
    int    dir = 0;
    string tag = "";
@@ -2890,6 +2912,8 @@ void ExecuteScalpEntry()
    }
 
    if(dir == 0) return;
+   // v18.30: never open a scalp that the smart cut would already treat as a trend flip
+   if((dir > 0 && gMtfBearCount >= SCALP_CUT_FLIP_COUNT) || (dir < 0 && gMtfBullCount >= SCALP_CUT_FLIP_COUNT)) return;
    if(MxBlocksEntry(dir)) { gScalp.statusText = "NEWS/MACRO BLOCK"; return; } // v18.28
 
    // Live Volume, VWAP, Tick Tape & L2 DOM Protection Filters
@@ -2965,7 +2989,9 @@ void ExecuteSwingEntry()
    GetBasketInfo(InpMagicSwing, b);
    if(b.totalCount > 0) return;
    if((TimeCurrent() - gSwing.lastCloseTime) < 60) return;
+   if(gSwing.lastEntryTime >= iTime(_Symbol, PERIOD_M15, 0)) return; // v18.30: one swing per M15 bar
    if(gHmmState == HMM_PANIC) return;
+   if(IsFridayGuardWindow()) return; // v18.30
 
    string tag = "";
    int dir = EvaluateBayesianSwing(tag);
@@ -3033,25 +3059,20 @@ void ManageAccountGuards()
    }
 
    // Keep retrying liquidation on every tick until both baskets are flat.
-   if(gDailyHalted)
+   if(gDailyHalted && (TimeCurrent() - gLastOrderFailTime) >= 3) // v18.30: no close spam if the broker rejects
    {
       CloseBasketSafe(gScalp, "RISK DD HALT");
       CloseBasketSafe(gSwing, "RISK DD HALT");
    }
 
    // Friday Weekend Close Guard (Gold/FX only; crypto is not session-limited)
-   if(InpFridayCloseGuard && !gIsCrypto)
+   if(IsFridayGuardWindow())
    {
-      MqlDateTime udt;
-      TimeToStruct(TimeGMT(), udt);
-      if(udt.day_of_week == 5 && udt.hour >= InpFridayGuardHourUTC)
-      {
-         BasketInfo sc, sw;
-         GetBasketInfo(InpMagicScalp, sc);
-         GetBasketInfo(InpMagicSwing, sw);
-         if(sc.totalCount > 0 && sc.netPL > 0.50) CloseBasketSafe(gScalp, "FRIDAY PROFIT LOCK");
-         if(sw.totalCount > 0 && sw.netPL > 0.50) CloseBasketSafe(gSwing, "FRIDAY PROFIT LOCK");
-      }
+      BasketInfo sc, sw;
+      GetBasketInfo(InpMagicScalp, sc);
+      GetBasketInfo(InpMagicSwing, sw);
+      if(sc.totalCount > 0 && sc.netPL > 0.50) CloseBasketSafe(gScalp, "FRIDAY PROFIT LOCK");
+      if(sw.totalCount > 0 && sw.netPL > 0.50) CloseBasketSafe(gSwing, "FRIDAY PROFIT LOCK");
    }
 }
 
@@ -3114,7 +3135,7 @@ void UpdatePanel(bool force = false)
                    ? " | [1:1 LOCKED]"
                    : (" | RBank:$" + DoubleToString(gScalpRescueBank, 1));
    CreateLabel(gPrefix + "HDR", x + 10, y + 8,
-               "DUAL QUANT v18.24 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
+               "DUAL QUANT v18.30 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
 
    string hmmStr = (gHmmState == HMM_TRENDING) ? "TREND" : (gHmmState == HMM_PANIC ? "PANIC" : "RANGE");
    CreateLabel(gPrefix + "L1", x + 10, y + 28,
@@ -4100,7 +4121,7 @@ void MxUpdateCalendar()
             {
                gMxUpT[gMxUpN] = v[i].time;
                gMxUpS[gMxUpN] = cur[c] + " " + StringSubstr(nm, 0, 34) +
-                                (v[i].forecast_value != LONG_MIN ? "  F:" + MxVal(v[i].forecast_value, ev.digits) : "");
+                                (v[i].forecast_value != LONG_MIN ? "  F:" + MxVal(v[i].forecast_value, (int)ev.digits) : "");
                gMxUpN++;
             }
          }
@@ -4112,8 +4133,8 @@ void MxUpdateCalendar()
             if(v[i].impact_type == CALENDAR_IMPACT_POSITIVE) tag = " USD+";
             else if(v[i].impact_type == CALENDAR_IMPACT_NEGATIVE) tag = " USD-";
             gMxRelT[gMxRelN] = v[i].time;
-            gMxRelS[gMxRelN] = StringSubstr(nm, 0, 30) + "  A:" + MxVal(v[i].actual_value, ev.digits) +
-                               " F:" + MxVal(v[i].forecast_value, ev.digits) + " P:" + MxVal(v[i].prev_value, ev.digits) + tag;
+            gMxRelS[gMxRelN] = StringSubstr(nm, 0, 30) + "  A:" + MxVal(v[i].actual_value, (int)ev.digits) +
+                               " F:" + MxVal(v[i].forecast_value, (int)ev.digits) + " P:" + MxVal(v[i].prev_value, (int)ev.digits) + tag;
             gMxRelN++;
             if(v[i].id != 0 && v[i].id > gMxLastRelId && high)
             {
@@ -4387,6 +4408,7 @@ void MxOnTimer(int sec)
 
    if(sec % 30 == 2)  MxUpdateCalendar();
    if(sec % 600 == 3) MxUpdateFed();
+   if(sec % 60 == 1 && gMxDxySym == "" && gMxCompN < 6) MxInitDxy(); // v18.30: retry once history loads
    if(sec % 60 == 4)  MxUpdateDxy();
    if(gIsCrypto && sec % 60 == 20) MxUpdateCryptoDerivs();
    if(gIsCrypto && sec % 3600 == 30) MxUpdateFearGreed();
