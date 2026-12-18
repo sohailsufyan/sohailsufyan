@@ -1,0 +1,261 @@
+//@version=5
+// TWS Sniper X - TWS line + 7 expert indicators + 2 higher timeframes
+// Buy / Sell   : first entry after the TWS line flips. 5+ of 7 indicators
+//                agree, both higher TFs agree, strong candle breaks the swing.
+// Buy+ / Sell+ : re-entry in the same trend after a close: price pulls back
+//                to EMA 21, then a strong candle breaks the last 5-bar swing.
+// Buy close / Sell close : rejection at a stretched top/bottom, TWS line
+//                flips, or HTF 1 turns against. Label shows points made.
+// Panel shows this chart's own history: signals, win %, total points.
+// Signals only on closed candles, no repaint. No signal is sure: test on demo first.
+indicator("TWS Sniper X", overlay = true, max_labels_count = 500)
+
+buyColor  = #22ab94
+sellColor = #f23645
+closeColor = #787b86
+
+// ---------------- Inputs ----------------
+grpT = "1. ATR trail (TWS line)"
+keyValue = input.float(2.0, "Key value", minval = 0.1, step = 0.5, group = grpT)
+atrLen   = input.int(10, "ATR period", minval = 1, group = grpT)
+
+grpM = "2. Multi-timeframe alignment"
+tfMode  = input.string("Auto", "Higher timeframes", options = ["Auto", "Manual"], group = grpM, tooltip = "Auto: M1-M15 chart uses H1+H4, M30-H1 chart uses H4+D1, H4 chart uses D1+W1")
+tf1In   = input.timeframe("60", "HTF 1 (Manual)", group = grpM)
+tf2In   = input.timeframe("240", "HTF 2 (Manual)", group = grpM)
+htfRule = input.string("Both agree", "Alignment rule", options = ["Both agree", "HTF 1 agrees, HTF 2 not against", "HTF 1 only"], group = grpM)
+exitHtf = input.bool(true, "Close trade if HTF 1 turns against", group = grpM)
+
+grpS = "3. Indicator votes"
+minVotes = input.int(5, "Min votes to enter (out of 7)", minval = 1, maxval = 7, group = grpS, tooltip = "EMA 21/50, EMA 200, Supertrend, MACD, RSI, DMI, Ichimoku")
+
+grpF = "4. Fakeout filter"
+useBody  = input.bool(true, "Signal candle must be strong", group = grpF)
+bodyMin  = input.float(0.5, "Body / candle size min", minval = 0, maxval = 1, step = 0.05, group = grpF)
+useBreak = input.bool(true, "Signal candle must break recent swing", group = grpF)
+brkLen   = input.int(10, "Swing lookback (bars)", minval = 2, group = grpF)
+maxLate  = input.int(12, "Max bars after line flip (first entry)", minval = 0, group = grpF)
+useChop  = input.bool(false, "Block trades in choppy market", group = grpF, tooltip = "OFF: grey background only warns")
+chopLen  = input.int(14, "Choppiness length", minval = 2, group = grpF)
+chopMax  = input.float(55, "Choppy if Choppiness above", group = grpF)
+adxMin   = input.float(18, "Choppy if ADX below", group = grpF)
+
+grpR = "5. Re-entry in same trend"
+useRe   = input.bool(true, "Re-entry after a close (Buy+ / Sell+)", group = grpR)
+rePull  = input.bool(true, "Re-entry needs pullback to EMA 21 first", group = grpR)
+pullAtr = input.float(0.3, "Pullback zone: EMA 21 +/- ATR x", minval = 0, step = 0.1, group = grpR)
+reLen   = input.int(5, "Re-entry break lookback (bars)", minval = 2, group = grpR)
+maxRe   = input.int(2, "Max re-entries per TWS leg", minval = 0, group = grpR)
+
+grpX = "6. Sniper exit"
+useEarly = input.bool(true, "Close at top / bottom on rejection", group = grpX)
+extAtr   = input.float(2.5, "Stretched if price is this many ATR from EMA 21", minval = 0.5, step = 0.5, group = grpX)
+rsiOB    = input.float(70, "RSI overbought", group = grpX)
+rsiOS    = input.float(30, "RSI oversold", group = grpX)
+
+// ---------------- ATR trail (original TWS maths) ----------------
+atrV = ta.atr(atrLen)
+atrDistance = keyValue * atrV
+float trail = na
+prevTrail = trail[1]
+if not na(atrDistance)
+    if na(prevTrail)
+        trail := close - atrDistance
+    else if close > prevTrail and close[1] > prevTrail
+        trail := math.max(prevTrail, close - atrDistance)
+    else if close < prevTrail and close[1] < prevTrail
+        trail := math.min(prevTrail, close + atrDistance)
+    else
+        trail := close > prevTrail ? close - atrDistance : close + atrDistance
+bullish = not na(trail) and close > trail
+flipUp = not na(prevTrail) and bullish and not bullish[1]
+flipDn = not na(prevTrail) and not bullish and bullish[1]
+
+var int legId = 0
+var int legStart = 0
+if flipUp or flipDn
+    legId += 1
+    legStart := bar_index
+barsInLeg = bar_index - legStart
+
+// ---------------- Expert indicators (chart timeframe) ----------------
+ema21  = ta.ema(close, 21)
+ema50  = ta.ema(close, 50)
+ema200 = ta.ema(close, 200)
+[stLine, stDir] = ta.supertrend(3.0, 10)
+[macdL, sigL, histL] = ta.macd(close, 12, 26, 9)
+rsiV = ta.rsi(close, 14)
+[diP, diM, adxV] = ta.dmi(14, 14)
+donch(len) => math.avg(ta.lowest(low, len), ta.highest(high, len))
+tenkan = donch(9)
+kijun  = donch(26)
+spanA  = math.avg(tenkan, kijun)
+spanB  = donch(52)
+cloudTop = math.max(spanA[25], spanB[25])
+cloudBot = math.min(spanA[25], spanB[25])
+rangeHL = ta.highest(high, chopLen) - ta.lowest(low, chopLen)
+chopV = rangeHL > 0 ? 100 * math.log10(math.sum(ta.atr(1), chopLen) / rangeHL) / math.log10(chopLen) : 50.0
+choppy = nz(chopV, 50) > chopMax or nz(adxV, 0) < adxMin
+
+vEma  = ema21 > ema50 ? 1 : -1
+v200  = close > ema200 ? 1 : -1
+vSt   = stDir < 0 ? 1 : -1
+vMacd = histL > 0 ? 1 : -1
+vRsi  = rsiV > 50 ? 1 : -1
+vDmi  = diP > diM ? 1 : -1
+vIchi = close > cloudTop ? 1 : close < cloudBot ? -1 : 0
+cnt(v, s) => v == s ? 1 : 0
+upVotes = cnt(vEma, 1) + cnt(v200, 1) + cnt(vSt, 1) + cnt(vMacd, 1) + cnt(vRsi, 1) + cnt(vDmi, 1) + cnt(vIchi, 1)
+dnVotes = cnt(vEma, -1) + cnt(v200, -1) + cnt(vSt, -1) + cnt(vMacd, -1) + cnt(vRsi, -1) + cnt(vDmi, -1) + cnt(vIchi, -1)
+
+// ---------------- Higher timeframes (closed candles only, no repaint) ----------------
+chartSec = timeframe.in_seconds()
+autoTf1 = chartSec <= 900 ? "60" : chartSec <= 3600 ? "240" : chartSec <= 14400 ? "D" : "W"
+autoTf2 = chartSec <= 900 ? "240" : chartSec <= 3600 ? "D" : chartSec <= 14400 ? "W" : "M"
+tf1 = tfMode == "Auto" ? autoTf1 : tf1In
+tf2 = tfMode == "Auto" ? autoTf2 : tf2In
+htfTrend() =>
+    e1 = ta.ema(close, 21)
+    e2 = ta.ema(close, 50)
+    [s, d] = ta.supertrend(3.0, 10)
+    t = e1 > e2 and d < 0 ? 1 : e1 < e2 and d > 0 ? -1 : 0
+    t[1]
+t1 = nz(request.security(syminfo.tickerid, tf1, htfTrend(), lookahead = barmerge.lookahead_on), 0)
+t2 = nz(request.security(syminfo.tickerid, tf2, htfTrend(), lookahead = barmerge.lookahead_on), 0)
+mtfUp = htfRule == "Both agree" ? (t1 == 1 and t2 == 1) : htfRule == "HTF 1 only" ? t1 == 1 : (t1 == 1 and t2 != -1)
+mtfDn = htfRule == "Both agree" ? (t1 == -1 and t2 == -1) : htfRule == "HTF 1 only" ? t1 == -1 : (t1 == -1 and t2 != 1)
+
+// ---------------- Entry setups ----------------
+hiPrev = ta.highest(high, brkLen)[1]
+loPrev = ta.lowest(low, brkLen)[1]
+hiRe = ta.highest(high, reLen)[1]
+loRe = ta.lowest(low, reLen)[1]
+candle = high - low
+bodyL = not useBody or (close > open and close - open >= bodyMin * candle)
+bodyS = not useBody or (close < open and open - close >= bodyMin * candle)
+brkL = not useBreak or close > hiPrev
+brkS = not useBreak or close < loPrev
+calmOk = not useChop or not choppy
+baseL = bullish and upVotes >= minVotes and mtfUp and calmOk and bodyL
+baseS = not bullish and dnVotes >= minVotes and mtfDn and calmOk and bodyS
+longSetup  = baseL and brkL and barsInLeg <= maxLate
+shortSetup = baseS and brkS and barsInLeg <= maxLate
+
+// ---------------- Trade state (closed candles only) ----------------
+var int pos = 0
+var int tradedLeg = -1
+var int reLeg = -1
+var int reCount = 0
+var bool pulled = false
+var bool stretched = false
+var float entryPx = na
+if legId != reLeg
+    reLeg := legId
+    reCount := 0
+    pulled := false
+buySig = false
+sellSig = false
+buyRe = false
+sellRe = false
+buyClose = false
+sellClose = false
+float closedPnl = na
+upWick = high - math.max(open, close)
+dnWick = math.min(open, close) - low
+rejTop = close < open and (close < low[1] or upWick >= 0.5 * candle)
+rejBot = close > open and (close > high[1] or dnWick >= 0.5 * candle)
+if barstate.isconfirmed
+    if pos == 1
+        if high - ema21 >= extAtr * atrV or rsiV >= rsiOB
+            stretched := true
+        if not bullish or (exitHtf and t1 == -1) or (useEarly and stretched and rejTop)
+            buyClose := true
+            closedPnl := close - entryPx
+            pos := 0
+            pulled := false
+    else if pos == -1
+        if ema21 - low >= extAtr * atrV or rsiV <= rsiOS
+            stretched := true
+        if bullish or (exitHtf and t1 == 1) or (useEarly and stretched and rejBot)
+            sellClose := true
+            closedPnl := entryPx - close
+            pos := 0
+            pulled := false
+    if pos == 0
+        if bullish and low <= ema21 + pullAtr * atrV
+            pulled := true
+        if not bullish and high >= ema21 - pullAtr * atrV
+            pulled := true
+        reOk = useRe and reCount < maxRe and (tradedLeg == legId or barsInLeg > maxLate) and (not rePull or pulled)
+        if tradedLeg != legId and longSetup
+            buySig := true
+        else if tradedLeg != legId and shortSetup
+            sellSig := true
+        else if reOk and baseL and close > hiRe
+            buyRe := true
+        else if reOk and baseS and close < loRe
+            sellRe := true
+        if buySig or sellSig or buyRe or sellRe
+            pos := buySig or buyRe ? 1 : -1
+            if buyRe or sellRe
+                reCount += 1
+            tradedLeg := legId
+            stretched := false
+            pulled := false
+            entryPx := close
+
+grpV = "7. Display"
+showPanel = input.bool(true, "Show panel", group = grpV)
+showEma   = input.bool(true, "Show EMA 200", group = grpV)
+showChop  = input.bool(true, "Grey background in choppy market", group = grpV)
+
+// ---------------- Running stats on this chart ----------------
+var int nTrades = 0
+var int nWins = 0
+var float sumPts = 0.0
+if not na(closedPnl)
+    nTrades += 1
+    nWins += closedPnl > 0 ? 1 : 0
+    sumPts += closedPnl
+
+// ---------------- Drawing ----------------
+plot(trail, "TWS line", color = color.new(bullish ? buyColor : sellColor, 10), linewidth = 2)
+plot(showEma ? ema200 : na, "EMA 200", color = color.new(color.orange, 30), linewidth = 1)
+bgcolor(showChop and choppy ? color.new(color.gray, 85) : na, title = "Choppy market")
+if buyClose or sellClose
+    label.new(bar_index, buyClose ? high : low, (buyClose ? "Buy close\n" : "Sell close\n") + (closedPnl >= 0 ? "+" : "") + str.tostring(closedPnl, "#.##"), style = buyClose ? label.style_label_down : label.style_label_up, color = closeColor, textcolor = color.white, size = size.small)
+if buySig or buyRe
+    label.new(bar_index, sellClose ? low - atrV : low, (buyRe ? "Buy+" : "Buy") + "\n" + str.tostring(upVotes) + "/7", style = label.style_label_up, color = buyColor, textcolor = color.white, size = size.small)
+if sellSig or sellRe
+    label.new(bar_index, buyClose ? high + atrV : high, (sellRe ? "Sell+" : "Sell") + "\n" + str.tostring(dnVotes) + "/7", style = label.style_label_down, color = sellColor, textcolor = color.white, size = size.small)
+
+var table pnl = table.new(position.top_right, 2, 15, border_width = 1)
+cellV(r, name, v) =>
+    table.cell(pnl, 0, r, name, text_color = color.white, bgcolor = color.new(color.black, 25), text_size = size.small)
+    table.cell(pnl, 1, r, v == 1 ? "UP" : v == -1 ? "DOWN" : "-", text_color = color.white, bgcolor = v == 1 ? buyColor : v == -1 ? sellColor : color.gray, text_size = size.small)
+cellT(r, name, txt) =>
+    table.cell(pnl, 0, r, name, text_color = color.white, bgcolor = color.new(color.black, 25), text_size = size.small)
+    table.cell(pnl, 1, r, txt, text_color = color.white, bgcolor = color.new(color.black, 25), text_size = size.small)
+if showPanel and barstate.islast
+    cellV(0, "TWS line", bullish ? 1 : -1)
+    cellV(1, "EMA 21/50", vEma)
+    cellV(2, "EMA 200", v200)
+    cellV(3, "Supertrend", vSt)
+    cellV(4, "MACD", vMacd)
+    cellV(5, "RSI", vRsi)
+    cellV(6, "DMI", vDmi)
+    cellV(7, "Ichimoku", vIchi)
+    cellV(8, "HTF " + tf1, t1)
+    cellV(9, "HTF " + tf2, t2)
+    table.cell(pnl, 0, 10, "Market", text_color = color.white, bgcolor = color.new(color.black, 25), text_size = size.small)
+    table.cell(pnl, 1, 10, choppy ? "CHOPPY" : "TREND", text_color = color.white, bgcolor = choppy ? color.gray : color.blue, text_size = size.small)
+    cellT(11, "Votes up/down", str.tostring(upVotes) + " / " + str.tostring(dnVotes))
+    cellV(12, "Trade", pos)
+    cellT(13, "Open points", pos == 0 or na(entryPx) ? "-" : str.tostring(pos == 1 ? close - entryPx : entryPx - close, "#.##"))
+    cellT(14, "History", str.tostring(nTrades) + " trades, " + (nTrades > 0 ? str.tostring(100.0 * nWins / nTrades, "#") : "0") + "% win, " + str.tostring(sumPts, "#.#") + " pts")
+
+alertcondition(buySig or buyRe, "TWS Sniper X Buy", "TWS Sniper X BUY {{ticker}} at {{close}}")
+alertcondition(sellSig or sellRe, "TWS Sniper X Sell", "TWS Sniper X SELL {{ticker}} at {{close}}")
+alertcondition(buyClose, "TWS Sniper X Buy close", "TWS Sniper X BUY CLOSE {{ticker}} at {{close}}")
+alertcondition(sellClose, "TWS Sniper X Sell close", "TWS Sniper X SELL CLOSE {{ticker}} at {{close}}")
+alertcondition(buySig or buyRe or sellSig or sellRe or buyClose or sellClose, "TWS Sniper X Any", "TWS Sniper X signal {{ticker}} at {{close}}")
