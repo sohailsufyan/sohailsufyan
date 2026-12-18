@@ -1,0 +1,90 @@
+//@version=6
+// CME Footprint + Order Flow (real exchange volume)
+// Use on a CME chart: COMEX:GC1! (gold) or CME:BTC1! (bitcoin).
+// Needs a TradingView Premium/Ultimate plan (request.footprint) and, for live
+// data, the CME real-time data add-on (otherwise CME data is delayed).
+// Shows: bid x ask (sell x buy) volume per row, diagonal imbalances, bar POC,
+// VAH/VAL, bar delta, session CVD, stacked-imbalance alerts.
+indicator("CME Footprint + Order Flow", overlay = true, max_labels_count = 500, max_boxes_count = 500)
+
+ticksPerRow = input.int(10, "Ticks per row", minval = 1, tooltip = "GC tick = 0.10, so 10 = $1 per row. BTC1! tick = 5, so 10 = $50.")
+barsToShow  = input.int(6, "Footprint on last N bars", minval = 1, maxval = 30)
+imbPct      = input.float(300, "Imbalance %", minval = 100)
+stackN      = input.int(3, "Stacked imbalance rows for alert", minval = 2)
+showText    = input.bool(true, "Show sell x buy numbers")
+txtSize     = input.string(size.tiny, "Text size", options = [size.tiny, size.small, size.normal])
+
+fp = request.footprint(ticksPerRow, 70, imbPct)
+
+// Session cumulative delta
+var float cvd = 0.0
+if session.isfirstbar
+    cvd := 0.0
+barDelta = not na(fp) ? footprint.delta(fp) : na
+if not na(barDelta)
+    cvd += barDelta
+
+fmt(float v) =>
+    v >= 1000 ? str.tostring(v / 1000, "#.#") + "k" : str.tostring(v, "#")
+
+bool showBar = last_bar_index - bar_index < barsToShow
+int stackBuy = 0
+int stackSell = 0
+int maxStackBuy = 0
+int maxStackSell = 0
+
+if not na(fp)
+    rows = footprint.rows(fp)
+    poc  = footprint.poc(fp)
+    for r in rows
+        bi = volume_row.has_buy_imbalance(r)
+        si = volume_row.has_sell_imbalance(r)
+        stackBuy  := bi ? stackBuy + 1 : 0
+        stackSell := si ? stackSell + 1 : 0
+        maxStackBuy  := math.max(maxStackBuy, stackBuy)
+        maxStackSell := math.max(maxStackSell, stackSell)
+        if showBar and showText
+            mid = (volume_row.up_price(r) + volume_row.down_price(r)) / 2
+            col = bi ? color.lime : si ? color.red : color.gray
+            label.new(bar_index, mid, fmt(volume_row.sell_volume(r)) + " x " + fmt(volume_row.buy_volume(r)),
+                 style = label.style_none, textcolor = col, size = txtSize)
+    if showBar
+        box.new(bar_index - 1, volume_row.up_price(poc), bar_index + 1, volume_row.down_price(poc),
+             border_color = color.yellow, bgcolor = color.new(color.yellow, 85))
+        d = footprint.delta(fp)
+        label.new(bar_index, low, "D " + (d >= 0 ? "+" : "") + fmt(d), style = label.style_label_up,
+             color = color.new(d >= 0 ? color.green : color.red, 20), textcolor = color.white, size = size.tiny)
+
+pocPrice = not na(fp) ? (volume_row.up_price(footprint.poc(fp)) + volume_row.down_price(footprint.poc(fp))) / 2 : na
+vahPrice = not na(fp) ? volume_row.up_price(footprint.vah(fp)) : na
+valPrice = not na(fp) ? volume_row.down_price(footprint.val(fp)) : na
+plot(pocPrice, "Bar POC", color.yellow, 2, plot.style_circles)
+plot(vahPrice, "Bar VAH", color.new(color.gray, 30), 1, plot.style_stepline)
+plot(valPrice, "Bar VAL", color.new(color.gray, 30), 1, plot.style_stepline)
+
+buyV  = not na(fp) ? footprint.buy_volume(fp) : na
+sellV = not na(fp) ? footprint.sell_volume(fp) : na
+buyPct = (buyV + sellV) > 0 ? 100 * buyV / (buyV + sellV) : na
+
+var table t = table.new(position.top_right, 2, 5, bgcolor = color.new(color.black, 20), border_width = 1)
+if barstate.islast
+    table.cell(t, 0, 0, "CME Order Flow", text_color = color.aqua)
+    table.cell(t, 1, 0, syminfo.ticker, text_color = color.aqua)
+    table.cell(t, 0, 1, "Bar delta", text_color = color.white)
+    table.cell(t, 1, 1, na(barDelta) ? "-" : fmt(barDelta), text_color = barDelta >= 0 ? color.lime : color.red)
+    table.cell(t, 0, 2, "Session CVD", text_color = color.white)
+    table.cell(t, 1, 2, fmt(cvd), text_color = cvd >= 0 ? color.lime : color.red)
+    table.cell(t, 0, 3, "Buy %", text_color = color.white)
+    table.cell(t, 1, 3, na(buyPct) ? "-" : str.tostring(buyPct, "#") + "%", text_color = color.white)
+    table.cell(t, 0, 4, "Bar POC", text_color = color.white)
+    table.cell(t, 1, 4, na(pocPrice) ? "-" : str.tostring(pocPrice, format.mintick), text_color = color.yellow)
+
+stackedBuy  = maxStackBuy >= stackN
+stackedSell = maxStackSell >= stackN
+plotshape(stackedBuy,  "Stacked buy imbalance",  shape.triangleup,   location.belowbar, color.lime, size = size.tiny)
+plotshape(stackedSell, "Stacked sell imbalance", shape.triangledown, location.abovebar, color.red,  size = size.tiny)
+
+alertcondition(stackedBuy,  "Stacked BUY imbalance",  "CME stacked buy imbalance on {{ticker}} at {{close}}")
+alertcondition(stackedSell, "Stacked SELL imbalance", "CME stacked sell imbalance on {{ticker}} at {{close}}")
+avgAbsDelta = ta.sma(math.abs(nz(barDelta)), 50)
+alertcondition(not na(barDelta) and math.abs(barDelta) > avgAbsDelta * 3, "Big delta bar", "CME big delta bar on {{ticker}}")

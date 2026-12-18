@@ -11,6 +11,9 @@
 //|   v18.27: Order Flow suite: footprint, tick volume profile,      |
 //|           liquidity heatmap (Binance / DOM), big-trade bubbles,  |
 //|           estimated stop-liquidity (BSL/SSL) map                 |
+//|   v18.28: News & Macro: calendar blackout + US data (IST), Fed,  |
+//|           DXY, President/Fed/Gold/BTC headlines, BTC futures     |
+//|           (funding, OI, L/S, taker), whales, Fear & Greed        |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
 //|   2. Exact Math-Based Hedge Sizing (No Blind Martingale)         |
 //|   3. Anti-Whipsaw Structure Hedge + Choppy Zone Auto-Expansion   |
@@ -139,6 +142,10 @@ input bool               InpShowHUD              = true  ; // Show On-Chart Quan
 input bool               InpShowOrderFlow        = true  ; // Footprint + Volume Profile + Liquidity Heatmap
 input bool               InpUseBinanceCrypto     = true  ; // Crypto: real order book + trades from Binance (WebRequest)
 
+input group "=== 7. NEWS & MACRO ==="
+input bool               InpUseNewsFilter        = true  ; // Pause new entries around high-impact news & shock headlines
+input bool               InpUseMacroBias         = true  ; // Block entries against strong Dollar/DXY/Fed/crypto bias
+
 //+------------------------------------------------------------------+
 //| FIXED SETTINGS (not shown as inputs; edit here only if needed)   |
 //+------------------------------------------------------------------+
@@ -156,6 +163,17 @@ const double OF_BIG_TRADE_X   = 20.0;       // big trade = this x average trade 
 const int    OF_BUBBLES_MAX   = 60;
 const string OF_HOST1         = "https://data-api.binance.vision";
 const string OF_HOST2         = "https://api.binance.com";
+
+// v18.28 News & macro settings
+#define MX_LIST_MAX 8
+#define MX_HEAD_MAX 12
+const int    MX_NEWS_BEFORE_MIN    = 15;     // blackout minutes before a high-impact event
+const int    MX_NEWS_AFTER_MIN     = 15;     // blackout minutes after
+const int    MX_HEADLINE_BLOCK_MIN = 15;     // pause after a shock headline
+const double MX_BIAS_BLOCK         = 0.50;   // block entries when bias against trade >= this
+const bool   MX_POPUP_ALERTS       = true;   // MT5 alert window for big news
+const bool   MX_PUSH_ALERTS        = true;   // phone push (if MetaQuotes ID is set)
+const string MX_FAPI               = "https://fapi.binance.com";
 
 const double ATR_STEP_MULT_SCALP  = 0.80;  // Recovery step = 0.80 x ATR (scalp)
 const double ATR_STEP_MULT_SWING  = 1.60;  // Recovery step = 1.60 x ATR (swing)
@@ -374,6 +392,38 @@ int         gOfLiqN = 0;
 double      gOfNearBSL = 0.0, gOfNearSSL = 0.0;
 int         gTimerSec = 0;
 
+//--- v18.28 News & Macro state ---
+string      gMxWarned = "";
+bool        gMxNewsBlock = false, gMxBlock = false;
+string      gMxNewsWhy = "", gMxBlockWhy = "", gMxNextEvent = "", gMxHeadline = "";
+double      gMxCalUsd = 0.0, gMxUsdBias = 0.0, gMxSymBias = 0.0, gMxHeadUsd = 0.0, gMxHeadUsdAcc = 0.0, gMxHeadSym = 0.0;
+int         gMxCalRuns = 0, gMxHeadScans = 0;
+ulong       gMxLastRelId = 0;
+datetime    gMxUpT[MX_LIST_MAX];
+string      gMxUpS[MX_LIST_MAX];
+int         gMxUpN = 0;
+datetime    gMxRelT[MX_LIST_MAX];
+string      gMxRelS[MX_LIST_MAX];
+int         gMxRelN = 0;
+int         gMxFedStance = 0;
+double      gMxFedRate = 0.0;
+datetime    gMxFedLastT = 0, gMxFedNextT = 0;
+string      gMxDxySym = "";
+string      gMxComp[6];
+double      gMxCompW[6];
+int         gMxCompN = 0;
+double      gMxDxyScore = 0.0, gMxDxyChg4h = 0.0, gMxDxyChg24h = 0.0;
+string      gMxHeadTitle[MX_HEAD_MAX];
+string      gMxHeadTag[MX_HEAD_MAX];
+datetime    gMxHeadTime[MX_HEAD_MAX];
+double      gMxHeadBias[MX_HEAD_MAX];
+int         gMxHeadN = 0;
+datetime    gMxHeadBlockFrom = 0;
+double      gMxFunding = 0.0, gMxOiChg = 0.0, gMxLsRatio = 0.0, gMxTaker = 0.0, gMxWhaleNet = 0.0, gMxCryptoScore = 0.0;
+datetime    gMxCryptoTime = 0;
+int         gMxFng = 0;
+string      gMxFngTxt = "";
+
 //--- Forward Declarations ---
 void   CloseBasketSafe(BasketState &st, string reason);
 void   SaveCoreStateGV();
@@ -387,6 +437,54 @@ void   UpdateTopSetupLabel();
 void   UpdatePanel(bool force = false);
 void   DrawSignalArrow(string tag, int dir, double price);
 double CalcFastAtr(ENUM_TIMEFRAMES tf, int period);
+double OfTickVol(const MqlTick &tk);
+int OfTickSide(const MqlTick &tk, double &prevMid, int &lastSide);
+string OfFmtVol(double v);
+color OfBlend(color c1, color c2, double t);
+void OfRect(string nm, datetime t1, double p1, datetime t2, double p2, color clr, bool fill);
+void OfText(string nm, datetime t, double p, string txt, color clr, int fs, ENUM_ANCHOR_POINT anc);
+double OfTickSize();
+void OfDrawFootprint();
+void OfUpdateProfile();
+void OfDrawProfile(int lo, int hi, int poc, int vaDn, int vaUp);
+string OfBinanceSymbol();
+bool OfHttpGet(string path, string &out);
+int OfParseLevels(const string &js, string key, double &px[], double &qty[]);
+string OfJsonStr(const string &o, string k);
+string OfJsonRaw(const string &o, string k);
+void OfFeedBook(const double &px[], const double &qty[], const int &side[], int n);
+bool OfFetchBinanceBook();
+bool OfFetchBrokerBook();
+bool OfFetchBinanceTrades();
+void OfDrawHeat();
+void OfAddLiq(double price, double w, int side);
+void OfCollectSwings(ENUM_TIMEFRAMES tf, int lookback, double wt);
+void OfDrawLiquidityEst();
+void OfOnTimer(int sec);
+bool MxHttpGet(string url, string &out);
+string MxIst(datetime srv, bool withDate = false);
+string MxVal(long v, int digits);
+void MxUpdateCalendar();
+void MxNotify(string msg);
+void MxUpdateFed();
+string MxSuffix();
+bool MxSymReady(string s);
+void MxInitDxy();
+double MxDxyLogChange(int bars);
+void MxUpdateDxy();
+datetime MxParseRssDate(string d);
+bool MxHasAny(const string &t, const string &words[]);
+string MxXmlUnescape(string t);
+string MxClassify(const string &low, bool &block, double &bias);
+void MxScanHeadlines(string query);
+string MxJsonVal(const string &js, string key);
+string MxJsonLast(const string &js, string key);
+void MxUpdateCryptoDerivs();
+void MxUpdateFearGreed();
+void MxCombine();
+bool MxBlocksEntry(int dir);
+void MxOnTimer(int sec);
+void MxDrawPanel();
 
 //+------------------------------------------------------------------+
 //| HELPERS: AUTO-FILLING, LOT NORMALIZATION, MARGIN, SPREAD         |
@@ -2392,6 +2490,7 @@ void ManageDynamicPartialPruning(BasketState &st)
 void TryOpenCompanionSwing(int dir, string tag)
 {
    if(!InpEnableSwingEngine || !InpScalpPlusSwingDual || gTradingPaused || !IsTradeExecutionAllowed()) return;
+   if(MxBlocksEntry(dir)) return; // v18.28
    BasketInfo sw;
    GetBasketInfo(InpMagicSwing, sw);
    if(sw.totalCount > 0) return;
@@ -2486,7 +2585,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
    {
       int domDir = (b.buyLots >= b.sellLots) ? 1 : -1;
       bool strongDir = (gHmmState == HMM_TRENDING && ((domDir > 0 && gMtfBullCount >= 7) || (domDir < 0 && gMtfBearCount >= 7)));
-      if(strongDir && !gTradingPaused && IsTradeExecutionAllowed() && IsSpreadAcceptable())
+      if(strongDir && !gTradingPaused && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
       {
          double pyrLot = NormalizeLot(CalcBaseLot(st.isScalp) * 0.50, false);
          ENUM_ORDER_TYPE oType = (domDir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
@@ -2636,6 +2735,7 @@ void ManageSmartRecovery(BasketState &st)
    }
 
    if(wantDir == 0) return;
+   if(!isHedge && gMxBlock) { st.statusText = "DCA PAUSED: NEWS"; return; } // v18.28: hedges/locks still allowed
 
    double nextLot = 0.0;
    if(isHedge)
@@ -2773,6 +2873,7 @@ void ExecuteScalpEntry()
    }
 
    if(dir == 0) return;
+   if(MxBlocksEntry(dir)) { gScalp.statusText = "NEWS/MACRO BLOCK"; return; } // v18.28
 
    // Live Volume, VWAP, Tick Tape & L2 DOM Protection Filters
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
@@ -2845,6 +2946,7 @@ void ExecuteSwingEntry()
    string tag = "";
    int dir = EvaluateBayesianSwing(tag);
    if(dir == 0) return;
+   if(MxBlocksEntry(dir)) { gSwing.statusText = "NEWS/MACRO BLOCK"; return; } // v18.28
 
    double lot = CalcBaseLot(false);
    ENUM_ORDER_TYPE oType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
@@ -3874,6 +3976,634 @@ void OfOnTimer(int sec)
 }
 
 //+------------------------------------------------------------------+
+//| v18.28 MACRO / NEWS / SENTIMENT SUITE                            |
+//|  1) MT5 economic calendar: HIGH-impact USD events (CPI, NFP,     |
+//|     FOMC, Powell / President speeches when listed) and rate      |
+//|     decisions of EUR, GBP, JPY, CNY -> entry blackout window.    |
+//|  2) Released data surprise (calendar impact on the currency):    |
+//|     USD positive -> dollar strong; EUR/GBP/JPY positive -> weak. |
+//|  3) Fed stance: last US rate decision HIKE / CUT / HOLD, next    |
+//|     decision date.                                               |
+//|  4) DXY: broker symbol if it exists, else synthetic from EURUSD, |
+//|     USDJPY, GBPUSD, USDCAD, USDSEK, USDCHF (ICE weights).        |
+//|  5) Headlines (Google News RSS, free): Trump / Fed / war /       |
+//|     tariff / crypto shocks -> short entry blackout, dollar       |
+//|     tone words -> small bias.                                    |
+//|  6) Crypto derivatives (Binance Futures, free; the same core     |
+//|     data CoinGlass shows): funding, open interest change,        |
+//|     long/short ratio, taker buy/sell ratio, whale prints.        |
+//|  7) Crypto Fear & Greed index (alternative.me) - display only.   |
+//| Bias: + favours BUY of this symbol, - favours SELL. Gold and BTC |
+//| use the dollar inversely. Used only as a FILTER, never to open.  |
+//| Live only: the calendar and WebRequest do not run in the tester. |
+//+------------------------------------------------------------------+
+
+double MxClamp(double v, double lo, double hi) { return (v < lo) ? lo : ((v > hi) ? hi : v); }
+
+bool MxHttpGet(string url, string &out)
+{
+   char data[], res[];
+   string rh;
+   ResetLastError();
+   int code = WebRequest("GET", url, "User-Agent: Mozilla/5.0\r\n", 4000, data, res, rh);
+   if(code == 200)
+   {
+      out = CharArrayToString(res, 0, WHOLE_ARRAY, CP_UTF8);
+      return true;
+   }
+   string host = url;
+   int p = StringFind(host, "/", 8);
+   if(p > 0) host = StringSubstr(host, 0, p);
+   if(StringFind(gMxWarned, host) < 0)
+   {
+      gMxWarned += host + ";";
+      Print("MACRO: WebRequest to ", host, " failed (code ", code, ", err ", GetLastError(),
+            "). Add it in Tools > Options > Expert Advisors > Allow WebRequest.");
+   }
+   return false;
+}
+
+//--- time helpers ------------------------------------------------------
+long MxSrvOffset() { return (long)MathRound((double)(TimeTradeServer() - TimeGMT()) / 900.0) * 900; }
+// server time -> "HH:MM IST" (IST = GMT + 5:30)
+string MxIst(datetime srv, bool withDate = false)
+{
+   datetime ist = (datetime)((long)srv - MxSrvOffset() + 19800);
+   return TimeToString(ist, withDate ? (TIME_DATE | TIME_MINUTES) : TIME_MINUTES) + " IST";
+}
+
+string MxVal(long v, int digits)
+{
+   if(v == LONG_MIN) return "-";
+   return DoubleToString(v / 1000000.0, MathMax(0, MathMin(4, digits)));
+}
+
+//--- 1-3) Economic calendar ---------------------------------------
+void MxUpdateCalendar()
+{
+   datetime now = TimeTradeServer();
+   gMxNewsBlock = false;
+   gMxCalUsd = 0.0;
+   gMxUpN = 0;
+   gMxRelN = 0;
+   string cur[5] = {"USD", "EUR", "GBP", "JPY", "CNY"};
+   double usdSign[5] = {1.0, -0.576, -0.119, -0.136, -0.10};   // effect on the dollar
+
+   for(int c = 0; c < 5; c++)
+   {
+      MqlCalendarValue v[];
+      int got = CalendarValueHistory(v, now - 6 * 3600, now + 2 * 86400, NULL, cur[c]);
+      for(int i = 0; i < got; i++)
+      {
+         MqlCalendarEvent ev;
+         if(!CalendarEventById(v[i].event_id, ev)) continue;
+         string nm = ev.name;
+         string low = nm;
+         StringToLower(low);
+         bool isRate   = (StringFind(low, "interest rate") >= 0 || StringFind(low, "rate decision") >= 0);
+         bool isSpeech = (StringFind(low, "speech") >= 0 || StringFind(low, "speaks") >= 0 || StringFind(low, "testimony") >= 0);
+         bool high     = (ev.importance == CALENDAR_IMPORTANCE_HIGH);
+         bool mod      = (ev.importance == CALENDAR_IMPORTANCE_MODERATE);
+
+         // Blackout: every HIGH USD event (incl. Fed / President speeches) and rate decisions of the majors.
+         bool blocks = (c == 0 && (high || (isSpeech && mod))) || isRate;
+         if(blocks)
+         {
+            if(now >= v[i].time - MX_NEWS_BEFORE_MIN * 60 && now <= v[i].time + MX_NEWS_AFTER_MIN * 60)
+            {
+               gMxNewsBlock = true;
+               gMxNewsWhy = cur[c] + " " + MxIst(v[i].time) + " " + StringSubstr(nm, 0, 30);
+            }
+            // upcoming list (IST)
+            if(v[i].time > now && gMxUpN < MX_LIST_MAX)
+            {
+               gMxUpT[gMxUpN] = v[i].time;
+               gMxUpS[gMxUpN] = cur[c] + " " + StringSubstr(nm, 0, 34) +
+                                (v[i].forecast_value != LONG_MIN ? "  F:" + MxVal(v[i].forecast_value, ev.digits) : "");
+               gMxUpN++;
+            }
+         }
+
+         // Released big US data: actual vs forecast (last 6 h)
+         if(c == 0 && (high || mod) && v[i].time <= now && v[i].actual_value != LONG_MIN && gMxRelN < MX_LIST_MAX)
+         {
+            string tag = "";
+            if(v[i].impact_type == CALENDAR_IMPACT_POSITIVE) tag = " USD+";
+            else if(v[i].impact_type == CALENDAR_IMPACT_NEGATIVE) tag = " USD-";
+            gMxRelT[gMxRelN] = v[i].time;
+            gMxRelS[gMxRelN] = StringSubstr(nm, 0, 30) + "  A:" + MxVal(v[i].actual_value, ev.digits) +
+                               " F:" + MxVal(v[i].forecast_value, ev.digits) + " P:" + MxVal(v[i].prev_value, ev.digits) + tag;
+            gMxRelN++;
+            if(v[i].id != 0 && v[i].id > gMxLastRelId && high)
+            {
+               gMxLastRelId = v[i].id;
+               if(gMxCalRuns > 0) MxNotify("US DATA " + MxIst(v[i].time) + ": " + gMxRelS[gMxRelN - 1]);
+            }
+         }
+
+         // Surprise of released numbers (last 6 h), decays with age.
+         if(v[i].time <= now && (high || mod) && v[i].actual_value != LONG_MIN)
+         {
+            double s = 0.0;
+            if(v[i].impact_type == CALENDAR_IMPACT_POSITIVE) s = 1.0;
+            else if(v[i].impact_type == CALENDAR_IMPACT_NEGATIVE) s = -1.0;
+            if(s != 0.0)
+            {
+               double age = (double)(now - v[i].time) / 3600.0;
+               double w = (high ? 1.0 : 0.4) * MathMax(0.0, 1.0 - age / 6.0);
+               gMxCalUsd += s * w * usdSign[c];
+            }
+         }
+      }
+   }
+   gMxCalUsd = MxClamp(gMxCalUsd / 2.0, -1.0, 1.0);
+   gMxCalRuns++;
+
+   // sort upcoming by time (ascending), released by time (newest first)
+   for(int x = 0; x < gMxUpN - 1; x++)
+      for(int y = x + 1; y < gMxUpN; y++)
+         if(gMxUpT[y] < gMxUpT[x])
+         { datetime tt = gMxUpT[x]; gMxUpT[x] = gMxUpT[y]; gMxUpT[y] = tt; string ts = gMxUpS[x]; gMxUpS[x] = gMxUpS[y]; gMxUpS[y] = ts; }
+   for(int x = 0; x < gMxRelN - 1; x++)
+      for(int y = x + 1; y < gMxRelN; y++)
+         if(gMxRelT[y] > gMxRelT[x])
+         { datetime tt = gMxRelT[x]; gMxRelT[x] = gMxRelT[y]; gMxRelT[y] = tt; string ts = gMxRelS[x]; gMxRelS[x] = gMxRelS[y]; gMxRelS[y] = ts; }
+   gMxNextEvent = (gMxUpN > 0) ? (MxIst(gMxUpT[0]) + " " + gMxUpS[0]) : "";
+}
+
+void MxNotify(string msg)
+{
+   if(MQLInfoInteger(MQL_TESTER) != 0) return;
+   Print("NEWS: ", msg);
+   if(MX_POPUP_ALERTS) Alert(_Symbol, " NEWS: ", msg);
+   if(MX_PUSH_ALERTS && TerminalInfoInteger(TERMINAL_NOTIFICATIONS_ENABLED)) SendNotification(_Symbol + " " + StringSubstr(msg, 0, 240));
+}
+
+void MxUpdateFed()
+{
+   datetime now = TimeTradeServer();
+   MqlCalendarValue v[];
+   int got = CalendarValueHistory(v, now - 120 * 86400, now + 90 * 86400, "US", "USD");
+   datetime lastT = 0, nextT = 0;
+   gMxFedStance = 0;
+   for(int i = 0; i < got; i++)
+   {
+      MqlCalendarEvent ev;
+      if(!CalendarEventById(v[i].event_id, ev)) continue;
+      string low = ev.name;
+      StringToLower(low);
+      if(StringFind(low, "interest rate decision") < 0 && StringFind(low, "fed interest rate") < 0) continue;
+      if(v[i].time <= now && v[i].actual_value != LONG_MIN && v[i].time > lastT)
+      {
+         lastT = v[i].time;
+         double act  = v[i].actual_value / 1000000.0;
+         long   pv   = (v[i].revised_prev_value != LONG_MIN) ? v[i].revised_prev_value : v[i].prev_value;
+         double prev = (pv != LONG_MIN) ? pv / 1000000.0 : act;
+         gMxFedRate = act;
+         gMxFedStance = (act > prev + 1e-6) ? 1 : ((act < prev - 1e-6) ? -1 : 0);
+         gMxFedLastT = v[i].time;
+      }
+      if(v[i].time > now && (nextT == 0 || v[i].time < nextT)) nextT = v[i].time;
+   }
+   gMxFedNextT = nextT;
+}
+
+//--- 4) DXY ---------------------------------------------------------
+string MxSuffix()
+{
+   string s = _Symbol;
+   return (StringLen(s) > 6) ? StringSubstr(s, 6) : "";
+}
+
+bool MxSymReady(string s)
+{
+   if(!SymbolSelect(s, true)) return false;
+   return (iBars(s, PERIOD_H1) > 30);
+}
+
+void MxInitDxy()
+{
+   gMxDxySym = "";
+   string sfx = MxSuffix();
+   string cands[6] = {"DXY", "USDX", "DX", "USDIDX", "DXY.cash", "USDINDEX"};
+   for(int i = 0; i < 6; i++)
+   {
+      if(MxSymReady(cands[i]))       { gMxDxySym = cands[i]; break; }
+      if(sfx != "" && MxSymReady(cands[i] + sfx)) { gMxDxySym = cands[i] + sfx; break; }
+   }
+   string base[6] = {"EURUSD", "USDJPY", "GBPUSD", "USDCAD", "USDSEK", "USDCHF"};
+   double wts[6]  = {-0.576, 0.136, -0.119, 0.091, 0.042, 0.036};
+   gMxCompN = 0;
+   for(int i = 0; i < 6; i++)
+   {
+      string s = base[i] + sfx;
+      if(!MxSymReady(s)) { s = base[i]; if(!MxSymReady(s)) continue; }
+      gMxComp[gMxCompN] = s;
+      gMxCompW[gMxCompN] = wts[i];
+      gMxCompN++;
+   }
+}
+
+// ln(DXY_now / DXY_then) over 'bars' H1 bars.
+double MxDxyLogChange(int bars)
+{
+   if(gMxDxySym != "")
+   {
+      double a = iClose(gMxDxySym, PERIOD_H1, 0), b = iClose(gMxDxySym, PERIOD_H1, bars);
+      return (a > 0.0 && b > 0.0) ? MathLog(a / b) : 0.0;
+   }
+   double sum = 0.0, wsum = 0.0;
+   for(int i = 0; i < gMxCompN; i++)
+   {
+      double a = iClose(gMxComp[i], PERIOD_H1, 0), b = iClose(gMxComp[i], PERIOD_H1, bars);
+      if(a <= 0.0 || b <= 0.0) continue;
+      sum  += gMxCompW[i] * MathLog(a / b);
+      wsum += MathAbs(gMxCompW[i]);
+   }
+   if(wsum <= 0.0) return 0.0;
+   return sum / wsum;  // normalised when some legs are missing at the broker
+}
+
+void MxUpdateDxy()
+{
+   if(gMxDxySym == "" && gMxCompN == 0) { gMxDxyScore = 0.0; return; }
+   double c4  = MxDxyLogChange(4);
+   double c24 = MxDxyLogChange(24);
+   gMxDxyChg4h  = c4 * 100.0;
+   gMxDxyChg24h = c24 * 100.0;
+   // 0.25% in 4h or 0.50% in 24h is a strong dollar move
+   gMxDxyScore = MxClamp(0.5 * (c4 / 0.0025) + 0.5 * (c24 / 0.0050), -1.0, 1.0);
+}
+
+//--- 5) Headlines (Google News RSS) -------------------------------
+datetime MxParseRssDate(string d)
+{
+   // "Tue, 17 Dec 2026 14:05:00 GMT"
+   string mon[12] = {"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
+   string p[];
+   if(StringSplit(d, ' ', p) < 5) return 0;
+   int m = 0;
+   for(int i = 0; i < 12; i++) if(p[2] == mon[i]) { m = i + 1; break; }
+   if(m == 0) return 0;
+   string s = p[3] + "." + (m < 10 ? "0" : "") + IntegerToString(m) + "." + p[1] + " " + p[4];
+   datetime gmt = StringToTime(s);
+   long off = (long)MathRound((double)(TimeTradeServer() - TimeGMT()) / 900.0) * 900;
+   return (gmt > 0) ? (datetime)(gmt + off) : 0;
+}
+
+bool MxHasAny(const string &t, const string &words[])
+{
+   for(int i = 0; i < ArraySize(words); i++)
+      if(StringFind(t, words[i]) >= 0) return true;
+   return false;
+}
+
+string MxXmlUnescape(string t)
+{
+   StringReplace(t, "&amp;", "&");
+   StringReplace(t, "&quot;", "\"");
+   StringReplace(t, "&#39;", "'");
+   StringReplace(t, "&apos;", "'");
+   StringReplace(t, "&lt;", "<");
+   StringReplace(t, "&gt;", ">");
+   return t;
+}
+
+// Classifies a headline into the user's three buckets. Returns "" when it is not big news.
+//  USD : US President statements tied to dollar / Fed / rates / tariffs / war, and Fed news
+//  GOLD: central bank buying, gold ETF flows, geopolitics
+//  BTC : ETF flows, big liquidations, regulation, hacks
+// block = true for shock headlines that pause new entries; bias = effect on THIS symbol's buy side.
+string MxClassify(const string &low, bool &block, double &bias)
+{
+   block = false;
+   bias = 0.0;
+   string pres[]   = {"trump", "president", "white house"};
+   string presTop[]= {"dollar", "fed", "powell", "rate", "tariff", "war", "sanction", "china", "trade deal", "missile", "strike", "invasion"};
+   string fed[]    = {"federal reserve", "powell", "fomc", "fed chair", "fed's", "fed ", "rate cut", "rate hike"};
+   string shock[]  = {"tariff", "war", "sanction", "missile", "strike", "invasion", "emergency", "rate cut", "rate hike", "surprise", "fire powell", "attack"};
+   string usdUp[]  = {"dollar rises", "dollar jumps", "dollar gains", "dollar strengthens", "hawkish", "yields rise", "yields jump", "rate hike", "hot inflation"};
+   string usdDn[]  = {"dollar falls", "dollar slides", "dollar drops", "dollar weakens", "dovish", "yields fall", "yields drop", "rate cut", "cooling inflation"};
+   string goldK[]  = {"gold", "bullion"};
+   string goldTop[]= {"central bank", "pboc", "reserve", "etf", "inflow", "outflow", "holdings", "geopolit", "war", "conflict", "safe haven", "safe-haven", "missile", "invasion", "sanction"};
+   string btcK[]   = {"bitcoin", "btc", "crypto"};
+   string btcTop[] = {"etf", "inflow", "outflow", "liquidat", "regulat", "sec ", "lawsuit", "ban", "hack", "exploit", "stolen", "breach", "approval", "reserve"};
+
+   string tag = "";
+   if(MxHasAny(low, pres) && MxHasAny(low, presTop))
+   {
+      tag = "USD/PRES";
+      if(MxHasAny(low, shock)) block = true;
+   }
+   else if(MxHasAny(low, fed))
+   {
+      tag = "FED";
+      if(MxHasAny(low, shock)) block = true;
+   }
+   double usd = 0.0;
+   if(MxHasAny(low, usdUp)) usd += 1.0;
+   if(MxHasAny(low, usdDn)) usd -= 1.0;
+
+   if(tag == "" && MxHasAny(low, goldK) && MxHasAny(low, goldTop))
+   {
+      tag = "GOLD";
+      string geo[] = {"geopolit", "war", "conflict", "missile", "invasion", "sanction"};
+      if(MxHasAny(low, geo) && gIsGold) block = true;
+      string gUp[] = {"buying", "buys", "inflow", "adds", "record", "safe haven", "safe-haven"};
+      string gDn[] = {"outflow", "selling", "sells", "dump"};
+      if(gIsGold) { if(MxHasAny(low, gUp)) bias += 0.5; if(MxHasAny(low, gDn)) bias -= 0.5; }
+   }
+   if(tag == "" && MxHasAny(low, btcK) && MxHasAny(low, btcTop))
+   {
+      tag = "BTC";
+      string bShock[] = {"hack", "exploit", "stolen", "breach", "liquidat", "ban", "lawsuit"};
+      if(MxHasAny(low, bShock) && gIsCrypto) block = true;
+      string bUp[] = {"inflow", "approval", "approved", "reserve", "short squeeze", "shorts liquidated"};
+      string bDn[] = {"outflow", "hack", "exploit", "stolen", "ban", "longs liquidated", "lawsuit"};
+      if(gIsCrypto) { if(MxHasAny(low, bUp)) bias += 0.5; if(MxHasAny(low, bDn)) bias -= 0.5; }
+   }
+   if(tag == "USD/PRES" || tag == "FED")
+   {
+      // dollar tone -> gold/BTC inverse, USD pairs direct
+      if(gIsGold || gIsCrypto) bias -= 0.5 * usd; else bias += 0.5 * usd;
+      gMxHeadUsdAcc += 0.25 * usd;
+   }
+   return tag;
+}
+
+void MxScanHeadlines(string query)
+{
+   string url = "https://news.google.com/rss/search?q=" + query + "+when:2h&hl=en-US&gl=US&ceid=US:en";
+   string xml;
+   if(!MxHttpGet(url, xml)) return;
+
+   datetime now = TimeTradeServer();
+   int pos = 0;
+   while(true)
+   {
+      int a = StringFind(xml, "<item>", pos);
+      if(a < 0) break;
+      int e = StringFind(xml, "</item>", a);
+      if(e < 0) break;
+      string it = StringSubstr(xml, a, e - a);
+      pos = e + 7;
+
+      int t1 = StringFind(it, "<title>"), t2 = StringFind(it, "</title>");
+      int d1 = StringFind(it, "<pubDate>"), d2 = StringFind(it, "</pubDate>");
+      if(t1 < 0 || t2 < 0 || d1 < 0 || d2 < 0) continue;
+      string title = MxXmlUnescape(StringSubstr(it, t1 + 7, t2 - t1 - 7));
+      datetime pt = MxParseRssDate(StringSubstr(it, d1 + 9, d2 - d1 - 9));
+      if(pt <= 0 || now - pt > 2 * 3600 || pt > now + 300) continue;
+      string low = title;
+      StringToLower(low);
+
+      bool blk = false;
+      double bias = 0.0;
+      string tag = MxClassify(low, blk, bias);
+      if(tag == "") continue;
+
+      // de-duplicate by title
+      bool seen = false;
+      for(int k = 0; k < gMxHeadN; k++) if(gMxHeadTitle[k] == title) { seen = true; break; }
+      if(seen) continue;
+
+      // insert newest first, keep MX_HEAD_MAX
+      int n = MathMin(gMxHeadN, MX_HEAD_MAX - 1);
+      for(int k = n; k > 0; k--)
+      {
+         gMxHeadTitle[k] = gMxHeadTitle[k - 1]; gMxHeadTag[k] = gMxHeadTag[k - 1];
+         gMxHeadTime[k] = gMxHeadTime[k - 1];   gMxHeadBias[k] = gMxHeadBias[k - 1];
+      }
+      gMxHeadTitle[0] = title; gMxHeadTag[0] = tag; gMxHeadTime[0] = pt; gMxHeadBias[0] = bias;
+      gMxHeadN = MathMin(gMxHeadN + 1, MX_HEAD_MAX);
+
+      if(blk && now - pt <= MX_HEADLINE_BLOCK_MIN * 60 && pt > gMxHeadBlockFrom)
+      {
+         gMxHeadBlockFrom = pt;
+         gMxHeadline = "[" + tag + "] " + StringSubstr(title, 0, 60);
+      }
+      if(gMxHeadScans >= 4 && now - pt <= 30 * 60) MxNotify("[" + tag + "] " + MxIst(pt) + " " + StringSubstr(title, 0, 120));
+   }
+}
+
+//--- 6) Crypto derivatives (Binance Futures) ----------------------
+string MxJsonVal(const string &js, string key)
+{
+   int i = StringFind(js, "\"" + key + "\":");
+   if(i < 0) return "";
+   i += StringLen(key) + 3;
+   if(StringGetCharacter(js, i) == '"') i++;
+   int j = i, len = StringLen(js);
+   while(j < len)
+   {
+      ushort ch = StringGetCharacter(js, j);
+      if(ch == '"' || ch == ',' || ch == '}') break;
+      j++;
+   }
+   return StringSubstr(js, i, j - i);
+}
+
+// Value of 'key' in the LAST object of a JSON array.
+string MxJsonLast(const string &js, string key)
+{
+   int i = -1, p = 0;
+   while(true)
+   {
+      int f = StringFind(js, "\"" + key + "\":", p);
+      if(f < 0) break;
+      i = f;
+      p = f + 1;
+   }
+   if(i < 0) return "";
+   string tail = StringSubstr(js, i);
+   return MxJsonVal(tail, key);
+}
+
+string MxJsonFirst(const string &js, string key) { return MxJsonVal(js, key); }
+
+void MxUpdateCryptoDerivs()
+{
+   if(gOfBnSym == "") return;
+   string fs = gOfBnSym, js;
+   double sc = 0.0;
+   bool any = false;
+
+   if(MxHttpGet(MX_FAPI + "/fapi/v1/premiumIndex?symbol=" + fs, js))
+   {
+      gMxFunding = StringToDouble(MxJsonVal(js, "lastFundingRate")) * 100.0; // %
+      if(gMxFunding > 0.03)       sc -= 0.20;   // crowded longs (contrarian)
+      else if(gMxFunding < -0.01) sc += 0.20;   // crowded shorts
+      any = true;
+   }
+   if(MxHttpGet(MX_FAPI + "/futures/data/openInterestHist?symbol=" + fs + "&period=5m&limit=13", js))
+   {
+      double oi0 = StringToDouble(MxJsonFirst(js, "sumOpenInterest"));
+      double oi1 = StringToDouble(MxJsonLast(js, "sumOpenInterest"));
+      if(oi0 > 0.0) gMxOiChg = (oi1 / oi0 - 1.0) * 100.0;
+      double pxChg = iClose(_Symbol, PERIOD_M5, 0) - iClose(_Symbol, PERIOD_M5, 12);
+      if(gMxOiChg > 2.0) sc += (pxChg > 0.0) ? 0.20 : -0.20;   // new money joining the move
+      any = true;
+   }
+   if(MxHttpGet(MX_FAPI + "/futures/data/globalLongShortAccountRatio?symbol=" + fs + "&period=5m&limit=1", js))
+   {
+      gMxLsRatio = StringToDouble(MxJsonLast(js, "longShortRatio"));
+      if(gMxLsRatio > 2.5) sc -= 0.10;
+      else if(gMxLsRatio > 0.0 && gMxLsRatio < 0.8) sc += 0.10;
+      any = true;
+   }
+   if(MxHttpGet(MX_FAPI + "/futures/data/takerlongshortRatio?symbol=" + fs + "&period=5m&limit=3", js))
+   {
+      gMxTaker = StringToDouble(MxJsonLast(js, "buySellRatio"));
+      if(gMxTaker > 1.10)                       sc += 0.30;
+      else if(gMxTaker > 0.0 && gMxTaker < 0.90) sc -= 0.30;
+      any = true;
+   }
+   // Whale prints from the spot feed (big-trade bubbles of the last 5 minutes)
+   double wNet = 0.0;
+   datetime cut = TimeCurrent() - 300;
+   for(int i = 0; i < gOfBubN; i++) if(gOfBub[i].t >= cut) wNet += gOfBub[i].side * gOfBub[i].q;
+   gMxWhaleNet = wNet;
+   if(wNet > 0.0) sc += 0.20; else if(wNet < 0.0) sc -= 0.20;
+
+   if(any) { gMxCryptoScore = MxClamp(sc, -1.0, 1.0); gMxCryptoTime = TimeCurrent(); }
+}
+
+void MxUpdateFearGreed()
+{
+   string js;
+   if(!MxHttpGet("https://api.alternative.me/fng/?limit=1", js)) return;
+   gMxFng = (int)StringToInteger(MxJsonVal(js, "value"));
+   gMxFngTxt = MxJsonVal(js, "value_classification");
+}
+
+//--- Combine ---------------------------------------------------------
+void MxCombine()
+{
+   datetime now = TimeTradeServer();
+   double fed = 0.0;
+   if(gMxFedLastT > 0 && now - gMxFedLastT < 14 * 86400) fed = 0.5 * gMxFedStance;
+   gMxHeadUsd = MxClamp(gMxHeadUsdAcc, -1.0, 1.0);
+   // symbol-specific headline bias (gold: CB buying / ETF flows, BTC: ETF flows / hacks), 2 h decay
+   double hb = 0.0;
+   for(int k = 0; k < gMxHeadN; k++)
+   {
+      double age = (double)(now - gMxHeadTime[k]) / 7200.0;
+      if(age < 1.0) hb += gMxHeadBias[k] * (1.0 - age);
+   }
+   gMxHeadSym = MxClamp(hb, -1.0, 1.0);
+   gMxUsdBias = MxClamp(0.50 * gMxDxyScore + 0.30 * gMxCalUsd + 0.10 * fed + 0.10 * gMxHeadUsd, -1.0, 1.0);
+
+   if(gIsGold)        gMxSymBias = MxClamp(-gMxUsdBias + 0.20 * gMxHeadSym, -1.0, 1.0);
+   else if(gIsCrypto)
+   {
+      bool fresh = (gMxCryptoTime > 0 && TimeCurrent() - gMxCryptoTime < 300);
+      gMxSymBias = MxClamp(-0.40 * gMxUsdBias + (fresh ? 0.50 * gMxCryptoScore : 0.0) + 0.20 * gMxHeadSym, -1.0, 1.0);
+   }
+   else
+   {
+      string s = _Symbol;
+      StringToUpper(s);
+      int k = StringFind(s, "USD");
+      gMxSymBias = (k == 0) ? gMxUsdBias : ((k > 0) ? -gMxUsdBias : 0.0);
+   }
+
+   bool headBlock = (gMxHeadBlockFrom > 0 && now - gMxHeadBlockFrom <= MX_HEADLINE_BLOCK_MIN * 60);
+   gMxBlock = (InpUseNewsFilter && (gMxNewsBlock || headBlock));
+   if(gMxNewsBlock)   gMxBlockWhy = "CAL " + gMxNewsWhy;
+   else if(headBlock) gMxBlockWhy = "HEADLINE: " + gMxHeadline;
+   else               gMxBlockWhy = "";
+}
+
+// true = this direction is blocked by news or a strong opposite macro bias
+bool MxBlocksEntry(int dir)
+{
+   if(gMxBlock) return true;
+   if(InpUseMacroBias && dir * gMxSymBias <= -MX_BIAS_BLOCK) return true;
+   return false;
+}
+
+void MxOnTimer(int sec)
+{
+   if(MQLInfoInteger(MQL_TESTER) != 0) return;
+   if(!InpUseNewsFilter && !InpUseMacroBias) return;
+
+   if(sec % 30 == 2)  MxUpdateCalendar();
+   if(sec % 600 == 3) MxUpdateFed();
+   if(sec % 60 == 4)  MxUpdateDxy();
+   if(sec % 60 == 10)
+   {
+      // rotate one headline query per minute (USD/President, Fed, Gold, BTC)
+      gMxHeadUsdAcc *= 0.7;
+      int q = (sec / 60) % 4;
+      gMxHeadScans++;
+      if(q == 0) MxScanHeadlines("(trump+OR+president)+(dollar+OR+fed+OR+tariff+OR+rates+OR+war)");
+      else if(q == 1) MxScanHeadlines("(%22federal+reserve%22+OR+powell+OR+fomc+OR+%22fed+rate%22)");
+      else if(q == 2) MxScanHeadlines("gold+(%22central+bank%22+OR+ETF+OR+geopolitical+OR+war)");
+      else MxScanHeadlines("bitcoin+(ETF+OR+liquidations+OR+regulation+OR+hack)");
+   }
+   if(gIsCrypto && sec % 60 == 20) MxUpdateCryptoDerivs();
+   if(gIsCrypto && sec % 3600 == 30) MxUpdateFearGreed();
+   MxCombine();
+}
+
+//--- News / Macro panel (below the main HUD) -------------------------
+void MxDrawPanel()
+{
+   if(!InpShowHUD || (!InpUseNewsFilter && !InpUseMacroBias)) return;
+   int x = 12, y = 298, w = 560, lh = 15;
+   int lines = 6 + MathMin(gMxUpN, 4) + MathMin(gMxRelN, 3) + MathMin(gMxHeadN, 6);
+   CreateRect(gPrefix + "MX_BG", x, y, w, 14 + lines * lh, C'14,18,26', C'90,70,140');
+   int k = 0;
+   string pre = gPrefix + "MX_L";
+   // delete old line labels so shorter lists do not leave stale text
+   for(int i = 0; i < 30; i++) ObjectDelete(0, pre + IntegerToString(i));
+
+   string sym = gIsGold ? "GOLD" : (gIsCrypto ? "BTC" : _Symbol);
+   string biasTxt = (gMxSymBias > 0.15) ? "BUY side" : ((gMxSymBias < -0.15) ? "SELL side" : "neutral");
+   CreateLabel(pre + IntegerToString(k), x + 8, y + 6 + k * lh,
+               "NEWS & MACRO  |  " + (gMxBlock ? "ENTRIES PAUSED: " + StringSubstr(gMxBlockWhy, 0, 50) : "no news block"),
+               gMxBlock ? clrTomato : C'170,150,255', 8); k++;
+   CreateLabel(pre + IntegerToString(k), x + 8, y + 6 + k * lh,
+               "USD bias " + DoubleToString(gMxUsdBias, 2) + " (" + (gMxUsdBias > 0.15 ? "dollar STRONG" : (gMxUsdBias < -0.15 ? "dollar WEAK" : "flat")) +
+               ")  |  " + sym + " bias " + DoubleToString(gMxSymBias, 2) + " " + biasTxt, clrWhite, 8); k++;
+   string fedTxt = (gMxFedLastT > 0) ? ((gMxFedStance > 0 ? "HIKE" : (gMxFedStance < 0 ? "CUT" : "HOLD")) + " " + DoubleToString(gMxFedRate, 2) + "%") : "-";
+   string dxyTxt = (gMxDxySym != "" ? gMxDxySym : (gMxCompN > 0 ? "synthetic(" + IntegerToString(gMxCompN) + ")" : "n/a"));
+   CreateLabel(pre + IntegerToString(k), x + 8, y + 6 + k * lh,
+               "Fed: " + fedTxt + (gMxFedNextT > 0 ? "  next " + MxIst(gMxFedNextT, true) : "") +
+               "  |  DXY " + dxyTxt + " 4h " + DoubleToString(gMxDxyChg4h, 2) + "% 24h " + DoubleToString(gMxDxyChg24h, 2) + "%",
+               C'200,220,245', 8); k++;
+   if(gIsCrypto)
+   {
+      CreateLabel(pre + IntegerToString(k), x + 8, y + 6 + k * lh,
+                  "BTC futures: Funding " + DoubleToString(gMxFunding, 4) + "%  OI 1h " + DoubleToString(gMxOiChg, 2) +
+                  "%  L/S " + DoubleToString(gMxLsRatio, 2) + "  Taker B/S " + DoubleToString(gMxTaker, 2) +
+                  "  Whales " + DoubleToString(gMxWhaleNet, 1) + "  F&G " + IntegerToString(gMxFng) + " " + gMxFngTxt,
+                  C'255,200,120', 8);
+      k++;
+   }
+   CreateLabel(pre + IntegerToString(k), x + 8, y + 6 + k * lh, "UPCOMING HIGH-IMPACT (IST):", C'120,200,255', 8); k++;
+   if(gMxUpN == 0) { CreateLabel(pre + IntegerToString(k), x + 16, y + 6 + k * lh, "none in next 48h", clrGray, 8); k++; }
+   for(int i = 0; i < gMxUpN && i < 4; i++)
+   { CreateLabel(pre + IntegerToString(k), x + 16, y + 6 + k * lh, MxIst(gMxUpT[i], true) + "  " + gMxUpS[i], clrSilver, 8); k++; }
+
+   CreateLabel(pre + IntegerToString(k), x + 8, y + 6 + k * lh, "US DATA (actual vs forecast):", C'120,200,255', 8); k++;
+   for(int i = 0; i < gMxRelN && i < 3; i++)
+   {
+      color c = (StringFind(gMxRelS[i], "USD+") >= 0) ? C'90,220,140' : ((StringFind(gMxRelS[i], "USD-") >= 0) ? C'255,120,120' : clrSilver);
+      CreateLabel(pre + IntegerToString(k), x + 16, y + 6 + k * lh, MxIst(gMxRelT[i]) + "  " + gMxRelS[i], c, 8); k++;
+   }
+   CreateLabel(pre + IntegerToString(k), x + 8, y + 6 + k * lh, "BIG NEWS (USD/President/Fed, Gold, BTC):", C'120,200,255', 8); k++;
+   for(int i = 0; i < gMxHeadN && i < 6; i++)
+   {
+      color c = (gMxHeadBias[i] > 0.0) ? C'90,220,140' : ((gMxHeadBias[i] < 0.0) ? C'255,120,120' : clrSilver);
+      CreateLabel(pre + IntegerToString(k), x + 16, y + 6 + k * lh,
+                  MxIst(gMxHeadTime[i]) + " [" + gMxHeadTag[i] + "] " + StringSubstr(gMxHeadTitle[i], 0, 70), c, 8);
+      k++;
+   }
+   ObjectSetInteger(0, gPrefix + "MX_BG", OBJPROP_YSIZE, 14 + k * lh);
+}
+
+//+------------------------------------------------------------------+
 //| MT5 LIFECYCLE EVENTS                                             |
 //+------------------------------------------------------------------+
 int OnInit()
@@ -3925,6 +4655,7 @@ int OnInit()
    SaveAdvHedgeStateGV();
 
    gOfBnSym = (gIsCrypto && InpUseBinanceCrypto) ? OfBinanceSymbol() : "";
+   if(MQLInfoInteger(MQL_TESTER) == 0) MxInitDxy(); // v18.28
    EventSetTimer(1); // v18.27: 1 s timer; heavy models still every 15 s
    gStatusText = "v18.24 Fix Build Ready [" + gAssetProfile + "]";
    UpdatePanel(true);
@@ -3994,6 +4725,8 @@ void OnTimer()
       UpdateInstitutionalVolumeSuite();
    }
    OfOnTimer(gTimerSec); // v18.27 order flow suite
+   MxOnTimer(gTimerSec); // v18.28 news & macro
+   if(gTimerSec % 2 == 0) MxDrawPanel();
    UpdatePanel(true);
 }
 
