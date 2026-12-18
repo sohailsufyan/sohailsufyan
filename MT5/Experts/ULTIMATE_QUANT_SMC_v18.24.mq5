@@ -28,6 +28,7 @@
 //|           waits for exhaustion (M5 wick / RSI / flow), staged    |
 //|           2-step unlock of the 1:1 lock, setup learning saved    |
 //|   v18.33: Scalp BRK_BOOM: level -> breakout -> sustain -> boom   |
+//|   v18.34: Strong swing runner: loose 3xATR trail, 50% giveback   |
 //|           candle -> entry on 50% pullback; failed breakout never |
 //|           gets DCA (hedge only); M1 pullback only in trend       |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
@@ -207,6 +208,13 @@ const double DCA_RSI_LOW            = 30.0;  // M5 RSI exhaustion for a buy DCA
 const double DCA_RSI_HIGH           = 70.0;  // M5 RSI exhaustion for a sell DCA
 const double DCA_FLOW_PCT           = 58.0;  // 2-min buy% (sell% for sells) that shows the turn
 const double UNWIND_STAGE1_FRAC     = 0.50;  // staged unlock: bank this share of the winning side first
+// v18.34 Strong swing runner (loose trail, profit only)
+const double SW_STRONG_BAYES      = 0.75;  // Bayes score at entry that marks a strong swing
+const int    SW_STRONG_MTF        = 8;     // or HMM trending + this many of 10 TFs in direction
+const double SW_RUN_ATR_MULT      = 3.0;   // chandelier trail = peak price -/+ 3 x ATR(M15)
+const double SW_RUN_GIVEBACK      = 50.0;  // % of peak profit given back before exit
+const double SW_RUN_FLIP_GIVEBACK = 25.0;  // % give-back once M15 + H1 both close against EMA21
+
 // v18.33 Breakout -> Sustain -> Boom candle scalp (BRK_BOOM)
 const int    BB_RANGE_BARS          = 16;    // M5 bars that form the consolidation range
 const double BB_RANGE_MAX_ATR       = 1.50;  // range is "tight" when height <= this x ATR(M15)
@@ -430,6 +438,10 @@ OfLiqLvl    gOfLiq[];
 int         gOfLiqN = 0;
 double      gOfNearBSL = 0.0, gOfNearSSL = 0.0;
 int         gTimerSec = 0;
+
+//--- v18.34 strong swing runner state ---
+bool        gSwingStrong = false;
+double      gSwingPeakPx = 0.0;
 
 //--- v18.33 BRK_BOOM state ---
 int         gBbDir = 0;                      // pending setup direction (0 = none)
@@ -907,6 +919,7 @@ void ResetTrailPeaks(BasketState &st)
    st.peakProfit     = 0.0;
    st.peakKalmanBuy  = 0.0;
    st.peakKalmanSell = 0.0;
+   if(!st.isScalp) gSwingPeakPx = 0.0; // v18.34
 }
 
 void ResetPruneState(BasketState &st)
@@ -1065,6 +1078,8 @@ void SaveCoreStateGV()
    GlobalVariableSet(CoreGvKey("DAY_EQ"),      gDayStartEquity);
    GlobalVariableSet(CoreGvKey("DAY_KEY"),     (double)gLastDayKey);
    GlobalVariableSet(CoreGvKey("DAY_HALT"),    gDailyHalted ? 1.0 : 0.0);
+   GlobalVariableSet(CoreGvKey("SW_STRONG"),   gSwingStrong ? 1.0 : 0.0); // v18.34
+   GlobalVariableSet(CoreGvKey("SW_PEAKPX"),   gSwingPeakPx);
 }
 
 void LoadCoreStateGV()
@@ -1082,6 +1097,8 @@ void LoadCoreStateGV()
    if(GlobalVariableCheck(CoreGvKey("DAY_EQ")))   gDayStartEquity        = MathMax(0.0, GlobalVariableGet(CoreGvKey("DAY_EQ")));
    if(GlobalVariableCheck(CoreGvKey("DAY_KEY")))  gLastDayKey            = (int)MathRound(GlobalVariableGet(CoreGvKey("DAY_KEY")));
    if(GlobalVariableCheck(CoreGvKey("DAY_HALT"))) gDailyHalted           = (GlobalVariableGet(CoreGvKey("DAY_HALT")) > 0.5);
+   if(GlobalVariableCheck(CoreGvKey("SW_STRONG"))) gSwingStrong          = (GlobalVariableGet(CoreGvKey("SW_STRONG")) > 0.5); // v18.34
+   if(GlobalVariableCheck(CoreGvKey("SW_PEAKPX"))) gSwingPeakPx          = GlobalVariableGet(CoreGvKey("SW_PEAKPX"));
 }
 
 void SaveAdvHedgeStateGV()
@@ -2067,6 +2084,7 @@ void CloseBasketSafe(BasketState &st, string reason)
    }
 
    SetBasketFreezeLock(st, false, 0.0, 0);
+   if(!st.isScalp) gSwingStrong = false; // v18.34
    st.lastCloseTime = TimeCurrent();
    st.statusText    = "CLOSED: " + reason;
    gStatusText      = "[" + st.tag + "] " + reason + " ($" + DoubleToString(realizedPL, 2) + ")";
@@ -2695,6 +2713,8 @@ void TryOpenCompanionSwing(int dir, string tag)
       gBasketCacheValid = false;
       gSwing.entryTag      = "CO_" + tag;
       gSwing.lastEntryTime = TimeCurrent();
+      gSwingStrong = (gHmmState == HMM_TRENDING && ((dir > 0) ? gMtfBullCount : gMtfBearCount) >= SW_STRONG_MTF); // v18.34
+      gSwingPeakPx = 0.0;
       gSwing.statusText    = "CO-SWING OPEN";
       ReconstructZoneState(gSwing);
       SaveCoreStateGV();
@@ -2710,6 +2730,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
       if(IsBasketFreezeLocked(st) || GetBasketRelockPrice(st) > 0.0)
          SetBasketFreezeLock(st, false, 0.0, 0);
       if(st.trailArmed || st.zoneUpper > 0.0) { ResetZoneState(st); ResetTrailPeaks(st); ResetPruneState(st); }
+      if(!st.isScalp && (gSwingStrong || gSwingPeakPx > 0.0)) { gSwingStrong = false; gSwingPeakPx = 0.0; }
       return;
    }
 
@@ -2796,7 +2817,17 @@ void ManageUnlimitedTrendExit(BasketState &st)
    if(armAtrUsd > minArm) minArm = armAtrUsd;
    if(b.totalCount > 1) minArm = MathMax(2.0, minArm * 0.55); // Faster breakeven+ exit on recovery baskets
 
-   if(b.netPL >= minArm)
+   // v18.34: once armed the trail keeps running below minArm (before, the floor was
+   // below minArm and the trail could never fire). Still closes only in profit.
+   bool oneSided = (b.buyLots <= 0.0 || b.sellLots <= 0.0);
+   if(!st.isScalp && !gSwingStrong && oneSided && b.netPL > 0.0 && gHmmState == HMM_TRENDING &&
+      ((b.buyLots > 0.0 && gMtfBullCount >= SW_STRONG_MTF) || (b.sellLots > 0.0 && gMtfBearCount >= SW_STRONG_MTF)))
+   {
+      gSwingStrong = true; // v18.34 mid-trade upgrade to strong runner
+      SaveCoreStateGV();
+   }
+
+   if(b.netPL >= minArm || st.trailArmed)
    {
       if(!st.trailArmed)
       {
@@ -2808,6 +2839,32 @@ void ManageUnlimitedTrendExit(BasketState &st)
       if(b.netPL > st.peakProfit) st.peakProfit = b.netPL;
 
       int domDir = (b.buyLots >= b.sellLots) ? 1 : -1;
+
+      // v18.34 STRONG SWING RUNNER: loose chandelier trail, big give-back, profit only.
+      if(!st.isScalp && gSwingStrong && oneSided)
+      {
+         double atr15 = GetAtrM15();
+         double curPx = (domDir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_BID) : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+         if(curPx > 0.0 && (gSwingPeakPx <= 0.0 || (domDir > 0 && curPx > gSwingPeakPx) || (domDir < 0 && curPx < gSwingPeakPx)))
+            gSwingPeakPx = curPx;
+         double runStop = 0.0;
+         if(atr15 > 0.0 && gSwingPeakPx > 0.0)
+            runStop = (domDir > 0) ? gSwingPeakPx - SW_RUN_ATR_MULT * atr15 : gSwingPeakPx + SW_RUN_ATR_MULT * atr15;
+         bool atrHit  = (runStop > 0.0 && ((domDir > 0 && curPx <= runStop) || (domDir < 0 && curPx >= runStop)));
+         bool htfFlip = (gMtfEmaDir[3] == -domDir && gMtfEmaDir[5] == -domDir); // M15 + H1 closed against EMA21
+         double give  = htfFlip ? SW_RUN_FLIP_GIVEBACK : SW_RUN_GIVEBACK;
+         double runFloor = st.peakProfit * (1.0 - give / 100.0);
+         bool giveHit = (b.netPL <= runFloor);
+         if(b.netPL > 0.50 && (atrHit || giveHit))
+         {
+            CloseBasketSafe(st, atrHit ? "RUNNER ATR TRAIL" : (htfFlip ? "RUNNER HTF FLIP" : "RUNNER GIVEBACK 50%"));
+            return;
+         }
+         st.statusText = "STRONG RUNNER peak $" + DoubleToString(st.peakProfit, 1) +
+                         " trail " + DoubleToString(runStop, _Digits) + (htfFlip ? " HTF-FLIP" : "");
+         return;
+      }
+
       if(domDir > 0)
       {
          if(st.peakKalmanBuy <= 0.0 || gKalmanPrice > st.peakKalmanBuy) st.peakKalmanBuy = gKalmanPrice;
@@ -3377,7 +3434,11 @@ void ExecuteSwingEntry()
       gBasketCacheValid    = false;
       gSwing.entryTag      = tag;
       gSwing.lastEntryTime = TimeCurrent();
-      gSwing.statusText    = "OPEN " + tag;
+      double bScore = (dir > 0) ? gLastBayesBuy : gLastBayesSell;
+      int    mtfIn  = (dir > 0) ? gMtfBullCount : gMtfBearCount;
+      gSwingStrong  = (bScore >= SW_STRONG_BAYES) || (gHmmState == HMM_TRENDING && mtfIn >= SW_STRONG_MTF); // v18.34
+      gSwingPeakPx  = 0.0;
+      gSwing.statusText    = (gSwingStrong ? "OPEN STRONG " : "OPEN ") + tag;
       gStatusText          = "[SWING] " + cmt + " " + DoubleToString(lot, 2) + "L";
       ReconstructZoneState(gSwing);
       SaveCoreStateGV();
@@ -3511,7 +3572,7 @@ void UpdatePanel(bool force = false)
                    ? " | [1:1 LOCKED]"
                    : (" | RBank:$" + DoubleToString(gScalpRescueBank, 1));
    CreateLabel(gPrefix + "HDR", x + 10, y + 8,
-               "DUAL QUANT v18.33 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
+               "DUAL QUANT v18.34 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
 
    string hmmStr = (gHmmState == HMM_TRENDING) ? "TREND" : (gHmmState == HMM_PANIC ? "PANIC" : "RANGE");
    CreateLabel(gPrefix + "L1", x + 10, y + 28,
