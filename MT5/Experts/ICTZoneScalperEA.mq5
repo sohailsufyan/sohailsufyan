@@ -35,6 +35,9 @@
 //|     EMA21 pullback (touch + close back in the trend direction). Breakeven after 50% of the
 //|     TP distance, time stop after 1 minute, separate tight spread filter for scalping,
 //|     max open trades as an input for both strategies, 24 h by default.
+//| 11. v1.30: FAST mode trend timeframe input (H1 / M15 / M5) for the EMA21/34 trend.
+//|     Smaller timeframe = trend flips sooner (catches fast moves), but more false signals.
+//|     Strict trend (EMA + structure) always uses H1.
 //|
 //| ASSUMPTIONS
 //|  - Analysis uses closed bars only (index >= 1). A fractal at bar k with N bars per side
@@ -64,7 +67,7 @@
 //|    Tester because the calendar is not available there.
 //+------------------------------------------------------------------+
 #property copyright   "ICTZoneScalperEA"
-#property version     "1.20"
+#property version     "1.30"
 #property description "HTF key-level zones + M1 liquidity sweep / BOS scalper for XAUUSD and BTCUSD"
 
 #include <Trade/Trade.mqh>
@@ -93,6 +96,7 @@ enum ENUM_ASSET      { ASSET_AUTO = 0, ASSET_GOLD = 1, ASSET_CRYPTO = 2, ASSET_O
 enum ENUM_STRATEGY   { STRAT_ICT = 0, STRAT_FAST = 1 };
 enum ENUM_FAST_TREND { FTREND_EMA = 0, FTREND_STRICT = 1 };
 enum ENUM_FAST_ENTRY { FENTRY_EVERY = 0, FENTRY_PULLBACK = 1 };
+enum ENUM_FAST_TF    { FTF_H1 = 0, FTF_M15 = 1, FTF_M5 = 2 };
 
 //==================== INPUTS ====================
 input group "=== General ==="
@@ -200,6 +204,7 @@ input int             InpNewsAfter         = 30;             // Minutes after ne
 
 input group "=== Fast mode (Strategy = FAST) ==="
 input ENUM_FAST_TREND InpFastTrend         = FTREND_EMA;     // Trend: H1 EMA21/34 only / strict (EMA + structure)
+input ENUM_FAST_TF    InpFastTrendTF       = FTF_H1;         // Trend timeframe for EMA21/34 trend: H1 / M15 / M5
 input ENUM_FAST_ENTRY InpFastEntry         = FENTRY_EVERY;   // Entry: every M1 candle / only M1 EMA pullback
 input int             InpFastEMA           = 21;             // Pullback: M1 EMA period
 input double          InpFastPullTolATR    = 0.10;           // Pullback: candle must reach EMA +/- this x ATR(M1)
@@ -239,6 +244,7 @@ int             gHEmaF[3];
 int             gHEmaS[3];
 int             gHAtrH1 = INVALID_HANDLE, gHAtrM1 = INVALID_HANDLE, gHAtrM5 = INVALID_HANDLE, gHAtrM15 = INVALID_HANDLE;
 int             gHEmaM1 = INVALID_HANDLE;
+int             gHFtF = INVALID_HANDLE, gHFtS = INVALID_HANDLE; // v1.30 FAST trend TF EMAs
 MqlRates        gM1[], gM5[], gM15[], gH1[];
 datetime        gT_D1 = 0, gT_H1 = 0, gT_M15 = 0, gT_M5 = 0, gT_M1 = 0;
 bool            gLevelsOK = false, gH1OK = false, gZonesDirty = true, gM5New = false;
@@ -312,7 +318,14 @@ string Px(double p) { return DoubleToString(p, _Digits); }
 string Dir(int d)   { return d > 0 ? "BUY" : (d < 0 ? "SELL" : "-"); }
 
 // trend used by the active strategy
-int StratTrend() { return (InpStrategy == STRAT_FAST && InpFastTrend == FTREND_EMA) ? gH1TrendEMA : gH1Trend; }
+int FastTfTrend();
+bool UseFastTf() { return InpStrategy == STRAT_FAST && InpFastTrend == FTREND_EMA && InpFastTrendTF != FTF_H1; }
+string TrendTfName() { return UseFastTf() ? (InpFastTrendTF == FTF_M15 ? "M15" : "M5") : "H1"; }
+int StratTrend()
+  {
+   if(UseFastTf()) return FastTfTrend();
+   return (InpStrategy == STRAT_FAST && InpFastTrend == FTREND_EMA) ? gH1TrendEMA : gH1Trend;
+  }
 
 double NormVolDown(double v)
   {
@@ -339,6 +352,14 @@ bool GetBuf(int h, int idx, double &v)
    if(h == INVALID_HANDLE || CopyBuffer(h, 0, idx, 1, b) != 1) return false;
    v = b[0];
    return true;
+  }
+
+// v1.30: EMA21/34 trend on the FAST trend timeframe (closed bar)
+int FastTfTrend()
+  {
+   double f = 0, sl = 0;
+   if(!GetBuf(gHFtF, 1, f) || !GetBuf(gHFtS, 1, sl)) return 0;
+   return f > sl ? 1 : (f < sl ? -1 : 0);
   }
 
 int ParseHHMM(string s)
@@ -1750,7 +1771,7 @@ int CanTrade(const SignalT &sg, string &why)
      }
    if(gH1Trend != sg.dir)
      {
-      why = "H1 trend changed";
+      why = TrendTfName() + " trend changed";
       return 2;
      }
    string w = "";
@@ -2003,7 +2024,7 @@ int FastCan(string &why)
      }
    if(StratTrend() != gFastDir)
      {
-      why = "H1 trend changed";
+      why = TrendTfName() + " trend changed";
       return 2;
      }
    string w = "";
@@ -2059,7 +2080,7 @@ void FastCheck()
    int dir = StratTrend();
    string why = "";
    int score = 0;
-   if(dir == 0) why = "H1 trend unclear";
+   if(dir == 0) why = TrendTfName() + " trend unclear";
    else
       if(InpFastCandleDir && (dir > 0 ? gM1[1].close <= gM1[1].open : gM1[1].close >= gM1[1].open))
          why = "M1 candle closed against the trend";
@@ -2284,7 +2305,7 @@ void ManagePending()
       string reason = "";
       if(TimeCurrent() - setup >= (long)InpLimitCancelBars * 60) reason = StringFormat("not filled in %d M1 bars", InpLimitCancelBars);
       else
-         if(gH1OK && StratTrend() != (buy ? 1 : -1)) reason = "H1 trend changed";
+         if(gH1OK && StratTrend() != (buy ? 1 : -1)) reason = TrendTfName() + " trend changed";
          else
             if(gLock != 0 || gPaused) reason = "lock / paused";
       if(reason == "") continue;
@@ -2390,11 +2411,11 @@ void Panel(bool force)
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    string mode = InpMode == MODE_AUTO ? (gPaused ? "AUTO (PAUSED)" : "AUTO TRADE") : "SIGNALS ONLY";
    bool fast = InpStrategy == STRAT_FAST;
-   PLabel(0, StringFormat("ICT ZONE SCALPER v1.20 | %s | %s | %s | magic %s", _Symbol, fast ? "SCALPING" : "ICT", mode, IntegerToString(InpMagic)), clrOrange);
+   PLabel(0, StringFormat("ICT ZONE SCALPER v1.30 | %s | %s | %s | magic %s", _Symbol, fast ? "SCALPING" : "ICT", mode, IntegerToString(InpMagic)), clrOrange);
    int stt = StratTrend();
    string tr = stt > 0 ? "UP (BUY only)" : (stt < 0 ? "DOWN (SELL only)" : "UNCLEAR (no trades)");
    color tc = stt > 0 ? clrLime : (stt < 0 ? clrTomato : clrGold);
-   PLabel(1, StringFormat("H1 trend%s: %s | EMA21 %s / EMA34 %s | last BOS %s", (fast && InpFastTrend == FTREND_EMA) ? " (EMA)" : "", tr, Px(gEmaF[0]), Px(gEmaS[0]),
+   PLabel(1, StringFormat("%s trend%s: %s | H1 EMA21 %s / EMA34 %s | last BOS %s", TrendTfName(), (fast && InpFastTrend == FTREND_EMA) ? " (EMA)" : "", tr, Px(gEmaF[0]), Px(gEmaS[0]),
                           gH1Struct > 0 ? "up" : (gH1Struct < 0 ? "down" : "-")), tc);
    PLabel(2, gFibOK ? StringFormat("Fib zone: %s - %s (leg %s -> %s)", Px(gFibLo), Px(gFibHi), Px(gLegA), Px(gLegB)) : "Fib zone: none", clrSilver);
    PLabel(3, "Support   : " + ZoneText(NearestZone(1, bid)), clrMediumSeaGreen);
@@ -2444,6 +2465,8 @@ int OnInit()
       gHEmaS[t] = INVALID_HANDLE;
      }
    gHEmaM1 = INVALID_HANDLE;
+   gHFtF = INVALID_HANDLE;
+   gHFtS = INVALID_HANDLE;
    if((InpRiskPct <= 0 && InpFixedLot <= 0) || InpSwingH1 < 1 || InpSwingM15 < 1 || InpSwingM5 < 1 || InpSwingM1 < 1 ||
       InpFibA <= 0 || InpFibB <= InpFibA || (InpFibUse786 && InpFib786 <= InpFibB) || InpMinSLATR <= 0 ||
       InpMaxSLATR <= InpMinSLATR || InpMinRR <= 0 || InpFixedRR <= 0 || InpEMAFast < 1 || InpEMASlow <= InpEMAFast ||
@@ -2496,6 +2519,17 @@ int OnInit()
       Print("M1 EMA handle failed");
       return(INIT_FAILED);
      }
+   if(UseFastTf())
+     {
+      ENUM_TIMEFRAMES ftf = InpFastTrendTF == FTF_M15 ? PERIOD_M15 : PERIOD_M5;
+      gHFtF = iMA(_Symbol, ftf, InpEMAFast, 0, MODE_EMA, PRICE_CLOSE);
+      gHFtS = iMA(_Symbol, ftf, InpEMASlow, 0, MODE_EMA, PRICE_CLOSE);
+      if(gHFtF == INVALID_HANDLE || gHFtS == INVALID_HANDLE)
+        {
+         Print("Fast trend EMA handle failed");
+         return(INIT_FAILED);
+        }
+     }
    if(gHAtrH1 == INVALID_HANDLE || gHAtrM1 == INVALID_HANDLE || gHAtrM5 == INVALID_HANDLE || gHAtrM15 == INVALID_HANDLE)
      {
       Print("ATR handle failed");
@@ -2531,6 +2565,8 @@ void OnDeinit(const int reason)
    if(gHAtrM5 != INVALID_HANDLE) IndicatorRelease(gHAtrM5);
    if(gHAtrM15 != INVALID_HANDLE) IndicatorRelease(gHAtrM15);
    if(gHEmaM1 != INVALID_HANDLE) IndicatorRelease(gHEmaM1);
+   if(gHFtF != INVALID_HANDLE) IndicatorRelease(gHFtF);
+   if(gHFtS != INVALID_HANDLE) IndicatorRelease(gHFtS);
    ObjectsDeleteAll(0, PFX);
    ChartRedraw();
   }

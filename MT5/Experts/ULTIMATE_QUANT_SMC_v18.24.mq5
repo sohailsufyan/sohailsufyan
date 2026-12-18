@@ -29,6 +29,7 @@
 //|           2-step unlock of the 1:1 lock, setup learning saved    |
 //|   v18.33: Scalp BRK_BOOM: level -> breakout -> sustain -> boom   |
 //|   v18.34: Strong swing runner: loose 3xATR trail, 50% giveback   |
+//|   v18.35: Smart martingale DCA + trend-only profit exits         |
 //|           candle -> entry on 50% pullback; failed breakout never |
 //|           gets DCA (hedge only); M1 pullback only in trend       |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
@@ -142,7 +143,12 @@ input group "=== 4. RECOVERY (DCA / HEDGE) ==="
 input ENUM_RECOVERY_MODE InpRecMode              = REC_HYBRID_DCA_HEDGE; // Recovery Mode
 input int                InpScalpStepPts         = 220   ; // Scalp MIN Recovery Step (Points); real step = 0.8 x ATR(M15)
 input int                InpSwingStepPts         = 450   ; // Swing MIN Recovery Step (Points); real step = 1.6 x ATR(M15)
-input double             InpDcaMultiplier        = 1.25  ; // Smart DCA Multiplier
+input double             InpDcaMultiplier        = 1.25  ; // DCA Multiplier (used when Smart Martingale is OFF)
+input bool               InpUseSmartMarti        = true  ; // Smart Martingale: DCA lot multiplier from setup strength
+input double             InpMartiMinMult         = 1.10  ; // Smart Martingale: multiplier on a weak setup
+input double             InpMartiMaxMult         = 1.80  ; // Smart Martingale: multiplier on a strong setup
+input int                InpMartiSlowAfterLegs   = 4     ; // Smart Martingale: halve the extra size from this leg on
+input double             InpMartiMaxLegX         = 8.0   ; // Smart Martingale: max one DCA leg = base lot x this
 input int                InpMaxDcaCount          = 6     ; // Hard Max Legs per Basket
 input bool               InpUseFreezeLock        = true  ; // Emergency 1:1 Freeze Lock + Unwind
 input int                InpFreezeTriggerLegs    = 4     ; // Trigger 1:1 Freeze at N Open Legs
@@ -152,7 +158,9 @@ input double             InpMaxDailyDDPct        = 5.0   ; // Hard Daily Drawdow
 input double             InpMaxPeakDDPct         = 12.0  ; // Peak-equity drawdown halt; rechecked every tick
 input double             InpThrottleDDPct        = 4.0   ; // Drawdown % to Trigger Auto-Throttle
 input bool               InpPeakDDResetDaily     = true  ; // Reset peak equity at each new server day
-input bool               InpFridayCloseGuard     = true  ; // Friday Profit-Lock Guard (Gold/FX Only)
+input bool               InpFridayCloseGuard     = true  ; // Friday Guard: no new entries/DCA late Friday (Gold/FX Only)
+input bool               InpFridayProfitClose    = false ; // Friday Guard also closes baskets in profit (off = trend trail only)
+input bool               InpStagnationExit       = false ; // Scalp stagnation profit exit in a range (off = trend trail only)
 
 input group "=== 6. DISPLAY ==="
 input bool               InpShowHUD              = true  ; // Show On-Chart Quant Dashboard
@@ -2776,7 +2784,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
    }
 
    // M1 Stagnation Profit Exit
-   if(st.isScalp && !st.promotedToSwing && InpUseSpikeAndStag && b.totalCount == 1 && b.netPL >= 0.50)
+   if(InpStagnationExit && st.isScalp && !st.promotedToSwing && InpUseSpikeAndStag && b.totalCount == 1 && b.netPL >= 0.50)
    {
       if((TimeCurrent() - b.firstOpenTime) >= InpStagnationSec && gHmmState == HMM_RANGING)
       {
@@ -2894,6 +2902,28 @@ void ManageUnlimitedTrendExit(BasketState &st)
       }
       st.statusText = (trendFlipped ? "TIGHT SL $" : "RIDE PEAK $") + DoubleToString(st.peakProfit, 1);
    }
+}
+
+//+------------------------------------------------------------------+
+//| v18.35 SMART MARTINGALE: DCA multiplier from setup strength       |
+//+------------------------------------------------------------------+
+bool IsDcaExhaustionConfirmed(int wantDir);
+double SmartMartiMult(const BasketState &st, const BasketInfo &b, int wantDir, double &strength)
+{
+   strength = 0.0;
+   if(IsDcaExhaustionConfirmed(wantDir)) strength += 0.40;                   // reversal candle / RSI / flow
+   int mtfIn = (wantDir > 0) ? gMtfBullCount : gMtfBearCount;
+   if(mtfIn >= 6) strength += 0.30; else if(mtfIn >= 5) strength += 0.15;  // bigger trend still on our side
+   if(gHmmState == HMM_RANGING) strength += 0.30;                          // ranges mean-revert
+   else if(gHmmState == HMM_TRENDING && mtfIn < 5) strength -= 0.30;       // trending against us
+   strength = MathMax(0.0, MathMin(1.0, strength));
+
+   double lo = MathMax(1.0, InpMartiMinMult);
+   double hi = MathMax(lo, InpMartiMaxMult);
+   double m  = lo + (hi - lo) * strength;
+   if(InpMartiSlowAfterLegs > 0 && b.totalCount >= InpMartiSlowAfterLegs)
+      m = 1.0 + (m - 1.0) * 0.5;
+   return m;
 }
 
 //+------------------------------------------------------------------+
@@ -3085,7 +3115,16 @@ void ManageSmartRecovery(BasketState &st)
    }
    else
    {
-      nextLot = NormalizeLot(b.lastLot * InpDcaMultiplier, false);
+      double mult = InpDcaMultiplier, mStr = 0.0;
+      if(InpUseSmartMarti) mult = SmartMartiMult(st, b, wantDir, mStr); // v18.35
+      nextLot = NormalizeLot(b.lastLot * mult, false);
+      if(InpUseSmartMarti && InpMartiMaxLegX > 0.0)
+      {
+         double legCap = NormalizeLot(CalcBaseLot(st.isScalp) * InpMartiMaxLegX, false);
+         if(legCap > 0.0 && nextLot > legCap) nextLot = legCap;
+      }
+      if(InpUseSmartMarti)
+         st.statusText = "MARTI x" + DoubleToString(mult, 2) + " str " + DoubleToString(mStr, 2);
    }
 
    ENUM_ORDER_TYPE oType = (wantDir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
@@ -3503,7 +3542,7 @@ void ManageAccountGuards()
    }
 
    // Friday Weekend Close Guard (Gold/FX only; crypto is not session-limited)
-   if(IsFridayGuardWindow())
+   if(InpFridayProfitClose && IsFridayGuardWindow()) // v18.35: optional
    {
       BasketInfo sc, sw;
       GetBasketInfo(InpMagicScalp, sc);
@@ -3572,7 +3611,7 @@ void UpdatePanel(bool force = false)
                    ? " | [1:1 LOCKED]"
                    : (" | RBank:$" + DoubleToString(gScalpRescueBank, 1));
    CreateLabel(gPrefix + "HDR", x + 10, y + 8,
-               "DUAL QUANT v18.34 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
+               "DUAL QUANT v18.35 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
 
    string hmmStr = (gHmmState == HMM_TRENDING) ? "TREND" : (gHmmState == HMM_PANIC ? "PANIC" : "RANGE");
    CreateLabel(gPrefix + "L1", x + 10, y + 28,

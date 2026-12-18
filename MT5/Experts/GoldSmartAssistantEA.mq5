@@ -44,7 +44,7 @@
 //|    time to come back. Use a hedging account.
 //+------------------------------------------------------------------+
 #property copyright   "GoldSmartAssistantEA"
-#property version     "1.00"
+#property version     "1.10"
 #property description "XAUUSD assistant: smart hedging, pair / basket close, recovery, trade management, zones"
 
 #include <Trade/Trade.mqh>
@@ -1004,6 +1004,16 @@ int FindPos(ulong tk)
    return -1;
   }
 
+// v1.10: net lots of all hedge-group trades in direction d (watch-only trades excluded).
+// A trade already covered by opposite trades (manual lock) has no net exposure to hedge.
+double NetGroupLots(int d)
+  {
+   double s = 0;
+   for(int i = 0; i < gNP; i++)
+      if(gP[i].kind != KD_WATCH) s += gP[i].dir * gP[i].vol;
+   return s * d;
+  }
+
 double HedgeLots(ulong parent)
   {
    double s = 0;
@@ -1299,6 +1309,14 @@ void ManageHedges()
          if(frac <= 0) continue;
          double hl = HedgeLots(gP[i].tk);
          double need = NormVolDown(gP[i].vol * InpHedgeLotPct / 100.0 * frac - hl);
+         // v1.10: never hedge more than the group's open net lots in this direction
+         double netOpen = NetGroupLots(d);
+         if(netOpen <= 0)
+           {
+            gLastBlock = "hedge skipped: #" + ptk + " already covered by opposite trades";
+            continue;
+           }
+         if(need > netOpen) need = NormVolDown(netOpen);
          if(need < SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN)) continue;
          if(blocked)
            {
@@ -1650,8 +1668,10 @@ string RiskText()
       double px = net > 0 ? SymbolInfoDouble(_Symbol, SYMBOL_BID) - move : SymbolInfoDouble(_Symbol, SYMBOL_ASK) + move;
       mc = px > 0 ? "~" + Px(px) : "far";
      }
-   return StringFormat("Risk: BUY %.2f / SELL %.2f lots | net %+.2f | margin level %.0f%% | margin call %s",
-                       bl, sl, net, ml, MathAbs(net) > 0 ? mc : "- (locked)");
+   // v1.10: no margin used (or fully locked with zero margin) -> show "-" instead of 0%
+   string mls = (margin > 0 && ml > 0) ? StringFormat("%.0f%%", ml) : "-";
+   return StringFormat("Risk: BUY %.2f / SELL %.2f lots | net %+.2f | margin level %s | margin call %s",
+                       bl, sl, net, mls, MathAbs(net) > 0 ? mc : "- (locked)");
   }
 
 //==================== PANEL ====================
@@ -1725,7 +1745,7 @@ void Panel(bool force)
       ObjectSetInteger(0, bg, OBJPROP_HIDDEN, true);
      }
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   PLabel(0, StringFormat("GOLD SMART ASSISTANT v1.00 | %s | magic %s | hedge %s%s", _Symbol, IntegerToString(InpMagic),
+   PLabel(0, StringFormat("GOLD SMART ASSISTANT v1.10 | %s | magic %s | hedge %s%s", _Symbol, IntegerToString(InpMagic),
                           (gHedgeEnabled && InpHedgeOn) ? "ON" : "OFF", gPaused ? " | PAUSED" : ""), clrOrange);
    string tr = gTrend > 0 ? "UP" : (gTrend < 0 ? "DOWN" : "UNCLEAR");
    PLabel(1, StringFormat("H1 trend: %s | EMA21 %s / EMA34 %s | Fib %s", tr, Px(gEmaF[0]), Px(gEmaS[0]),
