@@ -1,6 +1,6 @@
 //@version=6
 // ===================================================================
-//  SMART CONFLUENCE 1H  v2 - Buy / Sell + Trailing + Signal Dashboard
+//  SMART CONFLUENCE 1H  v3 - Buy / Sell + Trailing + MTF Dashboard
 // -------------------------------------------------------------------
 //  - Signal SIRF 1 Hr candle CLOSE par (non-repaint). Chart 1H ya usse
 //    chhota (5m/15m/30m) ho sakta hai.
@@ -11,9 +11,10 @@
 //  - HTF filter: 4H + D bias (pichhli BAND candle, repaint nahi).
 //  - SL = pichhli candles ka low/high + buffer (min/max ATR),
 //    TP1/TP2/TP3 = 1R/2R/3R. TP1 hit = "BE" ishaara (+ trailing BE par).
-//  - Dashboard (upar right): Signal, Time (IST), Entry, SL, TP1-3,
-//    Trail, Area, STATUS (VALID / LATE / EXPIRED / TP HIT / INVALID /
-//    CLOSED), HTF filter, 5m-D bias, POC + VAH/VAL, kal ka POC.
+//  - Dashboard (upar right): har TF (5m 15m 30m 1H 4H D) ke liye
+//    Bias, Stoch RSI, RSI(7) divergence, Volatility, Volume, POC -
+//    sab "value ▲/▼ tag" style mein. Neeche din ka POC / VAH / VAL,
+//    kal ka POC, Score abhi aur Itihaas.
 //  - Chart par sirf BUY/SELL label (grade ke saath), trailing line,
 //    aur chhota "BE" mark. Baaki sab settings mein ON kar sakte ho.
 // ===================================================================
@@ -40,8 +41,6 @@ tp2R      = input.float(2.0, "", minval = 0.2, step = 0.1, group = grpR, inline 
 tp3R      = input.float(3.0, "", minval = 0.2, step = 0.1, group = grpR, inline = "tp")
 beAfter1  = input.bool(true, "TP1 hit = SL/trailing BE par (ishaara + line)", group = grpR)
 trailMult = input.float(2.5, "Trailing ATR multiplier", minval = 0.5, step = 0.1, group = grpR)
-validR    = input.float(0.5, "VALID: entry se max doori (R)", minval = 0.1, step = 0.1, group = grpR)
-expiryH   = input.int(6, "EXPIRED: itne ghante baad (TP1 se pehle)", minval = 1, group = grpR)
 tzIn      = input.string("Asia/Kolkata", "Time zone", group = grpR)
 
 grpI = "Indicators"
@@ -88,21 +87,9 @@ cBrd  = color.rgb(209, 212, 220)
 cGold = color.rgb(184, 134, 11)
 cOrg  = color.rgb(255, 152, 0)
 
-// ---------------- 1H core (signal timeframe) ----------------
-f_core() =>
-    e21  = ta.ema(close, e1L)
-    e34  = ta.ema(close, e2L)
-    e50  = ta.ema(close, e3L)
-    e200 = ta.ema(close, e4L)
-    [mL, mS, mH] = ta.macd(close, macdF, macdS, macdG)
-    r  = ta.rsi(close, rsiL)
-    k  = ta.sma(ta.stoch(r, r, r, stLen), stK)
-    d  = ta.sma(k, stD)
-    [bM, bU, bL] = ta.bb(close, bbLen, bbMul)
-    bw = bM != 0 ? (bU - bL) / bM : 0.0
-    vr = ta.percentrank(bw, 100)
-    a  = ta.atr(atrL)
-    // RSI(7) divergence (pivot confirm = pivRb bars baad, repaint nahi)
+// ---------------- RSI(7) divergence ----------------
+// pivot confirm = pivRb bars baad (repaint nahi). Return: [bullish div event, bearish div event]
+f_div() =>
     r7   = ta.rsi(close, divL)
     pl   = ta.pivotlow(r7, pivLb, pivRb)
     ph   = ta.pivothigh(r7, pivLb, pivRb)
@@ -124,6 +111,23 @@ f_core() =>
             bearD := true
         phR := ph
         phP := hiP
+    [bullD, bearD]
+
+// ---------------- 1H core (signal timeframe) ----------------
+f_core() =>
+    e21  = ta.ema(close, e1L)
+    e34  = ta.ema(close, e2L)
+    e50  = ta.ema(close, e3L)
+    e200 = ta.ema(close, e4L)
+    [mL, mS, mH] = ta.macd(close, macdF, macdS, macdG)
+    r  = ta.rsi(close, rsiL)
+    k  = ta.sma(ta.stoch(r, r, r, stLen), stK)
+    d  = ta.sma(k, stD)
+    [bM, bU, bL] = ta.bb(close, bbLen, bbMul)
+    bw = bM != 0 ? (bU - bL) / bM : 0.0
+    vr = ta.percentrank(bw, 100)
+    a  = ta.atr(atrL)
+    [bullD, bearD] = f_div()
     bullRec = nz(ta.barssince(bullD), 999) <= divLook
     bearRec = nz(ta.barssince(bearD), 999) <= divLook
     // cross har bar calculate ho (or ke andar short-circuit se galat na ho)
@@ -158,13 +162,58 @@ f_biasPrev() =>
 [c4, c4r] = request.security(syminfo.tickerid, "240", f_biasPrev(), lookahead = barmerge.lookahead_on)
 [cDy, cDr] = request.security(syminfo.tickerid, "D", f_biasPrev(), lookahead = barmerge.lookahead_on)
 
-// live bias (table ke liye)
-[b5, r5]   = request.security(syminfo.tickerid, "5", f_bias())
-[b15, r15] = request.security(syminfo.tickerid, "15", f_bias())
-[b30, r30] = request.security(syminfo.tickerid, "30", f_bias())
-[b60, r60] = request.security(syminfo.tickerid, "60", f_bias())
-[b240, r240] = request.security(syminfo.tickerid, "240", f_bias())
-[bD, rD]   = request.security(syminfo.tickerid, "D", f_bias())
+// us TF ki pichhli n candle ka POC (sirf aakhri 5 din par calculate - script fast rahe)
+f_pocN(int n) =>
+    float hi = ta.highest(high, n)
+    float lo = ta.lowest(low, n)
+    float poc = na
+    if time >= timenow - 5 * 86400000 and bar_index >= n and hi > lo
+        bins = array.new_float(pocBins, 0.0)
+        step = (hi - lo) / pocBins
+        for i = 0 to n - 1
+            b1 = math.max(0, math.min(pocBins - 1, int(math.floor((low[i] - lo) / step))))
+            b2 = math.max(0, math.min(pocBins - 1, int(math.floor((high[i] - lo) / step))))
+            vpart = nz(volume[i]) / (b2 - b1 + 1)
+            for j = b1 to b2
+                array.set(bins, j, array.get(bins, j) + vpart)
+        mx = array.max(bins)
+        if mx > 0
+            poc := lo + step * (array.indexof(bins, mx) + 0.5)
+    poc
+
+// dashboard: ek TF ka Bias, Stoch RSI, RSI(7) div, Volatility, Volume, POC
+f_mtf() =>
+    [sc, r] = f_bias()
+    k = ta.sma(ta.stoch(r, r, r, stLen), stK)
+    d = ta.sma(k, stD)
+    [dvB, dvS] = f_div()
+    bAgo = ta.barssince(dvB)
+    sAgo = ta.barssince(dvS)
+    bOk = not na(bAgo) and bAgo <= divLook
+    sOk = not na(sAgo) and sAgo <= divLook
+    int dDir = 0
+    int dAgo = 0
+    if bOk and (not sOk or bAgo <= sAgo)
+        dDir := 1
+        dAgo := bAgo
+    else if sOk
+        dDir := -1
+        dAgo := sAgo
+    [bm, bu, bl] = ta.bb(close, bbLen, bbMul)
+    bw = bm != 0 ? (bu - bl) / bm : 0.0
+    vr = ta.percentrank(bw, 100)
+    vUp = bw > bw[1]
+    vAvg = ta.sma(volume, 20)
+    vq = nz(vAvg[1]) > 0 ? volume[1] / vAvg[1] : na
+    qUp = nz(volume[1]) > nz(volume[2])
+    [sc, k, d, dDir, dAgo, vr, vUp, vq, qUp, f_pocN(50)]
+
+[b5, k5, kd5, dv5, da5, vr5, vu5, vq5, qu5, pc5]             = request.security(syminfo.tickerid, "5", f_mtf())
+[b15, k15, kd15, dv15, da15, vr15, vu15, vq15, qu15, pc15]   = request.security(syminfo.tickerid, "15", f_mtf())
+[b30, k30, kd30, dv30, da30, vr30, vu30, vq30, qu30, pc30]   = request.security(syminfo.tickerid, "30", f_mtf())
+[b60, k60, kd60, dv60, da60, vr60, vu60, vq60, qu60, pc60]   = request.security(syminfo.tickerid, "60", f_mtf())
+[b240, k240, kd240, dv240, da240, vr240, vu240, vq240, qu240, pc240] = request.security(syminfo.tickerid, "240", f_mtf())
+[bD, kD, kdD, dvD, daD, vrD, vuD, vqD, quD, pcD]             = request.security(syminfo.tickerid, "D", f_mtf())
 
 // ---------------- HTF levels (non-repaint) ----------------
 f_lv(tf) =>
@@ -473,90 +522,76 @@ if barstate.islast
         f_add(tPOC, "POC", color.rgb(41, 98, 255)), f_add(tVAH, "VAH", color.rgb(41, 98, 255)), f_add(tVAL, "VAL", color.rgb(41, 98, 255))
         f_add(yPOC, "Kal POC", cMute), f_add(yVAH, "Kal VAH", cMute), f_add(yVAL, "Kal VAL", cMute)
 
-// ---------------- Dashboard ----------------
+// ---------------- Dashboard (har timeframe) ----------------
 tPos = tblPosIn == "Top Right" ? position.top_right : tblPosIn == "Bottom Right" ? position.bottom_right : tblPosIn == "Top Left" ? position.top_left : position.bottom_left
 tSz  = tblSzIn == "Tiny" ? size.tiny : tblSzIn == "Normal" ? size.normal : size.small
-var table tb = table.new(tPos, 3, 26, bgcolor = color.white, frame_color = cBrd, frame_width = 1, border_color = cBrd, border_width = 1)
+cOrgT = color.rgb(230, 138, 0)
+cBlue = color.rgb(41, 98, 255)
+cSec  = color.rgb(227, 232, 244)
+var table tb = table.new(tPos, 7, 14, bgcolor = color.white, frame_color = cBrd, frame_width = 1, border_color = cBrd, border_width = 1)
+// merge sirf ek baar (dobara merge karne par error aata hai)
+if barstate.isfirst
+    table.merge_cells(tb, 0, 0, 6, 0)
+    table.merge_cells(tb, 0, 8, 6, 8)
+    for r = 9 to 13
+        table.merge_cells(tb, 1, r, 3, r)
+        table.merge_cells(tb, 4, r, 6, r)
 
-f_cell(int c, int r, string t, color fg, color bg) =>
-    table.cell(tb, c, r, t, text_color = fg, bgcolor = bg, text_size = tSz)
+f_cell(int c, int r, string t, color fg, color bg, bool b = false) =>
+    table.cell(tb, c, r, t, text_color = fg, bgcolor = bg, text_size = tSz, text_formatting = b ? text.format_bold : text.format_none)
+
+f_sec(int r, string t) =>
+    table.cell(tb, 0, r, t, text_color = cTxt, bgcolor = cSec, text_size = tSz, text_halign = text.align_left, text_formatting = text.format_bold)
 
 f_row(int r, string k, string v, color vc, string x, color xc) =>
     f_cell(0, r, k, cTxt, cHead)
     f_cell(1, r, v, vc, color.white)
-    f_cell(2, r, x, xc, color.white)
+    f_cell(4, r, x, xc, color.white)
 
-f_biasTxt(int sc) => na(sc) ? "-" : sc >= 2 ? "BULL" : sc <= -2 ? "BEAR" : "NEUTRAL"
-f_biasClr(int sc) => na(sc) ? cMute : sc >= 2 ? cUp : sc <= -2 ? cDn : cMute
-
-f_biasRow(int row, string tf, int sc, float r) =>
+// ek TF ki line: har column "value ▲/▼ tag"
+f_tfRow(int row, string tf, int sc, float k, float d, int dDir, int dAgo, float vr, bool vUp, float vq, bool qUp, float pc) =>
+    string bT = na(sc) ? "-" : (sc > 0 ? "+" : "") + str.tostring(sc) + (sc >= 2 ? " ▲ BULL" : sc <= -2 ? " ▼ BEAR" : " NEUTRAL")
+    color  bC = na(sc) ? cMute : sc >= 2 ? cUp : sc <= -2 ? cDn : cMute
+    string kT = na(k) ? "-" : str.tostring(k, "#") + (k >= nz(d) ? " ▲" : " ▼") + (k < 20 ? " OS" : k > 80 ? " OB" : "")
+    color  kC = na(k) ? cMute : k < 20 ? cUp : k > 80 ? cDn : cTxt
+    string dT = dDir == 1 ? str.tostring(dAgo) + " ▲ BULL" : dDir == -1 ? str.tostring(dAgo) + " ▼ BEAR" : "-"
+    color  dC = dDir == 1 ? cUp : dDir == -1 ? cDn : cMute
+    string vT = na(vr) ? "-" : str.tostring(vr, "#") + (vUp ? " ▲" : " ▼") + (vr > 80 ? " HIGH" : vr < 20 ? " LOW" : "")
+    color  vC = na(vr) ? cMute : vr > 80 ? cOrgT : vr < 20 ? cMute : cTxt
+    string qT = na(vq) ? "-" : str.tostring(vq, "#.0") + (qUp ? " ▲" : " ▼") + (vq >= 1.5 ? " HIGH" : vq <= 0.7 ? " LOW" : "")
+    color  qC = na(vq) ? cMute : vq >= 1.5 ? cBlue : vq <= 0.7 ? cMute : cTxt
+    string pT = na(pc) ? "-" : f_px(pc) + (close >= pc ? " ▲" : " ▼")
+    color  pC = na(pc) ? cMute : close >= pc ? cUp : cDn
     f_cell(0, row, tf, cTxt, color.white)
-    f_cell(1, row, f_biasTxt(sc), color.white, f_biasClr(sc))
-    f_cell(2, row, na(r) ? "-" : str.tostring(r, "#.0"), cTxt, color.white)
-
-f_age(int t) =>
-    int mins = int((timenow - t) / 60000)
-    mins < 60 ? str.tostring(mins) + "m pehle" : str.tostring(int(mins / 60)) + "h " + str.tostring(mins % 60) + "m pehle"
+    f_cell(1, row, bT, bC, color.white, not na(sc) and math.abs(sc) >= 2)
+    f_cell(2, row, kT, kC, color.white, not na(k) and (k < 20 or k > 80))
+    f_cell(3, row, dT, dC, color.white, dDir != 0)
+    f_cell(4, row, vT, vC, color.white, not na(vr) and vr > 80)
+    f_cell(5, row, qT, qC, color.white, not na(vq) and vq >= 1.5)
+    f_cell(6, row, pT, pC, color.white, not na(pc))
 
 if barstate.islast and showTbl
-    bool has = sigDir != 0
-    color sc = sigDir == 1 ? cUp : cDn
-    // ---- status ----
-    string st  = "NO SIGNAL"
-    string sx  = "wait karo"
-    color  stc = cMute
-    if has
-        float fav  = sigDir == 1 ? close - entry : entry - close
-        float ageH = (timenow - sigT) / 3600000.0
-        if stCode == 2
-            st := "INVALID", sx := "SL hit", stc := cDn
-        else if stCode == 3
-            st := "CLOSED", sx := "BE par (0R)", stc := cMute
-        else if stCode == 4
-            st := "CLOSED", sx := "trail " + (closeR >= 0 ? "+" : "") + str.tostring(closeR, "#.0") + "R", stc := closeR >= 0 ? cUp : cDn
-        else if tpHit >= 1
-            st := "TP" + str.tostring(tpHit) + " HIT", sx := tpHit == 1 ? "SL ko BE karo" : "trail chalao", stc := cUp
-        else if ageH > expiryH
-            st := "EXPIRED", sx := str.tostring(expiryH) + "h se purana", stc := cMute
-        else if fav > validR * rr
-            st := "LATE", sx := "pullback ka wait", stc := cOrg
-        else
-            st := "VALID", sx := "entry le sakte ho", stc := cUp
-
-    f_cell(0, 0, "SC-1H", cTxt, cHead)
-    f_cell(1, 0, canSig ? "1H close signal" : "1H ya chhota chart", canSig ? cMute : cDn, cHead)
-    f_cell(2, 0, "", cMute, cHead)
-    f_row(1, "SIGNAL", has ? (sigDir == 1 ? "BUY " : "SELL ") + f_grade(sigSc) : "-", has ? sc : cMute, has ? str.tostring(sigSc) + "/8" : "", cMute)
-    f_row(2, "TIME", has ? str.format_time(sigT, "dd-MMM HH:mm", tzIn) : "-", cTxt, has ? f_age(sigT) : "", cMute)
-    f_row(3, "ENTRY", has ? f_px(entry) : "-", cTxt, "", cMute)
-    f_row(4, "SL", has ? f_px(sl) : "-", cDn, has ? (beOn ? "BE " + f_px(entry) : "-" + str.tostring(rr, format.mintick)) : "", beOn ? cGold : cMute)
-    f_row(5, "TP1", has ? f_px(tp1) : "-", cUp, has ? (tpHit >= 1 ? "HIT ✓" : str.tostring(tp1R) + "R") : "", tpHit >= 1 ? cUp : cMute)
-    f_row(6, "TP2", has ? f_px(tp2) : "-", cUp, has ? (tpHit >= 2 ? "HIT ✓" : str.tostring(tp2R) + "R") : "", tpHit >= 2 ? cUp : cMute)
-    f_row(7, "TP3", has ? f_px(tp3) : "-", cUp, has ? (tpHit >= 3 ? "HIT ✓" : str.tostring(tp3R) + "R") : "", tpHit >= 3 ? cUp : cMute)
-    f_row(8, "TRAIL", dir != 0 ? f_px(trail) : "-", cTxt, "", cMute)
-    f_row(9, "AREA", has and sigArea != "" ? sigArea : "-", cGold, "", cMute)
-    f_cell(0, 10, "STATUS", cTxt, cHead)
-    f_cell(1, 10, st, color.white, stc)
-    f_cell(2, 10, sx, stc, color.white)
-    f_row(11, "HTF 4H / D", f_biasTxt(c4) + " / " + f_biasTxt(cDy), cTxt, htfMode == "Off" ? "filter OFF" : htfMode == "4H + D dono same" ? "strict" : "ulta nahi", cMute)
-    // ---- bias ----
-    f_cell(0, 12, "TF", cTxt, cHead)
-    f_cell(1, 12, "BIAS", cTxt, cHead)
-    f_cell(2, 12, "RSI", cTxt, cHead)
-    f_biasRow(13, "5m", b5, r5)
-    f_biasRow(14, "15m", b15, r15)
-    f_biasRow(15, "30m", b30, r30)
-    f_biasRow(16, "1H", b60, r60)
-    f_biasRow(17, "4H", b240, r240)
-    f_biasRow(18, "D", bD, rD)
-    // ---- volume profile ----
-    f_row(19, "POC (aaj)", f_px(tPOC), color.rgb(41, 98, 255), na(tPOC) ? "" : close > tPOC ? "Above" : "Below", na(tPOC) ? cMute : close > tPOC ? cUp : cDn)
-    f_row(20, "VAH / VAL", f_px(tVAH), cTxt, f_px(tVAL), cTxt)
-    f_row(21, "POC (kal)", f_px(yPOC), cMute, f_px(yVAH) + " / " + f_px(yVAL), cMute)
-    string vTxt = hVR < 20 ? "LOW" : hVR > 80 ? "HIGH" : "NORMAL"
-    f_row(22, "Vol (1H)", vTxt, hVR < volMinPct ? cDn : cTxt, str.tostring(hVR, "#") + "%", cMute)
-    f_row(23, "Score abhi", "B " + str.tostring(scoreL) + "/8", cUp, "S " + str.tostring(scoreS) + "/8", cDn)
-    f_row(24, "Itihaas", nClosed > 0 ? "TP1 " + str.tostring(100.0 * nWin / math.max(1, nClosed + (dir != 0 ? 1 : 0)), "#") + "% (" + str.tostring(nWin) + "/" + str.tostring(nClosed + (dir != 0 ? 1 : 0)) + ")" : "-", cTxt,
+    f_sec(0, canSig ? "HAR TIMEFRAME" : "HAR TIMEFRAME  (signal ke liye chart 1H ya chhota karo)")
+    f_cell(0, 1, "TF", cTxt, cHead, true)
+    f_cell(1, 1, "BIAS", cTxt, cHead, true)
+    f_cell(2, 1, "STOCH RSI", cTxt, cHead, true)
+    f_cell(3, 1, "RSI DIV (7)", cTxt, cHead, true)
+    f_cell(4, 1, "VOLATILITY", cTxt, cHead, true)
+    f_cell(5, 1, "VOLUME", cTxt, cHead, true)
+    f_cell(6, 1, "POC", cTxt, cHead, true)
+    f_tfRow(2, "5m", b5, k5, kd5, dv5, da5, vr5, vu5, vq5, qu5, pc5)
+    f_tfRow(3, "15m", b15, k15, kd15, dv15, da15, vr15, vu15, vq15, qu15, pc15)
+    f_tfRow(4, "30m", b30, k30, kd30, dv30, da30, vr30, vu30, vq30, qu30, pc30)
+    f_tfRow(5, "1H", b60, k60, kd60, dv60, da60, vr60, vu60, vq60, qu60, pc60)
+    f_tfRow(6, "4H", b240, k240, kd240, dv240, da240, vr240, vu240, vq240, qu240, pc240)
+    f_tfRow(7, "D", bD, kD, kdD, dvD, daD, vrD, vuD, vqD, quD, pcD)
+    f_sec(8, "VOLUME PROFILE (din ka)")
+    f_row(9, "POC (aaj)", f_px(tPOC), cBlue, na(tPOC) ? "" : close > tPOC ? "Above" : "Below", na(tPOC) ? cMute : close > tPOC ? cUp : cDn)
+    f_row(10, "VAH / VAL", f_px(tVAH), cTxt, f_px(tVAL), cTxt)
+    f_row(11, "POC (kal)", f_px(yPOC), cMute, f_px(yVAH) + " / " + f_px(yVAL), cMute)
+    f_row(12, "Score abhi", "B " + str.tostring(scoreL) + "/8", cUp, "S " + str.tostring(scoreS) + "/8", cDn)
+    int nAll = nClosed + (dir != 0 ? 1 : 0)
+    f_row(13, "Itihaas", nAll > 0 ? "TP1 " + str.tostring(100.0 * nWin / nAll, "#") + "% (" + str.tostring(nWin) + "/" + str.tostring(nAll) + ")" : "-", cTxt,
          nClosed > 0 ? "Net " + (sumR >= 0 ? "+" : "") + str.tostring(sumR, "#.0") + "R" : "", sumR >= 0 ? cUp : cDn)
 
 // Data window (alerts / check ke liye, chart par nahi dikhte)
