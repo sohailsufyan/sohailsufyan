@@ -1,0 +1,81 @@
+//@version=5
+// TWS Pro - improved TWS Scalping (UT Bot style ATR trailing stop)
+// Changes vs original: key value 3 (was 1), trades only with H1+H4 trend
+// (EMA21 vs EMA50 on both), signals only on closed candles (no flicker),
+// Exit label when the line flips against the trade but the trend blocks a reverse.
+// Best on M5 / M15 gold. Test on demo first.
+indicator("TWS Pro", overlay = true)
+
+keyValue  = input.float(3.0, "Key value (sensitivity)", minval = 0.1, step = 0.5)
+atrPeriod = input.int(10, "ATR period", minval = 1)
+useTrend  = input.bool(true, "H1 + H4 trend filter")
+fastLen   = input.int(21, "Trend EMA fast", minval = 1)
+slowLen   = input.int(50, "Trend EMA slow", minval = 2)
+showExit  = input.bool(true, "Show Exit labels")
+showPanel = input.bool(true, "Show trend panel")
+
+buyColor  = #22ab94
+sellColor = #f23645
+exitColor = #ff9800
+
+// ATR trailing stop (same maths as the original)
+atrDistance = keyValue * ta.atr(atrPeriod)
+float trail = na
+prevTrail = trail[1]
+if not na(atrDistance)
+    if na(prevTrail)
+        trail := close - atrDistance
+    else if close > prevTrail and close[1] > prevTrail
+        trail := math.max(prevTrail, close - atrDistance)
+    else if close < prevTrail and close[1] < prevTrail
+        trail := math.min(prevTrail, close + atrDistance)
+    else
+        trail := close > prevTrail ? close - atrDistance : close + atrDistance
+
+bullish = not na(trail) and close > trail
+flipUp  = not na(prevTrail) and bullish and not bullish[1]
+flipDn  = not na(prevTrail) and not bullish and bullish[1]
+
+// H1 + H4 trend from closed higher-timeframe candles (no repaint)
+h1f = request.security(syminfo.tickerid, "60", ta.ema(close, fastLen)[1], lookahead = barmerge.lookahead_on)
+h1s = request.security(syminfo.tickerid, "60", ta.ema(close, slowLen)[1], lookahead = barmerge.lookahead_on)
+h4f = request.security(syminfo.tickerid, "240", ta.ema(close, fastLen)[1], lookahead = barmerge.lookahead_on)
+h4s = request.security(syminfo.tickerid, "240", ta.ema(close, slowLen)[1], lookahead = barmerge.lookahead_on)
+upTrend = h1f > h1s and h4f > h4s
+dnTrend = h1f < h1s and h4f < h4s
+
+// Position state: 1 = in Buy, -1 = in Sell, 0 = flat
+var int pos = 0
+buySig   = false
+sellSig  = false
+exitSig  = false
+done = barstate.isconfirmed
+if done and flipUp
+    if not useTrend or upTrend
+        buySig := true
+        pos := 1
+    else if pos == -1
+        exitSig := true
+        pos := 0
+if done and flipDn
+    if not useTrend or dnTrend
+        sellSig := true
+        pos := -1
+    else if pos == 1
+        exitSig := true
+        pos := 0
+
+plot(trail, "ATR trailing stop", color = color.new(bullish ? buyColor : sellColor, 10), linewidth = 2)
+plotshape(buySig, "Buy", shape.labelup, location.belowbar, buyColor, text = "Buy", textcolor = color.white, size = size.small)
+plotshape(sellSig, "Sell", shape.labeldown, location.abovebar, sellColor, text = "Sell", textcolor = color.white, size = size.small)
+plotshape(showExit and exitSig, "Exit", shape.xcross, location.abovebar, exitColor, text = "Exit", textcolor = exitColor, size = size.tiny)
+
+var table panel = table.new(position.top_right, 1, 1)
+if showPanel and barstate.islast
+    txt = upTrend ? "H1+H4 UP: sirf Buy" : dnTrend ? "H1+H4 DOWN: sirf Sell" : "H1+H4 MIXED: no trade"
+    bg  = upTrend ? buyColor : dnTrend ? sellColor : color.gray
+    table.cell(panel, 0, 0, txt, bgcolor = color.new(bg, 20), text_color = color.white)
+
+alertcondition(buySig, "TWS Pro Buy", "TWS Pro BUY {{ticker}} at {{close}}")
+alertcondition(sellSig, "TWS Pro Sell", "TWS Pro SELL {{ticker}} at {{close}}")
+alertcondition(exitSig, "TWS Pro Exit", "TWS Pro EXIT {{ticker}} at {{close}}")
