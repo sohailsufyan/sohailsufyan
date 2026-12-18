@@ -24,6 +24,9 @@
 //|   v18.31: NEVER closes in loss: smart cut removed, DD halt now   |
 //|           locks 1:1 (no close), cross-rescue off. Only profit    |
 //|           exits, net-positive harvest/prune, or manual CLOSE ALL |
+//|   v18.32: widening DCA grid (1.0/1.3/1.7/2.2/2.8 x step), DCA    |
+//|           waits for exhaustion (M5 wick / RSI / flow), staged    |
+//|           2-step unlock of the 1:1 lock, setup learning saved    |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
 //|   2. Exact Math-Based Hedge Sizing (No Blind Martingale)         |
 //|   3. Anti-Whipsaw Structure Hedge + Choppy Zone Auto-Expansion   |
@@ -193,6 +196,14 @@ const double ATR_RIDE_MULT_SWING  = 0.45;  // Kalman flip buffer = 0.45 x ATR (s
 const int    SCALP_CUT_FLIP_COUNT   = 6;     // no scalp entry when >= this many of 10 TFs are against it
 const double SCALP_SPREAD_MAX_SHARE = 0.25;  // skip scalp if spread cost > 25% of scalp min profit
 const double SCALP_PULL_MAX_ATR     = 1.20;  // M1 pullback: close must be within 1.2 x ATR(M1) of EMA21
+// v18.32 recovery upgrades
+const double STEP_GROW_LIN          = 0.30;  // step x (1 + 0.30(n-1) + 0.05(n-1)(n-2)): 1.0,1.3,1.7,2.2,2.8
+const double STEP_GROW_QUAD         = 0.05;
+const double DCA_FORCE_STEP_MULT    = 2.00;  // DCA without exhaustion only after 2 x step against
+const double DCA_RSI_LOW            = 30.0;  // M5 RSI exhaustion for a buy DCA
+const double DCA_RSI_HIGH           = 70.0;  // M5 RSI exhaustion for a sell DCA
+const double DCA_FLOW_PCT           = 58.0;  // 2-min buy% (sell% for sells) that shows the turn
+const double UNWIND_STAGE1_FRAC     = 0.50;  // staged unlock: bank this share of the winning side first
 const bool               InpAutoCalibrateAsset   = true  ; // Auto-Calibrate Gold / Crypto / FX
 const bool               InpSwapFreeMode         = true  ; // Ignore Broker Swap in Net P/L
 const bool               InpDrawSignalArrows     = true  ; // Draw Buy/Sell Signal Arrows
@@ -354,6 +365,8 @@ double      gScalpFreezeRelockPx   = 0.0;
 double      gSwingFreezeRelockPx   = 0.0;
 int         gScalpFreezeRelockDir  = 0;
 int         gSwingFreezeRelockDir  = 0;
+int         gScalpUnwindStage      = 0;   // v18.32: 0 none/locked, 1 half unwound, 2 fully unwound
+int         gSwingUnwindStage      = 0;
 double      gScalpRescueBank       = 0.0;
 double      gHarvestNetBank        = 0.0;
 double      gPendingClosePLScalp   = 0.0;
@@ -1064,6 +1077,8 @@ void SaveAdvHedgeStateGV()
    GlobalVariableSet(AdvHedgeGvKey("HSC_TIME"),    (double)gLastHarvestScalpTime);
    GlobalVariableSet(AdvHedgeGvKey("HSW_TIME"),    (double)gLastHarvestSwingTime);
    GlobalVariableSet(AdvHedgeGvKey("RES_TIME"),    (double)gLastRescueTime);
+   GlobalVariableSet(AdvHedgeGvKey("SC_UWST"),     (double)gScalpUnwindStage);
+   GlobalVariableSet(AdvHedgeGvKey("SW_UWST"),     (double)gSwingUnwindStage);
 }
 
 void LoadAdvHedgeStateGV()
@@ -1080,6 +1095,8 @@ void LoadAdvHedgeStateGV()
    if(GlobalVariableCheck(AdvHedgeGvKey("HSC_TIME")))    gLastHarvestScalpTime = (datetime)(long)GlobalVariableGet(AdvHedgeGvKey("HSC_TIME"));
    if(GlobalVariableCheck(AdvHedgeGvKey("HSW_TIME")))    gLastHarvestSwingTime = (datetime)(long)GlobalVariableGet(AdvHedgeGvKey("HSW_TIME"));
    if(GlobalVariableCheck(AdvHedgeGvKey("RES_TIME")))    gLastRescueTime = (datetime)(long)GlobalVariableGet(AdvHedgeGvKey("RES_TIME"));
+   if(GlobalVariableCheck(AdvHedgeGvKey("SC_UWST")))     gScalpUnwindStage = (int)MathRound(GlobalVariableGet(AdvHedgeGvKey("SC_UWST")));
+   if(GlobalVariableCheck(AdvHedgeGvKey("SW_UWST")))     gSwingUnwindStage = (int)MathRound(GlobalVariableGet(AdvHedgeGvKey("SW_UWST")));
 }
 
 bool IsBasketFreezeLocked(const BasketState &st) { return st.isScalp ? gScalpFreezeLocked : gSwingFreezeLocked; }
@@ -1100,12 +1117,45 @@ void SetBasketFreezeLock(const BasketState &st, bool locked, double relockPx = 0
       gSwingFreezeRelockPx  = relockPx;
       gSwingFreezeRelockDir = relockDir;
    }
+   // v18.32: a new lock or a full clear restarts the staged unlock
+   if(locked || relockPx <= 0.0)
+   {
+      if(st.isScalp) gScalpUnwindStage = 0; else gSwingUnwindStage = 0;
+   }
+   SaveAdvHedgeStateGV();
+}
+
+int GetUnwindStage(const BasketState &st) { return st.isScalp ? gScalpUnwindStage : gSwingUnwindStage; }
+void SetUnwindStage(const BasketState &st, int stage)
+{
+   if(st.isScalp) gScalpUnwindStage = stage; else gSwingUnwindStage = stage;
    SaveAdvHedgeStateGV();
 }
 
 //+------------------------------------------------------------------+
 //| SELF-LEARNING ADAPTIVE MODULE WEIGHT PRUNING                     |
 //+------------------------------------------------------------------+
+//--- v18.32: setup learning survives restarts (per symbol + magic instance)
+string TagGvKey(int i, string wl) { return InstanceKeyBase() + "_T" + IntegerToString(i) + wl; }
+
+void RecalcTagWeight(int i)
+{
+   int tot = gTagStats[i].wins + gTagStats[i].losses;
+   if(tot >= 3)
+   {
+      double wr = (double)gTagStats[i].wins / (double)tot;
+      gTagStats[i].weight = MathMax(0.55, MathMin(1.35, 0.55 + wr * 0.80));
+   }
+   else gTagStats[i].weight = 1.0;
+}
+
+void SaveTagStatGV(int i)
+{
+   if(!InpPersistStateGV) return;
+   GlobalVariableSet(TagGvKey(i, "W"), (double)gTagStats[i].wins);
+   GlobalVariableSet(TagGvKey(i, "L"), (double)gTagStats[i].losses);
+}
+
 void InitAdaptiveTagWeights()
 {
    string tags[16] = {
@@ -1121,6 +1171,12 @@ void InitAdaptiveTagWeights()
       gTagStats[i].wins   = 0;
       gTagStats[i].losses = 0;
       gTagStats[i].weight = 1.0;
+      if(InpPersistStateGV)
+      {
+         if(GlobalVariableCheck(TagGvKey(i, "W"))) gTagStats[i].wins   = (int)MathRound(GlobalVariableGet(TagGvKey(i, "W")));
+         if(GlobalVariableCheck(TagGvKey(i, "L"))) gTagStats[i].losses = (int)MathRound(GlobalVariableGet(TagGvKey(i, "L")));
+         RecalcTagWeight(i);
+      }
    }
    UpdateTopSetupLabel();
 }
@@ -1146,12 +1202,14 @@ void RecordTagOutcome(string tag, double netPL)
          if(netPL >= 0.0) gTagStats[i].wins++;
          else             gTagStats[i].losses++;
 
-         int tot = gTagStats[i].wins + gTagStats[i].losses;
-         if(tot >= 3)
+         // keep learning recent: halve old counts after 100 results
+         if(gTagStats[i].wins + gTagStats[i].losses > 100)
          {
-            double wr = (double)gTagStats[i].wins / (double)tot;
-            gTagStats[i].weight = MathMax(0.55, MathMin(1.35, 0.55 + wr * 0.80));
+            gTagStats[i].wins   = (gTagStats[i].wins + 1) / 2;
+            gTagStats[i].losses = (gTagStats[i].losses + 1) / 2;
          }
+         RecalcTagWeight(i);
+         SaveTagStatGV(i);
       }
    }
    UpdateTopSetupLabel();
@@ -2221,6 +2279,77 @@ bool ExecuteEmergencyFreezeLock(BasketState &st, const BasketInfo &b, string rea
    return false;
 }
 
+//--- v18.32 helpers for the staged unlock ---
+// Closes up to maxLots of the winning side, only legs that are in profit. Returns lots closed.
+double CloseWinnerLots(BasketState &st, int winDir, double maxLots, double &booked)
+{
+   booked = 0.0;
+   double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   ulong  tks[];
+   double vols[];
+   int n = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != st.magic) continue;
+      int pt = (int)PositionGetInteger(POSITION_TYPE);
+      if((winDir > 0 && pt != POSITION_TYPE_BUY) || (winDir < 0 && pt != POSITION_TYPE_SELL)) continue;
+      ulong posId = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+      double pl = PositionGetDouble(POSITION_PROFIT) +
+                  (InpSwapFreeMode ? 0.0 : PositionGetDouble(POSITION_SWAP)) +
+                  GetPositionEntryCommission(posId);
+      if(pl <= 0.0) continue;
+      ArrayResize(tks, n + 1);
+      ArrayResize(vols, n + 1);
+      tks[n] = tk;
+      vols[n] = PositionGetDouble(POSITION_VOLUME);
+      n++;
+   }
+   double closed = 0.0;
+   for(int k = 0; k < n; k++)
+   {
+      double remain = maxLots - closed;
+      if(remain < minLot - 1e-9) break;
+      double take = MathMin(vols[k], remain);
+      double realized = 0.0;
+      if(SafeTrimPositionLot(st.magic, tks[k], vols[k], take, realized))
+      {
+         closed += take;
+         booked += realized;
+      }
+   }
+   gBasketCacheValid = false;
+   return closed;
+}
+
+// Trims the worst losing leg on loseDir using at most 'budget' dollars of booked profit.
+bool TrimWorstLoser(BasketState &st, int loseDir, double budget, double &realized)
+{
+   realized = 0.0;
+   if(budget <= 0.0) return false;
+   ulong tk = 0;
+   double wpl = 0.0, wvol = 0.0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong t = PositionGetTicket(i);
+      if(t == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != st.magic) continue;
+      int pt = (int)PositionGetInteger(POSITION_TYPE);
+      if((loseDir > 0 && pt != POSITION_TYPE_BUY) || (loseDir < 0 && pt != POSITION_TYPE_SELL)) continue;
+      ulong posId = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+      double pl = PositionGetDouble(POSITION_PROFIT) +
+                  (InpSwapFreeMode ? 0.0 : PositionGetDouble(POSITION_SWAP)) +
+                  GetPositionEntryCommission(posId);
+      if(pl < wpl) { wpl = pl; tk = t; wvol = PositionGetDouble(POSITION_VOLUME); }
+   }
+   if(tk == 0 || wpl >= -1.0 || wvol <= 0.0) return false;
+   double trim = budget / (MathAbs(wpl) / wvol);
+   return SafeTrimPositionLot(st.magic, tk, wvol, trim, realized);
+}
+
 //--- Upgrade 4B: Manage Active 1:1 Freeze Lock, Smart Reversal Unwind & Re-Lock ---
 bool ManageFreezeLockAndUnwind(BasketState &st, const BasketInfo &b)
 {
@@ -2240,6 +2369,31 @@ bool ManageFreezeLockAndUnwind(BasketState &st, const BasketInfo &b)
    {
       bool breached = (relockDir < 0 && bid <= relockPx) || (relockDir > 0 && ask >= relockPx);
       if(breached) { ExecuteEmergencyFreezeLock(st, b, "RELOCK GUARD"); return true; }
+
+      // v18.32 staged unlock, step 2: bank the rest of the winning side once M15 confirms too
+      if(GetUnwindStage(st) == 1 && (TimeCurrent() - gLastOrderFailTime) >= 10 && IsTradeExecutionAllowed())
+      {
+         double e15 = CalcFastEma(PERIOD_M15, 21, 1), c15 = iClose(_Symbol, PERIOD_M15, 1);
+         double e5  = CalcFastEma(PERIOD_M5, 21, 1),  c5  = iClose(_Symbol, PERIOD_M5, 1);
+         bool go = (relockDir > 0) ? (e15 > 0.0 && c15 < e15 && e5 > 0.0 && c5 < e5)
+                                   : (e15 > 0.0 && c15 > e15 && e5 > 0.0 && c5 > e5);
+         if(go)
+         {
+            double booked2 = 0.0;
+            double closed2 = CloseWinnerLots(st, relockDir, 1e9, booked2);
+            if(closed2 > 0.0)
+            {
+               double trimPL2 = 0.0;
+               if(booked2 > 0.0) TrimWorstLoser(st, -relockDir, booked2 * 0.75, trimPL2);
+               SetUnwindStage(st, 2);
+               ResetTrailPeaks(st);
+               st.statusText = "UNWIND 2/2 BANKED +$" + DoubleToString(booked2 + trimPL2, 2);
+               gStatusText   = "[" + st.tag + "] " + st.statusText;
+               return true;
+            }
+         }
+         st.statusText = "UNWIND 1/2 | WAIT M15 CONFIRM";
+      }
       return false;
    }
 
@@ -2289,35 +2443,20 @@ bool ManageFreezeLockAndUnwind(BasketState &st, const BasketInfo &b)
 
    if(!revConfirmed) { st.statusText = "1:1 FROZEN | WIN +$" + DoubleToString(winPL, 1); return true; }
 
-   trade.SetExpertMagicNumber(st.magic);
-   SetAutoFilling(_Symbol);
+   // v18.32 staged unlock, step 1: bank only part of the winning side now; the rest waits
+   // for an M15 confirmation (step 2). The relock guard covers both steps.
+   double winLots = (winDir > 0) ? b.buyLots : b.sellLots;
+   double stage1Lots = winLots * UNWIND_STAGE1_FRAC;
+   if(stage1Lots < SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN)) stage1Lots = winLots; // too small to split
    double bookedSum = 0.0;
-   bool allWinnerPositionsClosed = true;
-   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   double closedLots = CloseWinnerLots(st, winDir, stage1Lots, bookedSum);
+   if(closedLots <= 0.0)
    {
-      ulong tk = PositionGetTicket(i);
-      if(tk == 0) continue;
-      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
-      if((ulong)PositionGetInteger(POSITION_MAGIC) != st.magic) continue;
-      int pt = (int)PositionGetInteger(POSITION_TYPE);
-      if((winDir > 0 && pt != POSITION_TYPE_BUY) || (winDir < 0 && pt != POSITION_TYPE_SELL)) continue;
-
-      ulong posId = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
-      double pl = PositionGetDouble(POSITION_PROFIT) +
-                  (InpSwapFreeMode ? 0.0 : PositionGetDouble(POSITION_SWAP)) +
-                  GetPositionEntryCommission(posId);
-      if(pl > 0.0)
-      {
-         double historyBefore = GetPositionHistoryNetPL(posId);
-         bool closeSent = trade.PositionClose(tk);
-         if(closeSent && TradeRetcodeSuccessful() && !PositionSelectByTicket(tk))
-            bookedSum += GetPositionHistoryNetPL(posId) - historyBefore;
-         else
-            allWinnerPositionsClosed = false;
-      }
+      gLastOrderFailTime = TimeCurrent();
+      st.statusText = "1:1 FROZEN | UNWIND RETRY";
+      return true;
    }
-
-   if(!allWinnerPositionsClosed || bookedSum <= 0.0)
+   if(bookedSum <= 0.0)
    {
       // Some winner legs may already be gone: never keep a stale 1:1 lock flag.
       gBasketCacheValid = false;
@@ -2372,8 +2511,13 @@ bool ManageFreezeLockAndUnwind(BasketState &st, const BasketInfo &b)
    double nextRelockPx = (winDir > 0) ? (extHi + guardDist) : (extLo - guardDist);
    SetBasketFreezeLock(st, false, nextRelockPx, winDir);
    gBasketCacheValid = false;
+   RefreshBasketCache();
+   BasketInfo afterUw;
+   GetBasketInfo(st.magic, afterUw);
+   double winLeft = (winDir > 0) ? afterUw.buyLots : afterUw.sellLots;
+   SetUnwindStage(st, (winLeft > 0.0) ? 1 : 2); // nothing left to bank -> already fully unwound
    ResetTrailPeaks(st);
-   st.statusText = "UNWIND BANKED +$" + DoubleToString(bookedSum, 2);
+   st.statusText = "UNWIND 1/2 BANKED +$" + DoubleToString(bookedSum, 2);
    gStatusText   = "[" + st.tag + "] " + st.statusText;
    return true;
 }
@@ -2676,6 +2820,28 @@ void ManageUnlimitedTrendExit(BasketState &st)
 //+------------------------------------------------------------------+
 //| SMART RECOVERY ENGINE (HYBRID DCA + MATH HEDGE + FREEZE LOCK)    |
 //+------------------------------------------------------------------+
+// v18.32: a DCA leg needs a sign that the move against us is tiring.
+bool IsDcaExhaustionConfirmed(int wantDir)
+{
+   if(iBars(_Symbol, PERIOD_M5) < 30) return true;
+   double o1 = iOpen(_Symbol, PERIOD_M5, 1), c1 = iClose(_Symbol, PERIOD_M5, 1);
+   double h1 = iHigh(_Symbol, PERIOD_M5, 1), l1 = iLow(_Symbol, PERIOD_M5, 1);
+   double rng = h1 - l1;
+   bool wick = false;
+   if(rng > 0.0)
+   {
+      double loW = MathMin(o1, c1) - l1, hiW = h1 - MathMax(o1, c1);
+      wick = (wantDir > 0) ? (loW >= rng * 0.40 && c1 >= l1 + rng * 0.50)
+                           : (hiW >= rng * 0.40 && c1 <= h1 - rng * 0.50);
+   }
+   double rsi = CalcFastRsi(PERIOD_M5, 14, 1);
+   bool rsiX = (wantDir > 0) ? (rsi <= DCA_RSI_LOW) : (rsi >= DCA_RSI_HIGH);
+   bool realFresh = (gOfRealTime > 0 && TimeCurrent() - gOfRealTime < 30);
+   double buyPct = realFresh ? gOfRealBuyPct : gOfBuyPct2m;
+   bool flow = (wantDir > 0) ? (buyPct >= DCA_FLOW_PCT) : (buyPct <= 100.0 - DCA_FLOW_PCT);
+   return (wick || rsiX || flow);
+}
+
 void ManageSmartRecovery(BasketState &st)
 {
    BasketInfo b;
@@ -2720,6 +2886,9 @@ void ManageSmartRecovery(BasketState &st)
    double stepDist = GetRecoveryStepDist(st.isScalp); // v18.26 ATR-adaptive
    if(InpSpreadAdaptiveRec && spDist > 0.0)
       stepDist = MathMax(stepDist, spDist * 4.5);
+   // v18.32 widening grid: each new leg needs a bigger move (1.0, 1.3, 1.7, 2.2, 2.8 x step)
+   int nLeg = MathMax(1, b.totalCount);
+   stepDist *= 1.0 + STEP_GROW_LIN * (nLeg - 1) + STEP_GROW_QUAD * (nLeg - 1) * (nLeg - 2);
 
    int  wantDir = 0;
    bool isHedge = false;
@@ -2762,6 +2931,16 @@ void ManageSmartRecovery(BasketState &st)
    if(wantDir == 0) return;
    if(!isHedge && gMxBlock) { st.statusText = "DCA PAUSED: NEWS"; return; } // v18.28: hedges/locks still allowed
    if(!isHedge && IsFridayGuardWindow()) { st.statusText = "DCA PAUSED: FRIDAY"; return; } // v18.30
+   if(!isHedge)
+   {
+      // v18.32: wait for exhaustion unless price is already 2 x step past the last leg
+      double adverse = (wantDir > 0) ? (b.lastOpenPrice - ask) : (bid - b.lastOpenPrice);
+      if(!IsDcaExhaustionConfirmed(wantDir) && adverse < stepDist * DCA_FORCE_STEP_MULT)
+      {
+         st.statusText = "DCA WAIT: EXHAUSTION";
+         return;
+      }
+   }
 
    double nextLot = 0.0;
    if(isHedge)
@@ -3140,7 +3319,7 @@ void UpdatePanel(bool force = false)
                    ? " | [1:1 LOCKED]"
                    : (" | RBank:$" + DoubleToString(gScalpRescueBank, 1));
    CreateLabel(gPrefix + "HDR", x + 10, y + 8,
-               "DUAL QUANT v18.31 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
+               "DUAL QUANT v18.32 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
 
    string hmmStr = (gHmmState == HMM_TRENDING) ? "TREND" : (gHmmState == HMM_PANIC ? "PANIC" : "RANGE");
    CreateLabel(gPrefix + "L1", x + 10, y + 28,
