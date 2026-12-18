@@ -1,7 +1,8 @@
 //@version=5
 // TWS Sniper - TWS line + 7 expert indicators + 2 higher timeframes
 // Entry: TWS line flips, 5+ of 7 indicators agree, both higher TFs agree,
-//        market not choppy, strong candle that breaks the recent swing.
+//        strong candle that breaks the recent swing. Choppy market only
+//        shows a grey warning (blocking is optional in settings).
 // Exit:  "Buy close" / "Sell close" on rejection at a stretched top/bottom,
 //        or when the TWS line flips, or when HTF 1 turns against.
 // Signals only on closed candles. Test on demo first.
@@ -27,7 +28,7 @@ grpS = "3. Indicator votes"
 minVotes = input.int(5, "Min votes to enter (out of 7)", minval = 1, maxval = 7, group = grpS, tooltip = "EMA 21/50, EMA 200, Supertrend, MACD, RSI, DMI, Ichimoku")
 
 grpF = "4. Fakeout filter"
-useChop  = input.bool(true, "No trade in choppy market", group = grpF)
+useChop  = input.bool(false, "Block trades in choppy market", group = grpF, tooltip = "OFF: signals come in choppy market too, grey background only warns")
 chopLen  = input.int(14, "Choppiness length", minval = 2, group = grpF)
 chopMax  = input.float(55, "Choppy if Choppiness above", group = grpF)
 adxMin   = input.float(18, "Choppy if ADX below", group = grpF)
@@ -172,7 +173,7 @@ if barstate.isconfirmed
 // ---------------- Drawing ----------------
 plot(trail, "TWS line", color = color.new(bullish ? buyColor : sellColor, 10), linewidth = 2)
 plot(showEma ? ema200 : na, "EMA 200", color = color.new(color.orange, 30), linewidth = 1)
-bgcolor(showChop and useChop and choppy ? color.new(color.gray, 85) : na, title = "Choppy market")
+bgcolor(showChop and choppy ? color.new(color.gray, 85) : na, title = "Choppy market")
 plotshape(buySig, "Buy", shape.labelup, location.belowbar, buyColor, text = "Buy", textcolor = color.white, size = size.small)
 plotshape(sellSig, "Sell", shape.labeldown, location.abovebar, sellColor, text = "Sell", textcolor = color.white, size = size.small)
 plotshape(buyClose, "Buy close", shape.labeldown, location.abovebar, closeColor, text = "Buy close", textcolor = color.white, size = size.small)
