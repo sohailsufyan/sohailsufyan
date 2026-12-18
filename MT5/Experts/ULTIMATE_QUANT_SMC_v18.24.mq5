@@ -21,6 +21,9 @@
 //|           DXY retry, Friday no-new-risk window, one entry per    |
 //|           bar, no scalp against a flipped trend, struct ternary, |
 //|           halt-close retry throttle                              |
+//|   v18.31: NEVER closes in loss: smart cut removed, DD halt now   |
+//|           locks 1:1 (no close), cross-rescue off. Only profit    |
+//|           exits, net-positive harvest/prune, or manual CLOSE ALL |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
 //|   2. Exact Math-Based Hedge Sizing (No Blind Martingale)         |
 //|   3. Anti-Whipsaw Structure Hedge + Choppy Zone Auto-Expansion   |
@@ -136,7 +139,6 @@ input double             InpDcaMultiplier        = 1.25  ; // Smart DCA Multipli
 input int                InpMaxDcaCount          = 6     ; // Hard Max Legs per Basket
 input bool               InpUseFreezeLock        = true  ; // Emergency 1:1 Freeze Lock + Unwind
 input int                InpFreezeTriggerLegs    = 4     ; // Trigger 1:1 Freeze at N Open Legs
-input bool               InpScalpSmartCut        = true  ; // Scalp: close 1st leg if trend flips (no DCA/hedge into reversal)
 
 input group "=== 5. DRAWDOWN % ==="
 input double             InpMaxDailyDDPct        = 5.0   ; // Hard Daily Drawdown Limit (%)
@@ -188,7 +190,7 @@ const double ATR_ARM_MULT_SWING   = 1.00;  // Trail arms at 1.00 x ATR move on o
 const double ATR_RIDE_MULT_SCALP  = 0.30;  // Kalman flip buffer = 0.30 x ATR (scalp)
 const double ATR_RIDE_MULT_SWING  = 0.45;  // Kalman flip buffer = 0.45 x ATR (swing)
 // v18.29 Scalp fixes
-const int    SCALP_CUT_FLIP_COUNT   = 6;     // smart cut: >= this many of 10 TFs against the scalp
+const int    SCALP_CUT_FLIP_COUNT   = 6;     // no scalp entry when >= this many of 10 TFs are against it
 const double SCALP_SPREAD_MAX_SHARE = 0.25;  // skip scalp if spread cost > 25% of scalp min profit
 const double SCALP_PULL_MAX_ATR     = 1.20;  // M1 pullback: close must be within 1.2 x ATR(M1) of EMA21
 const bool               InpAutoCalibrateAsset   = true  ; // Auto-Calibrate Gold / Crypto / FX
@@ -220,7 +222,7 @@ const double             InpChopZoneExpandMult   = 1.45  ; // Zone Width Expansi
 const double             InpFreezeTriggerDDPct   = 5.0   ; // OR Trigger Freeze at Basket DD % Equity
 const double             InpUnwindMinProfitUsd   = 10.0  ; // Min Profit ($) on Win Side to Unwind
 const double             InpUnwindRelockAtrMult  = 0.85  ; // Protective Re-Lock Distance (x M15 ATR)
-const bool               InpUseCrossRescue       = true  ; // 5. Scalp-to-Swing Cross-Rescue Bank
+const bool               InpUseCrossRescue       = false ; // 5. Scalp-to-Swing Cross-Rescue Bank
 const double             InpCrossRescuePct       = 50.0  ; // % of Closed Scalp Profit to Rescue Bank
 const double             InpCrossRescueMinUsd    = 5.0   ; // Min Rescue Bank ($) to Trim Swing Loser
 const bool               InpUseEma21Scalp        = true  ; // Enable EMA21 Near + Structure Scalping
@@ -635,6 +637,15 @@ double MoneyPerPriceUnit(double lots)
    double tickVal  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
    if(tickSize <= 0.0 || tickVal <= 0.0 || lots <= 0.0) return 0.0;
    return (tickVal / tickSize) * lots;
+}
+
+// Broker/terminal allow trading (ignores the EA's own DD halt).
+bool IsTerminalTradeAllowed()
+{
+   if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED)) return false;
+   if(!MQLInfoInteger(MQL_TRADE_ALLOWED)) return false;
+   if(SymbolInfoInteger(_Symbol, SYMBOL_TRADE_MODE) == SYMBOL_TRADE_MODE_DISABLED) return false;
+   return true;
 }
 
 bool IsTradeExecutionAllowed()
@@ -2151,7 +2162,7 @@ bool ExecuteEmergencyFreezeLock(BasketState &st, const BasketInfo &b, string rea
 {
    if(!InpUseFreezeLock || !gIsHedgingAccount) return false;
    if((TimeCurrent() - gLastOrderFailTime) < 10) return false;
-   if(!IsTradeExecutionAllowed() || !IsSpreadAcceptable()) return false;
+   if(!IsTerminalTradeAllowed()) return false; // v18.31: a lock is risk-reducing, allowed during the DD halt
 
    double stepLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
    if(stepLot <= 0.0) stepLot = 0.01;
@@ -2691,23 +2702,6 @@ void ManageSmartRecovery(BasketState &st)
       }
    }
 
-   // v18.29 Scalp smart cut: one losing leg + trend flipped against it -> close it
-   // at the first recovery step instead of averaging or hedging into a reversal.
-   if(st.isScalp && InpScalpSmartCut && b.totalCount == 1 && b.lastOpenPrice > 0.0)
-   {
-      double cutDist = GetRecoveryStepDist(true);
-      int    legDir  = (b.buyLots >= b.sellLots) ? 1 : -1;
-      double cBid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-      double cAsk = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-      bool   atStep  = (legDir > 0) ? (cBid <= b.lastOpenPrice - cutDist) : (cAsk >= b.lastOpenPrice + cutDist);
-      bool   flipped = (legDir > 0) ? (gMtfBearCount >= SCALP_CUT_FLIP_COUNT) : (gMtfBullCount >= SCALP_CUT_FLIP_COUNT);
-      if(atStep && flipped)
-      {
-         CloseBasketSafe(st, "SCALP SMART CUT (trend flip)");
-         return;
-      }
-   }
-
    if(relockGuard) { st.statusText = "UNWOUND | RELOCK GUARD ACTIVE"; return; }
 
    // Pause blocks strategy recovery/DCA orders, but not emergency freeze protection above.
@@ -2912,7 +2906,7 @@ void ExecuteScalpEntry()
    }
 
    if(dir == 0) return;
-   // v18.30: never open a scalp that the smart cut would already treat as a trend flip
+   // v18.30: never open a scalp when the 10-TF trend is already against it
    if((dir > 0 && gMtfBearCount >= SCALP_CUT_FLIP_COUNT) || (dir < 0 && gMtfBullCount >= SCALP_CUT_FLIP_COUNT)) return;
    if(MxBlocksEntry(dir)) { gScalp.statusText = "NEWS/MACRO BLOCK"; return; } // v18.28
 
@@ -3025,6 +3019,15 @@ void ExecuteSwingEntry()
 //+------------------------------------------------------------------+
 //| DAILY RISK GUARD, EQUITY THROTTLE & FRIDAY WEEKEND GUARD         |
 //+------------------------------------------------------------------+
+void HaltLockBasket(BasketState &st)
+{
+   if(!InpUseFreezeLock || !gIsHedgingAccount || IsBasketFreezeLocked(st)) return;
+   BasketInfo b;
+   GetBasketInfo(st.magic, b);
+   if(b.totalCount == 0 || b.netPL >= 0.0) return;
+   ExecuteEmergencyFreezeLock(st, b, "DD HALT");
+}
+
 void ManageAccountGuards()
 {
    double eq = AccountInfoDouble(ACCOUNT_EQUITY);
@@ -3059,10 +3062,12 @@ void ManageAccountGuards()
    }
 
    // Keep retrying liquidation on every tick until both baskets are flat.
-   if(gDailyHalted && (TimeCurrent() - gLastOrderFailTime) >= 3) // v18.30: no close spam if the broker rejects
+   // v18.31: DD halt never closes in loss. New entries and DCA stop; losing baskets are
+   // 1:1 freeze-locked so the drawdown cannot grow. Profit exits keep working.
+   if(gDailyHalted)
    {
-      CloseBasketSafe(gScalp, "RISK DD HALT");
-      CloseBasketSafe(gSwing, "RISK DD HALT");
+      HaltLockBasket(gScalp);
+      HaltLockBasket(gSwing);
    }
 
    // Friday Weekend Close Guard (Gold/FX only; crypto is not session-limited)
@@ -3135,7 +3140,7 @@ void UpdatePanel(bool force = false)
                    ? " | [1:1 LOCKED]"
                    : (" | RBank:$" + DoubleToString(gScalpRescueBank, 1));
    CreateLabel(gPrefix + "HDR", x + 10, y + 8,
-               "DUAL QUANT v18.30 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
+               "DUAL QUANT v18.31 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
 
    string hmmStr = (gHmmState == HMM_TRENDING) ? "TREND" : (gHmmState == HMM_PANIC ? "PANIC" : "RANGE");
    CreateLabel(gPrefix + "L1", x + 10, y + 28,
