@@ -27,6 +27,9 @@
 //|   v18.32: widening DCA grid (1.0/1.3/1.7/2.2/2.8 x step), DCA    |
 //|           waits for exhaustion (M5 wick / RSI / flow), staged    |
 //|           2-step unlock of the 1:1 lock, setup learning saved    |
+//|   v18.33: Scalp BRK_BOOM: level -> breakout -> sustain -> boom   |
+//|           candle -> entry on 50% pullback; failed breakout never |
+//|           gets DCA (hedge only); M1 pullback only in trend       |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
 //|   2. Exact Math-Based Hedge Sizing (No Blind Martingale)         |
 //|   3. Anti-Whipsaw Structure Hedge + Choppy Zone Auto-Expansion   |
@@ -204,6 +207,17 @@ const double DCA_RSI_LOW            = 30.0;  // M5 RSI exhaustion for a buy DCA
 const double DCA_RSI_HIGH           = 70.0;  // M5 RSI exhaustion for a sell DCA
 const double DCA_FLOW_PCT           = 58.0;  // 2-min buy% (sell% for sells) that shows the turn
 const double UNWIND_STAGE1_FRAC     = 0.50;  // staged unlock: bank this share of the winning side first
+// v18.33 Breakout -> Sustain -> Boom candle scalp (BRK_BOOM)
+const int    BB_RANGE_BARS          = 16;    // M5 bars that form the consolidation range
+const double BB_RANGE_MAX_ATR       = 1.50;  // range is "tight" when height <= this x ATR(M15)
+const double BB_BREAK_ATR           = 0.10;  // breakout close beyond the level by this x ATR(M5)
+const double BB_BREAK_BODY          = 0.60;  // breakout candle body >= 60% of its range
+const double BB_BREAK_RVOL          = 1.30;  // breakout candle volume >= 1.3 x average
+const double BB_BOOM_RANGE_X        = 1.50;  // boom candle range >= 1.5 x average M1 range
+const double BB_BOOM_BODY           = 0.70;  // boom candle body >= 70% of its range
+const double BB_BOOM_VOL_X          = 1.50;  // boom candle volume >= 1.5 x average
+const double BB_PULLBACK            = 0.50;  // entry at 50% of the boom candle
+const int    BB_EXPIRY_BARS         = 5;     // M1 bars to wait for that pullback
 const bool               InpAutoCalibrateAsset   = true  ; // Auto-Calibrate Gold / Crypto / FX
 const bool               InpSwapFreeMode         = true  ; // Ignore Broker Swap in Net P/L
 const bool               InpDrawSignalArrows     = true  ; // Draw Buy/Sell Signal Arrows
@@ -354,7 +368,7 @@ int         gWickConsensusDir   = 0;
 bool        gWickEma21Confl     = false;
 
 //--- Adaptive Self-Learning Tag Weights ---
-TagStat     gTagStats[16];
+TagStat     gTagStats[17];
 int         gTagStatCount       = 0;
 string      gTopSetupText       = "LEARNING...";
 
@@ -416,6 +430,13 @@ OfLiqLvl    gOfLiq[];
 int         gOfLiqN = 0;
 double      gOfNearBSL = 0.0, gOfNearSSL = 0.0;
 int         gTimerSec = 0;
+
+//--- v18.33 BRK_BOOM state ---
+int         gBbDir = 0;                      // pending setup direction (0 = none)
+double      gBbLevel = 0.0, gBbEntryPx = 0.0;
+datetime    gBbExpiry = 0;
+double      gScalpBrkLevel = 0.0;            // level of the open BRK_BOOM scalp
+int         gScalpBrkDir = 0;
 
 //--- v18.28 News & Macro state ---
 string      gMxWarned = "";
@@ -1158,13 +1179,14 @@ void SaveTagStatGV(int i)
 
 void InitAdaptiveTagWeights()
 {
-   string tags[16] = {
+   string tags[17] = {
       "WK_E21", "WICKTR", "EMA21S", "TK_PULL",
       "CVD", "sPOC", "nPOC", "IMBAL",
       "DOM", "OB_FVG", "BPR", "CRT",
-      "TRAP", "PA_PIN", "TL3", "TLB"
+      "TRAP", "PA_PIN", "TL3", "TLB",
+      "BRK_BOOM"
    };
-   gTagStatCount = 16;
+   gTagStatCount = 17;
    for(int i = 0; i < gTagStatCount; i++)
    {
       gTagStats[i].name   = tags[i];
@@ -2886,6 +2908,19 @@ void ManageSmartRecovery(BasketState &st)
    double stepDist = GetRecoveryStepDist(st.isScalp); // v18.26 ATR-adaptive
    if(InpSpreadAdaptiveRec && spDist > 0.0)
       stepDist = MathMax(stepDist, spDist * 4.5);
+   // v18.33: a BRK_BOOM scalp whose level failed (M1 closed back inside) is never averaged.
+   bool failedBrk = false;
+   if(st.isScalp && st.entryTag == "BRK_BOOM" && gScalpBrkLevel > 0.0)
+   {
+      double cm1 = iClose(_Symbol, PERIOD_M1, 1);
+      failedBrk = (gScalpBrkDir > 0) ? (cm1 < gScalpBrkLevel) : (cm1 > gScalpBrkLevel);
+   }
+   if(failedBrk && (InpRecMode == REC_DCA_ONLY || !gIsHedgingAccount))
+   {
+      st.statusText = "BRK FAILED: NO DCA";
+      return;
+   }
+
    // v18.32 widening grid: each new leg needs a bigger move (1.0, 1.3, 1.7, 2.2, 2.8 x step)
    int nLeg = MathMax(1, b.totalCount);
    stepDist *= 1.0 + STEP_GROW_LIN * (nLeg - 1) + STEP_GROW_QUAD * (nLeg - 1) * (nLeg - 2);
@@ -2909,7 +2944,7 @@ void ManageSmartRecovery(BasketState &st)
       if(b.totalCount == 1)
       {
          int domDir = (b.buyLots >= b.sellLots) ? 1 : -1;
-         bool trendIntact = (domDir > 0 && gMtfBullCount >= 5) || (domDir < 0 && gMtfBearCount >= 5);
+         bool trendIntact = !failedBrk && ((domDir > 0 && gMtfBullCount >= 5) || (domDir < 0 && gMtfBearCount >= 5));
          if(domDir > 0 && bid <= st.zoneLower)
          {
             if(trendIntact) { wantDir = 1;  isHedge = false; }
@@ -3030,6 +3065,151 @@ void ManageSmartRecovery(BasketState &st)
 //+------------------------------------------------------------------+
 //| ENTRY ENGINES: M1 FAST SCALP + SWING QUANT                       |
 //+------------------------------------------------------------------+
+//+------------------------------------------------------------------+
+//| v18.33 BREAKOUT -> SUSTAIN -> BOOM CANDLE (scalp setup)          |
+//|  Level : tight M5 range high/low, Asian H/L, prev-day H/L,       |
+//|          M15 20-bar high/low                                     |
+//|  Break : M1 close beyond level by 0.1 ATR(M5), body >= 60%,      |
+//|          volume >= 1.3 x avg, previous bar closed inside         |
+//|  Hold  : 1-3 M1 candles close beyond the level                   |
+//|  Boom  : range >= 1.5 x avg, body >= 70%, close near extreme,    |
+//|          volume >= 1.5 x avg                                     |
+//|  Entry : 50% pullback into the boom candle within 5 M1 bars      |
+//+------------------------------------------------------------------+
+void BbClear()
+{
+   gBbDir = 0;
+   gBbLevel = 0.0;
+   gBbEntryPx = 0.0;
+   gBbExpiry = 0;
+   ObjectDelete(0, gPrefix + "BB_PEND");
+}
+
+void BbAddLevel(double &lv[], int &n, double p)
+{
+   if(p <= 0.0) return;
+   ArrayResize(lv, n + 1);
+   lv[n] = p;
+   n++;
+}
+
+bool BbCheckSequence(int dir, double L, double atr5)
+{
+   double avgR = 0.0, avgV = 0.0;
+   for(int i = 2; i <= 21; i++)
+   {
+      avgR += iHigh(_Symbol, PERIOD_M1, i) - iLow(_Symbol, PERIOD_M1, i);
+      avgV += GetEffectiveBarVol(PERIOD_M1, i);
+   }
+   avgR /= 20.0;
+   avgV /= 20.0;
+   if(avgR <= 0.0 || avgV <= 0.0) return false;
+
+   // Boom candle = last closed M1 bar
+   double o1 = iOpen(_Symbol, PERIOD_M1, 1), c1 = iClose(_Symbol, PERIOD_M1, 1);
+   double h1 = iHigh(_Symbol, PERIOD_M1, 1), l1 = iLow(_Symbol, PERIOD_M1, 1);
+   double r1 = h1 - l1;
+   if(r1 <= 0.0) return false;
+   bool boom = (r1 >= avgR * BB_BOOM_RANGE_X) && (MathAbs(c1 - o1) >= r1 * BB_BOOM_BODY) &&
+               (GetEffectiveBarVol(PERIOD_M1, 1) >= avgV * BB_BOOM_VOL_X) &&
+               ((dir > 0) ? (c1 > o1 && c1 >= h1 - r1 * 0.20 && c1 > L)
+                          : (c1 < o1 && c1 <= l1 + r1 * 0.20 && c1 < L));
+   if(!boom) return false;
+
+   // Breakout bar k (3..5) -> 1 to 3 hold bars (k-1 .. 2) -> boom bar 1
+   for(int k = 3; k <= 5; k++)
+   {
+      double ok = iOpen(_Symbol, PERIOD_M1, k), ck = iClose(_Symbol, PERIOD_M1, k);
+      double rk = iHigh(_Symbol, PERIOD_M1, k) - iLow(_Symbol, PERIOD_M1, k);
+      double cPrev = iClose(_Symbol, PERIOD_M1, k + 1);
+      bool brk = (dir > 0) ? (ck > L + atr5 * BB_BREAK_ATR && cPrev <= L && ck > ok)
+                           : (ck < L - atr5 * BB_BREAK_ATR && cPrev >= L && ck < ok);
+      if(!brk) continue;
+      if(rk <= 0.0 || MathAbs(ck - ok) < rk * BB_BREAK_BODY) continue;
+      if(GetEffectiveBarVol(PERIOD_M1, k) < avgV * BB_BREAK_RVOL) continue;
+      bool hold = true;
+      for(int j = k - 1; j >= 2; j--)
+      {
+         double cj = iClose(_Symbol, PERIOD_M1, j);
+         if((dir > 0 && cj <= L) || (dir < 0 && cj >= L)) { hold = false; break; }
+      }
+      if(hold) return true;
+   }
+   return false;
+}
+
+// Runs once per new M1 bar.
+void DetectBreakoutBoom()
+{
+   if(!InpEnableScalpEngine || iBars(_Symbol, PERIOD_M1) < 40 || iBars(_Symbol, PERIOD_M5) < 30) return;
+
+   // Pending setup: drop it when it expires or price closes back inside the level.
+   if(gBbDir != 0)
+   {
+      double cl = iClose(_Symbol, PERIOD_M1, 1);
+      bool backInside = (gBbDir > 0) ? (cl < gBbLevel) : (cl > gBbLevel);
+      if(TimeCurrent() > gBbExpiry || backInside) BbClear();
+      else return;
+   }
+
+   double atr15 = GetAtrM15();
+   double atr5  = CalcFastAtr(PERIOD_M5, 14);
+   if(atr15 <= 0.0 || atr5 <= 0.0) return;
+
+   double up[], dn[];
+   int nu = 0, nd = 0;
+   int hiI = iHighest(_Symbol, PERIOD_M5, MODE_HIGH, BB_RANGE_BARS, 2);
+   int loI = iLowest(_Symbol, PERIOD_M5, MODE_LOW, BB_RANGE_BARS, 2);
+   if(hiI >= 0 && loI >= 0)
+   {
+      double rh = iHigh(_Symbol, PERIOD_M5, hiI), rl = iLow(_Symbol, PERIOD_M5, loI);
+      if(rh - rl <= atr15 * BB_RANGE_MAX_ATR) { BbAddLevel(up, nu, rh); BbAddLevel(dn, nd, rl); }
+   }
+   if(gCurrentSession != "ASIAN") { BbAddLevel(up, nu, gAsianHigh); BbAddLevel(dn, nd, gAsianLow); }
+   BbAddLevel(up, nu, gPrevDayHigh);
+   BbAddLevel(dn, nd, gPrevDayLow);
+   int h15 = iHighest(_Symbol, PERIOD_M15, MODE_HIGH, 20, 2);
+   int l15 = iLowest(_Symbol, PERIOD_M15, MODE_LOW, 20, 2);
+   if(h15 >= 0) BbAddLevel(up, nu, iHigh(_Symbol, PERIOD_M15, h15));
+   if(l15 >= 0) BbAddLevel(dn, nd, iLow(_Symbol, PERIOD_M15, l15));
+
+   // Order flow must lean the same way (when flow data exists).
+   bool realFresh = (gOfRealTime > 0 && TimeCurrent() - gOfRealTime < 30);
+   bool flowKnown = realFresh || gOfLastMsc > 0;
+   double buyPct = realFresh ? gOfRealBuyPct : gOfBuyPct2m;
+
+   double c1 = iClose(_Symbol, PERIOD_M1, 1);
+   int bestDir = 0;
+   double bestL = 0.0, bestDist = 1e18;
+   if(gMtfBullCount >= 6 && (!flowKnown || buyPct >= 52.0))
+      for(int i = 0; i < nu; i++)
+         if(BbCheckSequence(1, up[i], atr5) && MathAbs(c1 - up[i]) < bestDist)
+         { bestDir = 1; bestL = up[i]; bestDist = MathAbs(c1 - up[i]); }
+   if(gMtfBearCount >= 6 && (!flowKnown || buyPct <= 48.0))
+      for(int i = 0; i < nd; i++)
+         if(BbCheckSequence(-1, dn[i], atr5) && MathAbs(c1 - dn[i]) < bestDist)
+         { bestDir = -1; bestL = dn[i]; bestDist = MathAbs(c1 - dn[i]); }
+   if(bestDir == 0) return;
+
+   double h1 = iHigh(_Symbol, PERIOD_M1, 1), l1 = iLow(_Symbol, PERIOD_M1, 1);
+   double entry = (bestDir > 0) ? (h1 - (h1 - l1) * BB_PULLBACK) : (l1 + (h1 - l1) * BB_PULLBACK);
+   if(bestDir > 0) entry = MathMax(entry, bestL);
+   else            entry = MathMin(entry, bestL);
+
+   gBbDir     = bestDir;
+   gBbLevel   = bestL;
+   gBbEntryPx = NormalizeDouble(entry, _Digits);
+   gBbExpiry  = iTime(_Symbol, PERIOD_M1, 0) + BB_EXPIRY_BARS * 60;
+
+   string nm = gPrefix + "BB_PEND";
+   if(ObjectFind(0, nm) < 0) ObjectCreate(0, nm, OBJ_HLINE, 0, 0, gBbEntryPx);
+   ObjectSetDouble(0, nm, OBJPROP_PRICE, gBbEntryPx);
+   ObjectSetInteger(0, nm, OBJPROP_COLOR, (bestDir > 0) ? clrLime : clrTomato);
+   ObjectSetInteger(0, nm, OBJPROP_STYLE, STYLE_DASHDOT);
+   ObjectSetString(0, nm, OBJPROP_TOOLTIP, "BRK_BOOM pullback entry");
+   gScalp.statusText = "BRK_BOOM WAIT " + (bestDir > 0 ? "BUY @" : "SELL @") + DoubleToString(gBbEntryPx, _Digits);
+}
+
 void ExecuteScalpEntry()
 {
    if(!InpEnableScalpEngine || gTradingPaused) return;
@@ -3048,8 +3228,17 @@ void ExecuteScalpEntry()
    int    dir = 0;
    string tag = "";
 
+   // Priority 0 (v18.33): BRK_BOOM pullback fill
+   bool bbEntry = false;
+   if(gBbDir != 0 && TimeCurrent() <= gBbExpiry)
+   {
+      double bq = SymbolInfoDouble(_Symbol, SYMBOL_BID), aq = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+      if(gBbDir > 0 && aq <= gBbEntryPx && bq > gBbLevel)      { dir = 1;  tag = "BRK_BOOM"; bbEntry = true; }
+      else if(gBbDir < 0 && bq >= gBbEntryPx && aq < gBbLevel) { dir = -1; tag = "BRK_BOOM"; bbEntry = true; }
+   }
+
    // Priority 1: Multi-TF Wick-Range + EMA21 Sniper Confluence
-   if(InpUseWickRangeTrend && gWickConsensusDir != 0 && (gWickTfDir[0] == gWickConsensusDir || gWickTfDir[2] == gWickConsensusDir))
+   if(dir == 0 && InpUseWickRangeTrend && gWickConsensusDir != 0 && (gWickTfDir[0] == gWickConsensusDir || gWickTfDir[2] == gWickConsensusDir))
    {
       dir = gWickConsensusDir;
       tag = gWickEma21Confl ? "WK_E21" : "WICKTR";
@@ -3066,7 +3255,7 @@ void ExecuteScalpEntry()
    }
 
    // Priority 3: Trend Killer M1 Pullback (EMA9 / EMA21 + RSI)
-   if(dir == 0 && !gEquityThrottled)
+   if(dir == 0 && !gEquityThrottled && gHmmState == HMM_TRENDING) // v18.33: trend only
    {
       double e9  = CalcFastEma(PERIOD_M1, 9, 1);
       double e21 = CalcFastEma(PERIOD_M1, 21, 1);
@@ -3092,12 +3281,12 @@ void ExecuteScalpEntry()
    // Live Volume, VWAP, Tick Tape & L2 DOM Protection Filters
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   if(InpVwapScalpFilter && gSessionVwap > 0.0)
+   if(!bbEntry && InpVwapScalpFilter && gSessionVwap > 0.0)
    {
       if(dir > 0 && bid < gSessionVwap) return;
       if(dir < 0 && ask > gSessionVwap) return;
    }
-   if(InpUseTickTapeFilter && gTickCount >= 20)
+   if(!bbEntry && InpUseTickTapeFilter && gTickCount >= 20)
    {
       if(dir > 0 && gTapeBuyPct < 42.0) return;
       if(dir < 0 && gTapeBuyPct > 58.0) return;
@@ -3107,10 +3296,10 @@ void ExecuteScalpEntry()
       if(dir > 0 && gDomWallDir < 0) return;
       if(dir < 0 && gDomWallDir > 0) return;
    }
-   if(gCurrentRvol < gEffMinRvol * 0.85) return;
+   if(!bbEntry && gCurrentRvol < gEffMinRvol * 0.85) return;
 
    // v18.27 Order flow filters (only when REAL data is fresh)
-   if(gOfRealTime > 0 && TimeCurrent() - gOfRealTime < 30)
+   if(!bbEntry && gOfRealTime > 0 && TimeCurrent() - gOfRealTime < 30)
    {
       if(dir > 0 && gOfRealBuyPct < 40.0) return;   // sellers hitting bids hard
       if(dir < 0 && gOfRealBuyPct > 60.0) return;   // buyers lifting offers hard
@@ -3144,6 +3333,9 @@ void ExecuteScalpEntry()
       gScalp.entryTag      = tag;
       gScalp.lastEntryTime = TimeCurrent();
       gScalp.statusText    = "OPEN " + tag;
+      gScalpBrkLevel = bbEntry ? gBbLevel : 0.0; // v18.33
+      gScalpBrkDir   = bbEntry ? gBbDir : 0;
+      if(bbEntry) BbClear();
       gStatusText          = "[SCALP] " + cmt + " " + DoubleToString(lot, 2) + "L";
       ReconstructZoneState(gScalp);
       SaveCoreStateGV();
@@ -3319,7 +3511,7 @@ void UpdatePanel(bool force = false)
                    ? " | [1:1 LOCKED]"
                    : (" | RBank:$" + DoubleToString(gScalpRescueBank, 1));
    CreateLabel(gPrefix + "HDR", x + 10, y + 8,
-               "DUAL QUANT v18.32 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
+               "DUAL QUANT v18.33 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
 
    string hmmStr = (gHmmState == HMM_TRENDING) ? "TREND" : (gHmmState == HMM_PANIC ? "PANIC" : "RANGE");
    CreateLabel(gPrefix + "L1", x + 10, y + 28,
@@ -4787,6 +4979,7 @@ void OnTick()
       gLastM1BarTime = m1Time;
       UpdateMtfEma21Matrix();
       UpdateMtfWickTrendMatrix();
+      DetectBreakoutBoom(); // v18.33
    }
 
    datetime m5Time = iTime(_Symbol, PERIOD_M5, 0);
