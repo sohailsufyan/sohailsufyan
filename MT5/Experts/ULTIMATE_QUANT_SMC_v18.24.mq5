@@ -36,6 +36,8 @@
 //|           easier swing in strong trend, missed-move report      |
 //|   v18.38: built-in Trading Mode (DUAL / SCALP ONLY / SWING ONLY) |
 //|           + v18.37 review fixes                                 |
+//|   v18.39: runner partial profit, weak setups auto-off,          |
+//|           compounding base lot                                  |
 //|           candle -> entry on 50% pullback; failed breakout never |
 //|           gets DCA (hedge only); M1 pullback only in trend       |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
@@ -147,11 +149,19 @@ input double             InpAutoRiskPct          = 0.50  ; // Auto Lot Risk % (w
 input double             InpMaxSingleLot         = 2.00  ; // Hard Max Lot Per Order
 input double             InpMaxBasketLots        = 0.10  ; // Hard gross-lot cap per engine basket
 input double             InpMaxCombinedLots      = 0.20  ; // Hard gross-lot cap for both EA engines on this symbol
+input bool               InpCompoundLots         = true  ; // Compounding: fixed base lot grows/shrinks with balance
+input double             InpCompoundMaxX         = 3.0   ; // Compounding: max lot multiple (min is 0.5x)
+input double             InpCompoundStartBal     = 0.0   ; // Compounding: start balance (0 = balance at first run)
 
 input group "=== 3. PROFIT EXIT ==="
 input double             InpScalpMinProfitUsd    = 4.0   ; // Scalp MIN Profit ($) to Arm Trail (auto-raised by ATR x lots)
 input double             InpSwingMinProfitUsd    = 12.0  ; // Swing MIN Profit ($) to Arm Trail (auto-raised by ATR x lots)
 input double             InpProfitRetracePct     = 32.0  ; // Trail Retrace % from Peak Profit
+input double             InpRunnerPartialPct     = 30.0  ; // Runner partial: book this % of lots once (0 = off, profit only)
+input double             InpRunnerPartialAtr     = 2.0   ; // Runner partial at this x ATR from average (swing M15, scalp M5)
+input bool               InpTagAutoOff           = true  ; // Switch off a weak setup (1 probe trade per day)
+input int                InpTagOffMinTrades      = 30    ; // Weak setup: min trades before judging
+input double             InpTagOffWinPct         = 35.0  ; // Weak setup: win rate % below this = off
 
 input group "=== 4. RECOVERY (DCA / HEDGE) ==="
 input ENUM_RECOVERY_MODE InpRecMode              = REC_HYBRID_DCA_HEDGE; // Recovery Mode
@@ -479,6 +489,11 @@ int         gOfLiqN = 0;
 double      gOfNearBSL = 0.0, gOfNearSSL = 0.0;
 int         gTimerSec = 0;
 
+//--- v18.39 state ---
+bool        gScPartDone = false, gSwPartDone = false; // runner partial booked for the open basket
+double      gCmpStartBal = 0.0;                       // compounding start balance
+int         gTagProbeDay[20];                         // last day a switched-off setup took its probe trade
+
 //--- v18.37 trend capture state ---
 int         gScCloseDir = 0, gSwCloseDir = 0; // v18.38: basket direction kept across close retries
 int         gSwReDir = 0, gScReDir = 0;       // re-entry direction after a profitable close
@@ -654,7 +669,15 @@ double FloorLotToStep(double rawLot)
 double CalcBaseLot(bool isScalp)
 {
    double fixed = isScalp ? InpScalpBaseLot : InpSwingBaseLot;
-   if(fixed > 0.0) return NormalizeLot(fixed, false);
+   if(fixed > 0.0)
+   {
+      // v18.39 compounding: base lot x (balance / start balance), clamped 0.5x .. InpCompoundMaxX
+      double cf = 1.0;
+      double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+      if(InpCompoundLots && gCmpStartBal > 0.0 && bal > 0.0)
+         cf = MathMax(0.5, MathMin(MathMax(1.0, InpCompoundMaxX), bal / gCmpStartBal));
+      return NormalizeLot(fixed * cf, false);
+   }
 
    // v18.24 FIX5: real risk-% sizing. SL distance = InpAutoSLAtrMult x ATR14(M15).
    double eq       = AccountInfoDouble(ACCOUNT_EQUITY);
@@ -1014,6 +1037,7 @@ void ResetTrailPeaks(BasketState &st)
    st.peakKalmanBuy  = 0.0;
    st.peakKalmanSell = 0.0;
    if(!st.isScalp) gSwingPeakPx = 0.0; // v18.34
+   if(st.isScalp) gScPartDone = false; else gSwPartDone = false; // v18.39
    SaveTrailPeakGV(st);                 // v18.36
 }
 
@@ -1175,6 +1199,8 @@ void SaveCoreStateGV()
    GlobalVariableSet(CoreGvKey("DAY_HALT"),    gDailyHalted ? 1.0 : 0.0);
    GlobalVariableSet(CoreGvKey("SW_STRONG"),   gSwingStrong ? 1.0 : 0.0); // v18.34
    GlobalVariableSet(CoreGvKey("SW_PEAKPX"),   gSwingPeakPx);
+   GlobalVariableSet(CoreGvKey("SC_PART"),     gScPartDone ? 1.0 : 0.0); // v18.39
+   GlobalVariableSet(CoreGvKey("SW_PART"),     gSwPartDone ? 1.0 : 0.0);
 }
 
 void LoadCoreStateGV()
@@ -1194,6 +1220,8 @@ void LoadCoreStateGV()
    if(GlobalVariableCheck(CoreGvKey("DAY_HALT"))) gDailyHalted           = (GlobalVariableGet(CoreGvKey("DAY_HALT")) > 0.5);
    if(GlobalVariableCheck(CoreGvKey("SW_STRONG"))) gSwingStrong          = (GlobalVariableGet(CoreGvKey("SW_STRONG")) > 0.5); // v18.34
    if(GlobalVariableCheck(CoreGvKey("SW_PEAKPX"))) gSwingPeakPx          = GlobalVariableGet(CoreGvKey("SW_PEAKPX"));
+   if(GlobalVariableCheck(CoreGvKey("SC_PART"))) gScPartDone = (GlobalVariableGet(CoreGvKey("SC_PART")) > 0.5); // v18.39
+   if(GlobalVariableCheck(CoreGvKey("SW_PART"))) gSwPartDone = (GlobalVariableGet(CoreGvKey("SW_PART")) > 0.5);
    // v18.36: restore armed trail peaks (an empty basket is reset on the first tick)
    if(GlobalVariableCheck(CoreGvKey("SC_PKPL")) && GlobalVariableGet(CoreGvKey("SC_PKPL")) > 0.0)
    { gScalp.trailArmed = true; gScalp.peakProfit = GlobalVariableGet(CoreGvKey("SC_PKPL")); }
@@ -1318,6 +1346,34 @@ void InitAdaptiveTagWeights()
       }
    }
    UpdateTopSetupLabel();
+}
+
+// v18.39: weak setup switch-off (one probe trade per day keeps its stats alive)
+int TagIndex(string tag)
+{
+   if(tag == "") return -1;
+   for(int i = 0; i < gTagStatCount; i++)
+      if(StringFind(tag, gTagStats[i].name) >= 0) return i;
+   return -1;
+}
+
+bool IsTagDisabled(string tag)
+{
+   if(!InpTagAutoOff) return false;
+   int i = TagIndex(tag);
+   if(i < 0) return false;
+   int tot = gTagStats[i].wins + gTagStats[i].losses;
+   if(tot < InpTagOffMinTrades || tot <= 0) return false;
+   double wr = 100.0 * (double)gTagStats[i].wins / (double)tot;
+   if(wr >= InpTagOffWinPct) return false;
+   int today = (int)(TimeCurrent() / 86400);
+   return (gTagProbeDay[i] == today); // probe already used today
+}
+
+void MarkTagEntry(string tag)
+{
+   int i = TagIndex(tag);
+   if(i >= 0) gTagProbeDay[i] = (int)(TimeCurrent() / 86400);
 }
 
 double GetTagWeight(string tag)
@@ -2995,6 +3051,39 @@ void ManageUnlimitedTrendExit(BasketState &st)
       }
       if(b.netPL > st.peakProfit) { st.peakProfit = b.netPL; SaveTrailPeakGV(st); }
 
+      // v18.39 RUNNER PARTIAL PROFIT: once per basket, book InpRunnerPartialPct of the lots
+      // (profitable legs only) when price is InpRunnerPartialAtr x ATR beyond the average.
+      bool partDone = st.isScalp ? gScPartDone : gSwPartDone;
+      if(InpRunnerPartialPct > 0.0 && !partDone && oneSided && b.netPL > 0.0)
+      {
+         int    rd    = (b.buyLots > 0.0) ? 1 : -1;
+         double rAtr  = actAsSwing ? GetAtrM15() : CalcFastAtr(PERIOD_M5, 14);
+         double rAvg  = (rd > 0) ? b.avgBuyPrice : b.avgSellPrice;
+         double rPx   = (rd > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_BID) : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+         double rLots = (rd > 0) ? b.buyLots : b.sellLots;
+         if(rAtr > 0.0 && rAvg > 0.0 && rLots > 0.0 &&
+            ((rd > 0 && rPx - rAvg >= InpRunnerPartialAtr * rAtr) || (rd < 0 && rAvg - rPx >= InpRunnerPartialAtr * rAtr)))
+         {
+            double vStep = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+            double vMin  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+            if(vStep <= 0.0) vStep = 0.01;
+            double cut = MathFloor(rLots * MathMin(90.0, InpRunnerPartialPct) / 100.0 / vStep + 1e-9) * vStep;
+            double doneLots = 0.0, booked = 0.0;
+            if(cut >= vMin - 1e-9 && rLots - cut >= vMin - 1e-9)
+               doneLots = CloseWinnerLots(st, rd, cut, booked);
+            if(st.isScalp) gScPartDone = true; else gSwPartDone = true; // one try per basket (too small = skip)
+            SaveCoreStateGV();
+            if(doneLots > 0.0)
+            {
+               st.peakProfit *= MathMax(0.0, (rLots - doneLots) / rLots); // peak of the lots still open
+               SaveTrailPeakGV(st);
+               st.statusText = "PARTIAL " + DoubleToString(doneLots, 2) + "L +$" + DoubleToString(booked, 2);
+               gStatusText   = "[" + st.tag + "] " + st.statusText;
+               return;
+            }
+         }
+      }
+
       int domDir = (b.buyLots >= b.sellLots) ? 1 : -1;
 
       // v18.34 STRONG SWING RUNNER: loose chandelier trail, big give-back, profit only.
@@ -3591,6 +3680,7 @@ void ExecuteScalpEntry()
    bool trendEntry = (tag == "RUN_PULL" || tag == "RE_TREND" || tag == "MISS_TR");
 
    if(dir == 0) return;
+   if(IsTagDisabled(tag)) { gScalp.statusText = "SETUP OFF: " + tag; NoteBlock("SETUP OFF " + tag); return; } // v18.39
    // v18.37: while a strong swing runner is open, no scalp against it
    if(runDir != 0 && dir == -runDir) { gScalp.statusText = "NO SCALP VS SWING RUNNER"; return; }
    // v18.30: never open a scalp when the 10-TF trend is already against it
@@ -3651,6 +3741,7 @@ void ExecuteScalpEntry()
    {
       gBasketCacheValid    = false;
       gScalp.entryTag      = tag;
+      MarkTagEntry(tag); // v18.39
       gScalp.lastEntryTime = TimeCurrent();
       gScalp.statusText    = "OPEN " + tag;
       gScalpBrkLevel = bbEntry ? gBbLevel : 0.0; // v18.33
@@ -3696,6 +3787,7 @@ void ExecuteSwingEntry()
       if(MathMax(gLastBayesBuy, gLastBayesSell) >= InpSwingBayesThreshold - 0.10) NoteBlock("SWING SCORE LOW");
       return;
    }
+   if(IsTagDisabled(tag)) { gSwing.statusText = "SETUP OFF: " + tag; NoteBlock("SETUP OFF " + tag); return; } // v18.39
    if(MxBlocksEntry(dir)) { gSwing.statusText = "NEWS/MACRO BLOCK"; NoteBlock("NEWS/MACRO"); return; } // v18.28
 
    double lot = CalcBaseLot(false);
@@ -3711,6 +3803,7 @@ void ExecuteSwingEntry()
    {
       gBasketCacheValid    = false;
       gSwing.entryTag      = tag;
+      MarkTagEntry(tag); // v18.39
       gSwing.lastEntryTime = TimeCurrent();
       // v18.38: trend re-entry / catcher do not refresh the Bayes score -> judge them on HMM + MTF only
       double bScore = (tag == "RE_TREND" || tag == "MISS_TR") ? 0.0 : ((dir > 0) ? gLastBayesBuy : gLastBayesSell);
@@ -3853,7 +3946,7 @@ void UpdatePanel(bool force = false)
                    ? " | [1:1 LOCKED]"
                    : (" | RBank:$" + DoubleToString(gScalpRescueBank, 1));
    CreateLabel(gPrefix + "HDR", x + 10, y + 8,
-               "DUAL QUANT v18.38 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
+               "DUAL QUANT v18.39 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
 
    string hmmStr = (gHmmState == HMM_TRENDING) ? "TREND" : (gHmmState == HMM_PANIC ? "PANIC" : "RANGE");
    CreateLabel(gPrefix + "L1", x + 10, y + 28,
@@ -5222,6 +5315,15 @@ int OnInit()
 
    LoadCoreStateGV();
    LoadAdvHedgeStateGV();
+   // v18.39 compounding start balance (kept across restarts)
+   if(InpCompoundStartBal > 0.0) gCmpStartBal = InpCompoundStartBal;
+   else
+   {
+      string ck = CoreGvKey("CMP_BAL");
+      if(GlobalVariableCheck(ck) && GlobalVariableGet(ck) > 0.0) gCmpStartBal = GlobalVariableGet(ck);
+      else { gCmpStartBal = AccountInfoDouble(ACCOUNT_BALANCE); GlobalVariableSet(ck, gCmpStartBal); }
+   }
+   ArrayInitialize(gTagProbeDay, -1);
 
    if(InpUseDomOrderbook) gDomSubscribed = MarketBookAdd(_Symbol);
 
