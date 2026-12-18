@@ -38,6 +38,8 @@
 //|           + v18.37 review fixes                                 |
 //|   v18.39: runner partial profit, weak setups auto-off,          |
 //|           compounding base lot                                  |
+//|   v18.40: partial works on small lots, partial profit counted   |
+//|           in setup stats, probe day kept across restarts        |
 //|           candle -> entry on 50% pullback; failed breakout never |
 //|           gets DCA (hedge only); M1 pullback only in trend       |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
@@ -491,6 +493,7 @@ int         gTimerSec = 0;
 
 //--- v18.39 state ---
 bool        gScPartDone = false, gSwPartDone = false; // runner partial booked for the open basket
+double      gScPartBooked = 0.0, gSwPartBooked = 0.0; // v18.40: $ booked by the partial (for setup stats)
 double      gCmpStartBal = 0.0;                       // compounding start balance
 int         gTagProbeDay[20];                         // last day a switched-off setup took its probe trade
 
@@ -1201,6 +1204,8 @@ void SaveCoreStateGV()
    GlobalVariableSet(CoreGvKey("SW_PEAKPX"),   gSwingPeakPx);
    GlobalVariableSet(CoreGvKey("SC_PART"),     gScPartDone ? 1.0 : 0.0); // v18.39
    GlobalVariableSet(CoreGvKey("SW_PART"),     gSwPartDone ? 1.0 : 0.0);
+   GlobalVariableSet(CoreGvKey("SC_PBK"),      gScPartBooked); // v18.40
+   GlobalVariableSet(CoreGvKey("SW_PBK"),      gSwPartBooked);
 }
 
 void LoadCoreStateGV()
@@ -1222,6 +1227,8 @@ void LoadCoreStateGV()
    if(GlobalVariableCheck(CoreGvKey("SW_PEAKPX"))) gSwingPeakPx          = GlobalVariableGet(CoreGvKey("SW_PEAKPX"));
    if(GlobalVariableCheck(CoreGvKey("SC_PART"))) gScPartDone = (GlobalVariableGet(CoreGvKey("SC_PART")) > 0.5); // v18.39
    if(GlobalVariableCheck(CoreGvKey("SW_PART"))) gSwPartDone = (GlobalVariableGet(CoreGvKey("SW_PART")) > 0.5);
+   if(GlobalVariableCheck(CoreGvKey("SC_PBK")))  gScPartBooked = GlobalVariableGet(CoreGvKey("SC_PBK")); // v18.40
+   if(GlobalVariableCheck(CoreGvKey("SW_PBK")))  gSwPartBooked = GlobalVariableGet(CoreGvKey("SW_PBK"));
    // v18.36: restore armed trail peaks (an empty basket is reset on the first tick)
    if(GlobalVariableCheck(CoreGvKey("SC_PKPL")) && GlobalVariableGet(CoreGvKey("SC_PKPL")) > 0.0)
    { gScalp.trailArmed = true; gScalp.peakProfit = GlobalVariableGet(CoreGvKey("SC_PKPL")); }
@@ -1338,8 +1345,10 @@ void InitAdaptiveTagWeights()
       gTagStats[i].wins   = 0;
       gTagStats[i].losses = 0;
       gTagStats[i].weight = 1.0;
+      gTagProbeDay[i]     = -1;
       if(InpPersistStateGV)
       {
+         if(GlobalVariableCheck(TagGvKey(i, "P"))) gTagProbeDay[i] = (int)MathRound(GlobalVariableGet(TagGvKey(i, "P"))); // v18.40
          if(GlobalVariableCheck(TagGvKey(i, "W"))) gTagStats[i].wins   = (int)MathRound(GlobalVariableGet(TagGvKey(i, "W")));
          if(GlobalVariableCheck(TagGvKey(i, "L"))) gTagStats[i].losses = (int)MathRound(GlobalVariableGet(TagGvKey(i, "L")));
          RecalcTagWeight(i);
@@ -1373,7 +1382,9 @@ bool IsTagDisabled(string tag)
 void MarkTagEntry(string tag)
 {
    int i = TagIndex(tag);
-   if(i >= 0) gTagProbeDay[i] = (int)(TimeCurrent() / 86400);
+   if(i < 0) return;
+   gTagProbeDay[i] = (int)(TimeCurrent() / 86400);
+   if(InpPersistStateGV) GlobalVariableSet(TagGvKey(i, "P"), (double)gTagProbeDay[i]); // v18.40
 }
 
 double GetTagWeight(string tag)
@@ -2246,7 +2257,9 @@ void CloseBasketSafe(BasketState &st, string reason)
    }
    if(st.isScalp) gScCloseDir = 0; else gSwCloseDir = 0;
    SaveCoreStateGV();
-   RecordTagOutcome(st.entryTag, realizedPL);
+   double partBk = st.isScalp ? gScPartBooked : gSwPartBooked; // v18.40: partial profit belongs to this trade
+   RecordTagOutcome(st.entryTag, realizedPL + partBk);
+   if(st.isScalp) gScPartBooked = 0.0; else gSwPartBooked = 0.0;
    LogTradeJournalCSV(st, reason, realizedPL);
 
    if(st.isScalp && realizedPL > 0.0 && InpUseCrossRescue && InpCrossRescuePct > 0.0)
@@ -2903,6 +2916,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
          SetBasketFreezeLock(st, false, 0.0, 0);
       if(st.trailArmed || st.zoneUpper > 0.0) { ResetZoneState(st); ResetTrailPeaks(st); ResetPruneState(st); }
       if(!st.isScalp && (gSwingStrong || gSwingPeakPx > 0.0)) { gSwingStrong = false; gSwingPeakPx = 0.0; }
+      if(st.isScalp) gScPartBooked = 0.0; else gSwPartBooked = 0.0; // v18.40
       return;
    }
 
@@ -3068,6 +3082,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
             double vMin  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
             if(vStep <= 0.0) vStep = 0.01;
             double cut = MathFloor(rLots * MathMin(90.0, InpRunnerPartialPct) / 100.0 / vStep + 1e-9) * vStep;
+            if(cut < vMin - 1e-9 && rLots >= 2.0 * vMin - 1e-9) cut = vMin; // v18.40: small lots -> book one min lot
             double doneLots = 0.0, booked = 0.0;
             if(cut >= vMin - 1e-9 && rLots - cut >= vMin - 1e-9)
                doneLots = CloseWinnerLots(st, rd, cut, booked);
@@ -3076,6 +3091,8 @@ void ManageUnlimitedTrendExit(BasketState &st)
             if(doneLots > 0.0)
             {
                st.peakProfit *= MathMax(0.0, (rLots - doneLots) / rLots); // peak of the lots still open
+               if(st.isScalp) gScPartBooked += booked; else gSwPartBooked += booked; // v18.40
+               SaveCoreStateGV();
                SaveTrailPeakGV(st);
                st.statusText = "PARTIAL " + DoubleToString(doneLots, 2) + "L +$" + DoubleToString(booked, 2);
                gStatusText   = "[" + st.tag + "] " + st.statusText;
@@ -3946,7 +3963,7 @@ void UpdatePanel(bool force = false)
                    ? " | [1:1 LOCKED]"
                    : (" | RBank:$" + DoubleToString(gScalpRescueBank, 1));
    CreateLabel(gPrefix + "HDR", x + 10, y + 8,
-               "DUAL QUANT v18.39 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
+               "DUAL QUANT v18.40 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
 
    string hmmStr = (gHmmState == HMM_TRENDING) ? "TREND" : (gHmmState == HMM_PANIC ? "PANIC" : "RANGE");
    CreateLabel(gPrefix + "L1", x + 10, y + 28,
@@ -5323,7 +5340,6 @@ int OnInit()
       if(GlobalVariableCheck(ck) && GlobalVariableGet(ck) > 0.0) gCmpStartBal = GlobalVariableGet(ck);
       else { gCmpStartBal = AccountInfoDouble(ACCOUNT_BALANCE); GlobalVariableSet(ck, gCmpStartBal); }
    }
-   ArrayInitialize(gTagProbeDay, -1);
 
    if(InpUseDomOrderbook) gDomSubscribed = MarketBookAdd(_Symbol);
 
