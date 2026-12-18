@@ -5359,8 +5359,8 @@ int OnInit()
    else
    {
       string ck = CoreGvKey("CMP_BAL");
-      if(GlobalVariableCheck(ck) && GlobalVariableGet(ck) > 0.0) gCmpStartBal = GlobalVariableGet(ck);
-      else { gCmpStartBal = AccountInfoDouble(ACCOUNT_BALANCE); GlobalVariableSet(ck, gCmpStartBal); }
+      if(InpPersistStateGV && GlobalVariableCheck(ck) && GlobalVariableGet(ck) > 0.0) gCmpStartBal = GlobalVariableGet(ck);
+      else { gCmpStartBal = AccountInfoDouble(ACCOUNT_BALANCE); if(InpPersistStateGV) GlobalVariableSet(ck, gCmpStartBal); }
    }
 
    if(InpUseDomOrderbook) gDomSubscribed = MarketBookAdd(_Symbol);
