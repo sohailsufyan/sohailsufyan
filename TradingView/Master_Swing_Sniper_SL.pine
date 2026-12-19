@@ -1,0 +1,463 @@
+//@version=6
+// ============================================================================
+// MASTER SWING SNIPER [CLEAN CHART] — BTCUSD & XAUUSD
+// ============================================================================
+// - Strictly Swing Trades (No Scalping Setups)
+// - Confirmed 1H / 4H Candle Close Only (No Repaint: [1] + lookahead_on)
+// - Multi-Timeframe (D1/3D/W1/4H/1H) + Multi-Indicator + SMC Confluence Engine
+// - Hard SL (wick) + Dynamic Trailing & Structure-Based Exit (No Fixed TP)
+// - Clean Chart: ONLY "BUY", "SELL", "BUY EXIT", "SELL EXIT" (Anti-Overlap)
+// - Labels show entry / exit price, SL, trade result % and % of max move captured
+// ============================================================================
+indicator(title = "Master Swing Sniper [Clean] SL", shorttitle = "Swing Sniper", overlay = true, max_labels_count = 500)
+
+// ============================================================================
+// 1. USER INPUTS
+// ============================================================================
+grpCore = "Core Swing Settings"
+sensitivityMode = input.string("Balanced (2-3/day on 1H)", "Signal Sensitivity", options = ["Active (More Signals)", "Balanced (2-3/day on 1H)", "Strict Sniper (High Prob)", "Custom"], group = grpCore)
+customMinScore  = input.int(56, "Custom Min Entry Score (0-100)", minval = 35, maxval = 85, group = grpCore)
+customScoreDiff = input.int(16, "Custom Min Bull/Bear Spread",    minval = 8,  maxval = 40, group = grpCore)
+evalMode        = input.string("Auto (Chart Close - 1H/4H Best)", "Candle Close Mode", options = ["Auto (Chart Close - 1H/4H Best)", "Strict 1H Close Only", "Strict 4H Close Only"], group = grpCore)
+grpExit = "Exit (Hard SL + Dynamic Trail)"
+useHardSL       = input.bool(true, "Hard Stop Loss (wick touch)", group = grpExit)
+slLookback      = input.int(5,    "SL Swing Lookback (bars)",     minval = 2,   maxval = 30,  group = grpExit)
+slBufferAtr     = input.float(0.3, "SL Buffer (x ATR)",           minval = 0.0, maxval = 2.0, step = 0.05, group = grpExit)
+slMinAtr        = input.float(0.5, "Min SL Distance (x ATR)",     minval = 0.1, maxval = 3.0, step = 0.1, group = grpExit)
+slMaxAtr        = input.float(3.0, "Max SL Distance (x ATR)",     minval = 0.5, maxval = 10.0, step = 0.1, group = grpExit)
+trailAtrLen     = input.int(14,   "Chandelier ATR Length",        minval = 5,   maxval = 50,  group = grpExit)
+trailLookback   = input.int(10,   "Chandelier Swing Lookback",    minval = 3,   maxval = 30,  group = grpExit)
+trailAtrMult    = input.float(2.2, "Chandelier ATR Multiplier",   minval = 1.0, maxval = 5.0, step = 0.1, group = grpExit)
+exitOppScore    = input.int(52,   "Opposite Confluence Exit Score", minval = 35, maxval = 80, group = grpExit)
+minHoldBars     = input.int(2,    "Min Bars Before Exit",         minval = 1,   maxval = 10,  group = grpExit)
+grpVisual = "Clean Chart & Anti-Overlap"
+minSameSideGap  = input.int(3,    "Min Bars Gap (Same Side)",     minval = 1,   maxval = 15,  group = grpVisual)
+minAnyBarGap    = input.int(2,    "Min Bars Gap (Re-Entry)",      minval = 1,   maxval = 10,  group = grpVisual)
+labelAtrOffset  = input.float(1.0, "Label Vertical ATR Padding", minval = 0.2, maxval = 4.0, step = 0.05, group = grpVisual)
+labelStackGap   = input.float(3.0, "Label Stack Gap (x ATR)",    minval = 0.5, maxval = 8.0, step = 0.1, group = grpVisual)
+labelStackBars  = input.int(8,     "Label Overlap Check (bars)", minval = 1,   maxval = 30,  group = grpVisual)
+labelSizeOpt    = input.string("Small", "Label Text Size", options = ["Tiny", "Small", "Normal"], group = grpVisual)
+// Resolve sensitivity thresholds
+float minEntryScore = switch sensitivityMode
+    "Active (More Signals)"     => 48.0
+    "Balanced (2-3/day on 1H)"  => 55.0
+    "Strict Sniper (High Prob)" => 65.0
+    => float(customMinScore)
+float minScoreSpread = switch sensitivityMode
+    "Active (More Signals)"     => 12.0
+    "Balanced (2-3/day on 1H)"  => 16.0
+    "Strict Sniper (High Prob)" => 22.0
+    => float(customScoreDiff)
+string lblSize = switch labelSizeOpt
+    "Tiny"   => size.tiny
+    "Normal" => size.normal
+    => size.small
+
+// ============================================================================
+// 2. NON-REPAINTING MULTI-TIMEFRAME HELPERS
+// ============================================================================
+f_badaBias() =>
+    float e21    = ta.ema(close, 21)
+    float prevHi = ta.highest(high, 10)[2]
+    float prevLo = ta.lowest(low, 10)[2]
+    bool bullEma = close[1] > e21[1] and e21[1] >= e21[2]
+    bool bearEma = close[1] < e21[1] and e21[1] <= e21[2]
+    bool bullStr = high[1] > prevHi or low[1] > prevLo
+    bool bearStr = low[1] < prevLo or high[1] < prevHi
+    bool isBull  = bullEma or (close[1] > e21[1] and bullStr)
+    bool isBear  = bearEma or (close[1] < e21[1] and bearStr)
+    [isBull, isBear]
+f_htfRegime() =>
+    float e21       = ta.ema(close, 21)
+    float e34       = ta.ema(close, 34)
+    float e50       = ta.ema(close, 50)
+    float e200      = ta.ema(close, 200)
+    [_, stDir]      = ta.supertrend(3.0, 10)
+    [diP, diM, adx] = ta.dmi(14, 14)
+    bool regBull    = e21[1] > e34[1] and close[1] > e21[1]
+    bool regBear    = e21[1] < e34[1] and close[1] < e21[1]
+    bool macBull    = e50[1] > e200[1]
+    bool macBear    = e50[1] < e200[1]
+    bool stBull     = stDir[1] < 0
+    bool stBear     = stDir[1] > 0
+    bool adxBull    = adx[1] > 20 and diP[1] > diM[1]
+    bool adxBear    = adx[1] > 20 and diM[1] > diP[1]
+    [regBull, regBear, macBull, macBear, stBull, stBear, adxBull, adxBear]
+f_htfOHLC() =>
+    [high[1], low[1], open[1], close[1]]
+// Confirmed HTF Data (No Repaint: [1] inside functions + lookahead_on)
+[d1Bull, d1Bear] = request.security(syminfo.tickerid, "D",  f_badaBias(), barmerge.gaps_off, barmerge.lookahead_on)
+[d3Bull, d3Bear] = request.security(syminfo.tickerid, "3D", f_badaBias(), barmerge.gaps_off, barmerge.lookahead_on)
+[w1Bull, w1Bear] = request.security(syminfo.tickerid, "W",  f_badaBias(), barmerge.gaps_off, barmerge.lookahead_on)
+[h4RegBull, h4RegBear, h4MacBull, h4MacBear, h4StBull, h4StBear, h4AdxBull, h4AdxBear] =
+     request.security(syminfo.tickerid, "240", f_htfRegime(), barmerge.gaps_off, barmerge.lookahead_on)
+[h1RegBull, h1RegBear, h1MacBull, h1MacBear, h1StBull, h1StBear, h1AdxBull, h1AdxBear] =
+     request.security(syminfo.tickerid, "60",  f_htfRegime(), barmerge.gaps_off, barmerge.lookahead_on)
+[pdHigh, pdLow, pdOpen, pdClose] = request.security(syminfo.tickerid, "D", f_htfOHLC(), barmerge.gaps_off, barmerge.lookahead_on)
+[pwHigh, pwLow, pwOpen, pwClose] = request.security(syminfo.tickerid, "W", f_htfOHLC(), barmerge.gaps_off, barmerge.lookahead_on)
+
+// ============================================================================
+// 3. CHART-TIMEFRAME INDICATORS & SWING STRUCTURE
+// ============================================================================
+float atr14 = ta.atr(trailAtrLen)
+float ema8  = ta.ema(close, 8)
+float ema21 = ta.ema(close, 21)
+float ema34 = ta.ema(close, 34)
+float ema50 = ta.ema(close, 50)
+float ema200 = ta.ema(close, 200)
+float hma21 = ta.hma(close, 21)
+[stVal, stDir]      = ta.supertrend(3.0, 10)
+[diPlus, diMinus, adx14] = ta.dmi(14, 14)
+[kcMid, kcUp, kcDn] = ta.kc(close, 20, 1.5)
+[bbMid, bbUp, bbDn] = ta.bb(close, 20, 2.0)
+float rsi14  = ta.rsi(close, 14)
+float mfi14  = ta.mfi(hlc3, 14)
+float rvol   = volume / math.max(ta.sma(volume, 20), 1.0)
+// Bollinger Bandwidth VCP Squeeze Detection
+float bbWidth    = (bbUp - bbDn) / math.max(bbMid, syminfo.mintick)
+float bbWidthLow = ta.percentile_linear_interpolation(bbWidth, 100, 20)
+bool  vcpReleaseBull = bbWidth[1] <= bbWidthLow[1] and close > bbMid and close > open and rvol > 1.2
+bool  vcpReleaseBear = bbWidth[1] <= bbWidthLow[1] and close < bbMid and close < open and rvol > 1.2
+// Confirmed Swing High / Low (Pivot-based, non-repainting once confirmed)
+int pivLen = 4
+float ph = ta.pivothigh(high, pivLen, pivLen)
+float pl = ta.pivotlow(low, pivLen, pivLen)
+var float lastSwHigh = na
+var float prevSwHigh = na
+var float lastSwLow  = na
+var float prevSwLow  = na
+if not na(ph)
+    prevSwHigh := lastSwHigh
+    lastSwHigh := ph
+if not na(pl)
+    prevSwLow := lastSwLow
+    lastSwLow := pl
+bool structBull = not na(lastSwHigh) and not na(prevSwHigh) and not na(lastSwLow) and not na(prevSwLow) and
+     (lastSwHigh > prevSwHigh or lastSwLow > prevSwLow)
+bool structBear = not na(lastSwHigh) and not na(prevSwHigh) and not na(lastSwLow) and not na(prevSwLow) and
+     (lastSwHigh < prevSwHigh or lastSwLow < prevSwLow)
+// Strict Body-Close MSS / BOS / CHoCH
+bool bodyBosBull = not na(lastSwHigh) and close > lastSwHigh and close[1] <= lastSwHigh
+bool bodyBosBear = not na(lastSwLow)  and close < lastSwLow  and close[1] >= lastSwLow
+
+// ============================================================================
+// 4. HTF S/R (OHLC), RBS/SBR FLIP, FIB GOLDEN ZONE & EQUILIBRIUM
+// ============================================================================
+float srTol = atr14 * 0.45
+// Near Key HTF OHLC Support / Resistance or Flip (RBS/SBR)
+bool nearHtfSup = (not na(pdLow)   and math.abs(low - pdLow)   <= srTol and close > pdLow)   or
+     (not na(pdClose) and math.abs(low - pdClose) <= srTol and close > pdClose) or
+     (not na(pdHigh)  and low <= pdHigh + srTol   and close > pdHigh)           or
+     (not na(pwLow)   and math.abs(low - pwLow)   <= srTol and close > pwLow)   or
+     (not na(pwOpen)  and math.abs(low - pwOpen)  <= srTol and close > pwOpen)
+bool nearHtfRes = (not na(pdHigh)  and math.abs(high - pdHigh)  <= srTol and close < pdHigh)  or
+     (not na(pdClose) and math.abs(high - pdClose) <= srTol and close < pdClose) or
+     (not na(pdLow)   and high >= pdLow - srTol    and close < pdLow)            or
+     (not na(pwHigh)  and math.abs(high - pwHigh)  <= srTol and close < pwHigh)  or
+     (not na(pwOpen)  and math.abs(high - pwOpen)  <= srTol and close < pwOpen)
+// Swing Range 50% Equilibrium (Discount / Premium) & Fib 50%-61.8% Golden Zone
+float rngHigh = ta.highest(high, 36)
+float rngLow  = ta.lowest(low, 36)
+float rngSpan = math.max(rngHigh - rngLow, syminfo.mintick)
+float eq50    = rngLow + rngSpan * 0.50
+float fib618L = rngHigh - rngSpan * 0.618
+float fib50L  = rngHigh - rngSpan * 0.500
+float fib50S  = rngLow  + rngSpan * 0.500
+float fib618S = rngLow  + rngSpan * 0.618
+bool inDiscount   = close <= eq50
+bool inPremium    = close >= eq50
+bool inBullGolden = low <= fib50L and low >= fib618L - atr14 * 0.35 and close > open
+bool inBearGolden = high >= fib50S and high <= fib618S + atr14 * 0.35 and close < open
+
+// ============================================================================
+// 5. SMC & SNIPER PRICE ACTION (ANTI-FAKEOUT, SWEEP, FVG, OB, ENGULFING)
+// ============================================================================
+float bodySize  = math.abs(close - open)
+float upperWick = high - math.max(open, close)
+float lowerWick = math.min(open, close) - low
+float barRange  = math.max(high - low, syminfo.mintick)
+// Anti-Fakeout Rule (Opposite wick rejection + trend-direction close)
+bool antiFakeBull = close > open and lowerWick >= bodySize * 0.40 and lowerWick >= barRange * 0.25
+bool antiFakeBear = close < open and upperWick >= bodySize * 0.40 and upperWick >= barRange * 0.25
+// Liquidity Sweep (Prior Swing or Prior-Day H/L Sweep + Close Reclaim)
+float recentLo8 = ta.lowest(low, 8)[1]
+float recentHi8 = ta.highest(high, 8)[1]
+bool liqSweepBull = (low < recentLo8 and close > recentLo8) or (not na(pdLow)  and low < pdLow  and close > pdLow)
+bool liqSweepBear = (high > recentHi8 and close < recentHi8) or (not na(pdHigh) and high > pdHigh and close < pdHigh)
+// Fair Value Gap (FVG) & Active Mitigation Tracking
+var float bullFvgTop = na
+var float bullFvgBot = na
+var float bearFvgTop = na
+var float bearFvgBot = na
+bool newBullFvg = low > high[2] and close[1] > open[1] and (low - high[2]) >= atr14 * 0.15
+bool newBearFvg = high < low[2] and close[1] < open[1] and (low[2] - high) >= atr14 * 0.15
+if newBullFvg
+    bullFvgTop := low
+    bullFvgBot := high[2]
+if newBearFvg
+    bearFvgTop := low[2]
+    bearFvgBot := high
+bool bullFvgTap  = not na(bullFvgTop) and low <= bullFvgTop and close >= bullFvgBot and close > open
+bool bearFvgTap  = not na(bearFvgBot) and high >= bearFvgBot and close <= bearFvgTop and close < open
+bool invFvgBull  = not na(bearFvgTop) and close > bearFvgTop and close[1] <= bearFvgTop
+bool invFvgBear  = not na(bullFvgBot) and close < bullFvgBot and close[1] >= bullFvgBot
+// Order Block (Last opposite candle before displacement) Mitigation
+var float bullObTop = na
+var float bullObBot = na
+var float bearObTop = na
+var float bearObBot = na
+bool dispUp = close > open and bodySize > atr14 * 0.9 and close[1] < open[1]
+bool dispDn = close < open and bodySize > atr14 * 0.9 and close[1] > open[1]
+if dispUp
+    bullObTop := high[1]
+    bullObBot := low[1]
+if dispDn
+    bearObTop := high[1]
+    bearObBot := low[1]
+bool bullObTap = not na(bullObTop) and low <= bullObTop and close >= bullObBot and close > open
+bool bearObTap = not na(bearObBot) and high >= bearObBot and close <= bearObTop and close < open
+// Engulfing & Inside-Bar Breakout
+bool bullEngulf = close > open and close[1] < open[1] and close >= open[1] and open <= close[1]
+bool bearEngulf = close < open and close[1] > open[1] and close <= open[1] and open >= close[1]
+bool ibBreakBull = high[1] < high[2] and low[1] > low[2] and close > high[2]
+bool ibBreakBear = high[1] < high[2] and low[1] > low[2] and close < low[2]
+// RSI Momentum & Divergence
+bool rsiBullMom = rsi14 > 48 and rsi14 < 74 and rsi14 > rsi14[1]
+bool rsiBearMom = rsi14 < 52 and rsi14 > 26 and rsi14 < rsi14[1]
+bool rsiBullDiv = low < low[3] and rsi14 > rsi14[3] and rsi14 < 45
+bool rsiBearDiv = high > high[3] and rsi14 < rsi14[3] and rsi14 > 55
+
+// ============================================================================
+// 6. MULTI-TF + MULTI-INDICATOR CONFLUENCE SCORING (0 - 100, NO HARD GATE)
+// ============================================================================
+// [1] Bada Bias (D1 / 3D / W1) — Max 18 pts
+int badaBullCnt = (d1Bull ? 1 : 0) + (d3Bull ? 1 : 0) + (w1Bull ? 1 : 0)
+int badaBearCnt = (d1Bear ? 1 : 0) + (d3Bear ? 1 : 0) + (w1Bear ? 1 : 0)
+float sBullBada = badaBullCnt == 3 ? 18.0 : badaBullCnt == 2 ? 13.0 : badaBullCnt == 1 ? 6.0 : 0.0
+float sBearBada = badaBearCnt == 3 ? 18.0 : badaBearCnt == 2 ? 13.0 : badaBearCnt == 1 ? 6.0 : 0.0
+// [2] H4 + H1 Trend & Supertrend Alignment — Max 24 pts
+float sBullMtf = 0.0
+sBullMtf += h4RegBull ? 6.0 : 0.0
+sBullMtf += h4StBull  ? 5.0 : 0.0
+sBullMtf += h4MacBull ? 3.0 : 0.0
+sBullMtf += h1RegBull ? 5.0 : 0.0
+sBullMtf += h1StBull  ? 5.0 : 0.0
+float sBearMtf = 0.0
+sBearMtf += h4RegBear ? 6.0 : 0.0
+sBearMtf += h4StBear  ? 5.0 : 0.0
+sBearMtf += h4MacBear ? 3.0 : 0.0
+sBearMtf += h1RegBear ? 5.0 : 0.0
+sBearMtf += h1StBear  ? 5.0 : 0.0
+// [3] Chart Trend, Momentum & Oscillators — Max 22 pts
+float sBullMom = 0.0
+sBullMom += (ema21 > ema34 and close > ema21) ? 5.0 : (close > ema21 ? 2.5 : 0.0)
+sBullMom += (stDir < 0) ? 4.0 : 0.0
+sBullMom += (adx14 > 20 and diPlus > diMinus) ? 4.0 : (h4AdxBull or h1AdxBull ? 2.0 : 0.0)
+sBullMom += (hma21 > hma21[1] and close > kcMid) ? 3.0 : 0.0
+sBullMom += (rsiBullMom or rsiBullDiv) ? 3.0 : 0.0
+sBullMom += (mfi14 > 45 and mfi14 < 80 and mfi14 >= mfi14[1]) ? 3.0 : 0.0
+float sBearMom = 0.0
+sBearMom += (ema21 < ema34 and close < ema21) ? 5.0 : (close < ema21 ? 2.5 : 0.0)
+sBearMom += (stDir > 0) ? 4.0 : 0.0
+sBearMom += (adx14 > 20 and diMinus > diPlus) ? 4.0 : (h4AdxBear or h1AdxBear ? 2.0 : 0.0)
+sBearMom += (hma21 < hma21[1] and close < kcMid) ? 3.0 : 0.0
+sBearMom += (rsiBearMom or rsiBearDiv) ? 3.0 : 0.0
+sBearMom += (mfi14 < 55 and mfi14 > 20 and mfi14 <= mfi14[1]) ? 3.0 : 0.0
+// [4] Structure, HTF S/R & Fib / Equilibrium — Max 16 pts
+float sBullLoc = 0.0
+sBullLoc += structBull   ? 5.0 : 0.0
+sBullLoc += nearHtfSup   ? 5.0 : 0.0
+sBullLoc += inBullGolden ? 4.0 : (inDiscount ? 2.0 : 0.0)
+sBullLoc += (close > ema50 and ema50 > ema200) ? 2.0 : 0.0
+float sBearLoc = 0.0
+sBearLoc += structBear   ? 5.0 : 0.0
+sBearLoc += nearHtfRes   ? 5.0 : 0.0
+sBearLoc += inBearGolden ? 4.0 : (inPremium ? 2.0 : 0.0)
+sBearLoc += (close < ema50 and ema50 < ema200) ? 2.0 : 0.0
+// [5] Sniper Price Action & SMC Trigger — Max 20 pts
+float sBullTrig = 0.0
+sBullTrig += antiFakeBull  ? 5.0 : 0.0
+sBullTrig += liqSweepBull  ? 5.0 : 0.0
+sBullTrig += bodyBosBull   ? 5.0 : 0.0
+sBullTrig += (bullFvgTap or invFvgBull or bullObTap) ? 5.0 : 0.0
+sBullTrig += (bullEngulf or ibBreakBull or vcpReleaseBull) ? 4.0 : 0.0
+sBullTrig := math.min(sBullTrig, 20.0)
+float sBearTrig = 0.0
+sBearTrig += antiFakeBear  ? 5.0 : 0.0
+sBearTrig += liqSweepBear  ? 5.0 : 0.0
+sBearTrig += bodyBosBear   ? 5.0 : 0.0
+sBearTrig += (bearFvgTap or invFvgBear or bearObTap) ? 5.0 : 0.0
+sBearTrig += (bearEngulf or ibBreakBear or vcpReleaseBear) ? 4.0 : 0.0
+sBearTrig := math.min(sBearTrig, 20.0)
+float bullScore = math.min(sBullBada + sBullMtf + sBullMom + sBullLoc + sBullTrig, 100.0)
+float bearScore = math.min(sBearBada + sBearMtf + sBearMom + sBearLoc + sBearTrig, 100.0)
+
+// ============================================================================
+// 7. CONFIRMED 1H / 4H CLOSE GATE
+// ============================================================================
+// Last chart bar of each 1H / 4H candle (real HTF close, not first bar of new candle)
+bool isH1CloseBar = time_close == time_close("60")
+bool isH4CloseBar = time_close == time_close("240")
+bool closeGate = switch evalMode
+    "Strict 1H Close Only" => barstate.isconfirmed and (timeframe.in_seconds() >= 3600  or isH1CloseBar)
+    "Strict 4H Close Only" => barstate.isconfirmed and (timeframe.in_seconds() >= 14400 or isH4CloseBar)
+    => barstate.isconfirmed
+
+// ============================================================================
+// 8. STATE MACHINE, DYNAMIC TRAILING EXIT & ANTI-OVERLAP ENGINE
+// ============================================================================
+var int   posDir        = 0      // 0 = Flat, 1 = Long, -1 = Short
+var int   entryBar      = na
+var float dynTrailLong  = na
+var float dynTrailShort = na
+var float hardSL        = na
+var float entryPx       = na
+var float bestPx        = na
+var int   lastLabelBar  = -1000
+var int   lastAboveBar  = -1000
+var int   lastBelowBar  = -1000
+// Raw Sniper Entry Conditions (Bullish/Bearish candle close + strong alignment)
+bool rawBuy  = bullScore >= minEntryScore and (bullScore - bearScore) >= minScoreSpread and (close > open or antiFakeBull) and close > ema21 - atr14 * 0.6
+bool rawSell = bearScore >= minEntryScore and (bearScore - bullScore) >= minScoreSpread and (close < open or antiFakeBear) and close < ema21 + atr14 * 0.6
+// Update Dynamic Chandelier Trail while in position (Ratchets only in favor)
+float chanLong  = ta.highest(high, trailLookback) - atr14 * trailAtrMult
+float chanShort = ta.lowest(low, trailLookback)   + atr14 * trailAtrMult
+// Hard SL at entry: recent swing wick + ATR buffer, clamped between Min and Max ATR distance
+float slLongCalc  = math.max(math.min(ta.lowest(low, slLookback) - atr14 * slBufferAtr, close - atr14 * slMinAtr), close - atr14 * slMaxAtr)
+float slShortCalc = math.min(math.max(ta.highest(high, slLookback) + atr14 * slBufferAtr, close + atr14 * slMinAtr), close + atr14 * slMaxAtr)
+if posDir == 1 and closeGate
+    dynTrailLong := na(dynTrailLong) ? chanLong : math.max(dynTrailLong, chanLong)
+if posDir == -1 and closeGate
+    dynTrailShort := na(dynTrailShort) ? chanShort : math.min(dynTrailShort, chanShort)
+// Dynamic Exit Triggers (No Fixed TP)
+int barsHeld = not na(entryBar) ? (bar_index - entryBar) : 0
+bool longTrailBreak  = posDir == 1 and not na(dynTrailLong)  and close < dynTrailLong
+bool shortTrailBreak = posDir == -1 and not na(dynTrailShort) and close > dynTrailShort
+bool longStructFlip  = posDir == 1 and (bearScore >= exitOppScore and bearScore > bullScore + 6)
+bool shortStructFlip = posDir == -1 and (bullScore >= exitOppScore and bullScore > bearScore + 6)
+bool longTrendExit   = posDir == 1 and stDir > 0 and close < ema21 and close < open
+bool shortTrendExit  = posDir == -1 and stDir < 0 and close > ema21 and close > open
+bool longExhaustExit  = posDir == 1 and rsiBearDiv and antiFakeBear and close < ema8
+bool shortExhaustExit = posDir == -1 and rsiBullDiv and antiFakeBull and close > ema8
+bool wantBuyExit  = posDir == 1  and barsHeld >= minHoldBars and (longTrailBreak  or longStructFlip  or longTrendExit  or longExhaustExit)
+bool wantSellExit = posDir == -1 and barsHeld >= minHoldBars and (shortTrailBreak or shortStructFlip or shortTrendExit or shortExhaustExit)
+// Hard SL hit (wick touch, any confirmed bar after entry; ignores Min Hold & spacing)
+bool slHitLong  = useHardSL and posDir == 1  and barstate.isconfirmed and not na(entryBar) and bar_index > entryBar and low  <= hardSL
+bool slHitShort = useHardSL and posDir == -1 and barstate.isconfirmed and not na(entryBar) and bar_index > entryBar and high >= hardSL
+// Track best price reached during the trade (for move-capture %)
+if posDir == 1 and not na(entryBar) and bar_index > entryBar
+    bestPx := math.max(bestPx, high)
+if posDir == -1 and not na(entryBar) and bar_index > entryBar
+    bestPx := math.min(bestPx, low)
+// Mutually Exclusive Final Signals with Anti-Overlap Spacing
+bool sigBuy      = false
+bool sigSell     = false
+bool sigBuyExit  = false
+bool sigSellExit = false
+bool slExit      = false
+// Priority 0: Hard SL (no new entry on the same bar)
+if slHitLong
+    sigBuyExit    := true
+    slExit        := true
+    posDir        := 0
+    entryBar      := na
+    dynTrailLong  := na
+    lastLabelBar  := bar_index
+    lastAboveBar  := bar_index
+else if slHitShort
+    sigSellExit   := true
+    slExit        := true
+    posDir        := 0
+    entryBar      := na
+    dynTrailShort := na
+    lastLabelBar  := bar_index
+    lastBelowBar  := bar_index
+else if closeGate
+    // Priority 1: Exits first (never collide with entry on same bar)
+    if wantBuyExit and (bar_index - lastAboveBar >= minSameSideGap)
+        sigBuyExit    := true
+        posDir        := 0
+        entryBar      := na
+        dynTrailLong  := na
+        lastLabelBar  := bar_index
+        lastAboveBar  := bar_index
+    else if wantSellExit and (bar_index - lastBelowBar >= minSameSideGap)
+        sigSellExit   := true
+        posDir        := 0
+        entryBar      := na
+        dynTrailShort := na
+        lastLabelBar  := bar_index
+        lastBelowBar  := bar_index
+    // Priority 2: Fresh Swing Entries when Flat + Spacing Respected
+    else if posDir == 0 and (bar_index - lastLabelBar >= minAnyBarGap)
+        if rawBuy and (bar_index - lastBelowBar >= minSameSideGap)
+            sigBuy        := true
+            posDir        := 1
+            entryBar      := bar_index
+            dynTrailLong  := chanLong
+            hardSL        := slLongCalc
+            entryPx       := close
+            bestPx        := close
+            lastLabelBar  := bar_index
+            lastBelowBar  := bar_index
+        else if rawSell and (bar_index - lastAboveBar >= minSameSideGap)
+            sigSell       := true
+            posDir        := -1
+            entryBar      := bar_index
+            dynTrailShort := chanShort
+            hardSL        := slShortCalc
+            entryPx       := close
+            bestPx        := close
+            lastLabelBar  := bar_index
+            lastAboveBar  := bar_index
+
+// ============================================================================
+// 9. CLEAN CHART LABELS ONLY (BUY + SL | SELL + SL | BUY EXIT | SELL EXIT + RESULT)
+// ============================================================================
+float pad = atr14 * labelAtrOffset
+// Trade result on exit: % move, price points, and % of the max favourable move captured
+int    exitDir = sigBuyExit ? 1 : sigSellExit ? -1 : 0
+string resTxt  = ""
+if exitDir != 0 and not na(entryPx)
+    float exitPx  = slExit ? (exitDir == 1 ? math.min(hardSL, open) : math.max(hardSL, open)) : close
+    float movePts = (exitPx - entryPx) * exitDir
+    float movePct = movePts / entryPx * 100.0
+    float maxPts  = (bestPx - entryPx) * exitDir
+    resTxt := "\nEntry " + str.tostring(entryPx, format.mintick) + "\nExit " + str.tostring(exitPx, format.mintick)
+    resTxt += "\n" + (movePct >= 0 ? "+" : "") + str.tostring(movePct, "0.00") + "% (" + (movePts >= 0 ? "+" : "") + str.tostring(movePts, format.mintick) + ")"
+    if movePts > 0 and maxPts > 0
+        resTxt += "\nMove " + str.tostring(math.min(movePts / maxPts * 100.0, 100.0), "0") + "% captured"
+// Anti-overlap: same-side labels close in time get pushed apart vertically (visual only)
+var float lastUpY   = na
+var int   lastUpBar = -1000
+var float lastDnY   = na
+var int   lastDnBar = -1000
+float stackH = atr14 * labelStackGap
+float yUp = high + pad
+float yDn = low  - pad
+if not na(lastUpY) and bar_index - lastUpBar <= labelStackBars and math.abs(yUp - lastUpY) < stackH
+    yUp := lastUpY + stackH
+if not na(lastDnY) and bar_index - lastDnBar <= labelStackBars and math.abs(yDn - lastDnY) < stackH
+    yDn := lastDnY - stackH
+if sigSell or sigBuyExit
+    lastUpY   := yUp
+    lastUpBar := bar_index
+if sigBuy or sigSellExit
+    lastDnY   := yDn
+    lastDnBar := bar_index
+if sigBuy
+    label.new(x = bar_index, y = yDn, text = "BUY\nEntry " + str.tostring(close, format.mintick) + (useHardSL ? "\nSL " + str.tostring(hardSL, format.mintick) : ""), xloc = xloc.bar_index, yloc = yloc.price, color = color.new(#00C853, 0), style = label.style_label_up, textcolor = color.white, size = lblSize)
+if sigSell
+    label.new(x = bar_index, y = yUp, text = "SELL\nEntry " + str.tostring(close, format.mintick) + (useHardSL ? "\nSL " + str.tostring(hardSL, format.mintick) : ""), xloc = xloc.bar_index, yloc = yloc.price, color = color.new(#FF1744, 0), style = label.style_label_down, textcolor = color.white, size = lblSize)
+if sigBuyExit
+    label.new(x = bar_index, y = yUp, text = (slExit ? "BUY EXIT (SL)" : "BUY EXIT") + resTxt, xloc = xloc.bar_index, yloc = yloc.price, color = color.new(#FFB300, 0), style = label.style_label_down, textcolor = color.black, size = lblSize)
+if sigSellExit
+    label.new(x = bar_index, y = yDn, text = (slExit ? "SELL EXIT (SL)" : "SELL EXIT") + resTxt, xloc = xloc.bar_index, yloc = yloc.price, color = color.new(#00B0FF, 0), style = label.style_label_up, textcolor = color.black, size = lblSize)
+
+// ============================================================================
+// 10. ALERTS
+// ============================================================================
+alertcondition(sigBuy,      title = "Swing BUY",       message = "Master Swing Sniper: BUY confirmed on {{ticker}} ({{interval}})")
+alertcondition(sigSell,     title = "Swing SELL",      message = "Master Swing Sniper: SELL confirmed on {{ticker}} ({{interval}})")
+alertcondition(sigBuyExit,  title = "Swing BUY EXIT",  message = "Master Swing Sniper: BUY EXIT confirmed on {{ticker}} ({{interval}})")
+alertcondition(sigSellExit, title = "Swing SELL EXIT", message = "Master Swing Sniper: SELL EXIT confirmed on {{ticker}} ({{interval}})")
