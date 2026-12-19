@@ -23,6 +23,7 @@ maxSLATR    = input.float(0.0, "Max SL size (x ATR, 0 = off)", minval = 0.0, ste
 allowMulti  = input.bool(true, "Take EVERY setup (multiple trades open together)", group = grpE)
 maxOpen     = input.int(0, "Max open trades (0 = unlimited)", minval = 0, group = grpE)
 oppClose    = input.bool(true, "Opposite signal closes opposite trades", group = grpE)
+noReentry   = input.bool(true, "No new trade on a candle where SL / TP was hit", group = grpE)
 trailStartR = input.float(1.0, "Start swing trailing / BE at (R)", minval = 0.0, step = 0.1, group = grpE)
 trailLen    = input.int(2, "Swing trailing pivot length", minval = 1, maxval = 10, group = grpE)
 tz          = input.string("UTC", "Session timezone", options = ["UTC", "GMT+1", "GMT+2", "GMT+3", "GMT+0530", "America/New_York", "Europe/London"], group = grpE)
@@ -563,6 +564,8 @@ if conf
                             if not na(trPH) and trPH > close
                                 p.sl := math.min(p.sl, trPH)
 
+    bool slTpBar = exitLong or exitShort
+
     // 2) collect setups (first strategy with a setup this bar)
     int   lStrat = 0
     float lSL    = na
@@ -577,6 +580,9 @@ if conf
     // (S2..S15 appended here: if lStrat == 0 and sNLong ...)
 
     // 3) take the trade immediately
+    if noReentry and slTpBar
+        lStrat := 0
+        sStrat := 0
     if lStrat > 0
         float risk = close - lSL
         bool  room = allowMulti ? (maxOpen == 0 or array.size(book) < maxOpen) : f_cntDir(1) == 0
