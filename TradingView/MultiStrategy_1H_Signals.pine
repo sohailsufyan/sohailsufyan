@@ -7,6 +7,10 @@
 //    signal closes the opposite trades (EXIT). Each trade has its own SL/TP/trail.
 //  • Chart shows ONLY small "BUY n" / "SELL n" (n = strategy number) and "EXIT".
 //  • Non-repainting: HTF data from closed bars only, logic on confirmed bars.
+//  • Defaults tuned by backtest (FX:XAGUSD + FX:XAUUSD 1H, Feb-Dec 2026, with
+//    spread cost): S1 Model D only, D + 4H trend filter, SL buffer 1.2 ATR,
+//    trailing OFF, target at liquidity (fallback 3R). Old all-models/no-filter
+//    defaults lost money on both symbols.
 //
 //  Strategies:
 //    S1  Ultimate SMC + CRT + Killzone + Price Action (6-layer)
@@ -18,12 +22,13 @@ indicator("Multi-Strategy 1H Signals", shorttitle = "MS-1H", overlay = true, max
 grpE        = "0 · Trade engine (all strategies)"
 minRR       = input.float(1.5, "Minimum R:R", minval = 0.5, step = 0.1, group = grpE)
 fallbackRR  = input.float(3.0, "Target R when no liquidity found", minval = 1.0, step = 0.5, group = grpE)
-slBufATR    = input.float(0.2, "SL buffer (x ATR)", minval = 0.0, step = 0.05, group = grpE)
+slBufATR    = input.float(1.2, "SL buffer (x ATR)", minval = 0.0, step = 0.05, group = grpE)
 maxSLATR    = input.float(0.0, "Max SL size (x ATR, 0 = off)", minval = 0.0, step = 0.5, group = grpE)
 allowMulti  = input.bool(true, "Take EVERY setup (multiple trades open together)", group = grpE)
 maxOpen     = input.int(0, "Max open trades (0 = unlimited)", minval = 0, group = grpE)
 oppClose    = input.bool(true, "Opposite signal closes opposite trades", group = grpE)
 noReentry   = input.bool(true, "No new trade on a candle where SL / TP was hit", group = grpE)
+useTrail    = input.bool(false, "Use BE + swing trailing (tests: OFF made more profit)", group = grpE)
 trailStartR = input.float(1.0, "Start swing trailing / BE at (R)", minval = 0.0, step = 0.1, group = grpE)
 trailLen    = input.int(2, "Swing trailing pivot length", minval = 1, maxval = 10, group = grpE)
 tz          = input.string("UTC", "Session timezone", options = ["UTC", "GMT+1", "GMT+2", "GMT+3", "GMT+0530", "America/New_York", "Europe/London"], group = grpE)
@@ -81,12 +86,13 @@ float trPL = ta.pivotlow(low, trailLen, trailLen)
 grp1        = "S1 · SMC + CRT + Killzone + PA"
 s1On        = input.bool(true, "Enable S1", group = grp1)
 s1Preset    = input.string("Custom", "Preset profile", options = ["Custom", "Scalp Aggressive", "A+ Conservative", "Ultra-Conservative Multi-TF"], group = grp1)
-s1UseA      = input.bool(true, "Model A · Sweep / CRT re-entry", group = grp1)
-s1UseB      = input.bool(true, "Model B · IFVG flip", group = grp1)
-s1UseC      = input.bool(true, "Model C · MSS + OB retrace", group = grp1)
+s1UseA      = input.bool(false, "Model A · Sweep / CRT re-entry", group = grp1)
+s1UseB      = input.bool(false, "Model B · IFVG flip", group = grp1)
+s1UseC      = input.bool(false, "Model C · MSS + OB retrace", group = grp1)
 s1UseD      = input.bool(true, "Model D · 0.786 Fib + engulf", group = grp1)
+s1DOnce     = input.bool(false, "Model D: only 1 signal per swing leg (less DD in chop, less profit in trends)", group = grp1)
 s1MinScore  = input.int(0, "Min confluence score (0-5)", minval = 0, maxval = 5, group = grp1)
-s1AlignMode = input.string("Off", "Trend alignment filter", options = ["HTF1 + HTF2", "HTF2 only", "Off"], group = grp1)
+s1AlignMode = input.string("HTF1 + HTF2", "Trend alignment filter", options = ["HTF1 + HTF2", "HTF2 only", "Off"], group = grp1)
 s1UseCtrl   = input.bool(false, "Use 'who is in control' filter", group = grp1)
 s1Htf1      = input.timeframe("D", "HTF1", group = grp1)
 s1Htf2      = input.timeframe("240", "HTF2", group = grp1)
@@ -229,6 +235,8 @@ float hh5     = ta.highest(high, 5)
 
 // ── Layer 5: model state ──
 var int   aPendL = -1000
+var float dUsedL = na      // Model D fib level already traded (long)
+var float dUsedS = na      // Model D fib level already traded (short)
 var int   aPendS = -1000
 var bool  cWaitL = false
 var bool  cWaitS = false
@@ -473,13 +481,18 @@ if conf
                 cObS := false
 
     // Model D: 0.786 deep retracement + engulf / wick rejection
-    bool mDL = false
-    bool mDS = false
+    // The same swing leg can fire again and again (e.g. 5 BUYs on one fib, all
+    // stopped on one candle). s1DOnce = one signal per leg. Tested: ON lowers the
+    // losing streaks in chop but cuts total profit (silver +84R -> +63R), so OFF.
+    bool  mDL = false
+    bool  mDS = false
+    float fibL = na
+    float fibS = na
     if s1D and not na(swH) and not na(swL) and swH > swL
-        float fibL = swH - 0.786 * (swH - swL)
-        float fibS = swL + 0.786 * (swH - swL)
-        mDL := trend == 1 and low <= fibL and close > fibL and paBull
-        mDS := trend == -1 and high >= fibS and close < fibS and paBear
+        fibL := swH - 0.786 * (swH - swL)
+        fibS := swL + 0.786 * (swH - swL)
+        mDL := trend == 1 and low <= fibL and close > fibL and paBull and not (s1DOnce and fibL == dUsedL)
+        mDS := trend == -1 and high >= fibS and close < fibS and paBear and not (s1DOnce and fibS == dUsedS)
 
     // ─ Guardrails ─
     bool sessOK = (not s1KZOnly or inLon or inNY) and (not s1MidWeek or midWk) and (s1MaxSess == 0 or sessCnt < s1MaxSess) and not (s1EOD and hrNow >= s1EODHour)
@@ -492,10 +505,14 @@ if conf
         float extra = not na(dTop) and (dTop - dBot) < s1SmallOB * atr ? 0.3 * atr : 0.0
         s1Long   := true
         s1LongSL := (mCL ? math.min(cObBotL, ll5) : ll5) - slBufATR * atr - extra
+        if mDL
+            dUsedL := fibL
     if okS and (mAS or mBS or mCS or mDS)
         float extra = not na(sTop) and (sTop - sBot) < s1SmallOB * atr ? 0.3 * atr : 0.0
         s1Short   := true
         s1ShortSL := (mCS ? math.max(cObTopS, hh5) : hh5) + slBufATR * atr + extra
+        if mDS
+            dUsedS := fibS
 
 // ═════════════════════════════════════════════════════════════════════════════
 //  S2 … S15 will be added here, each producing sNLong / sNShort / sNLongSL / sNShortSL
@@ -552,7 +569,7 @@ if conf
                     array.remove(book, i)
                 else
                     p.best := p.dir == 1 ? math.max(p.best, high) : math.min(p.best, low)
-                    if p.dir == 1 ? p.best >= p.entry + trailStartR * p.risk : p.best <= p.entry - trailStartR * p.risk
+                    if useTrail and (p.dir == 1 ? p.best >= p.entry + trailStartR * p.risk : p.best <= p.entry - trailStartR * p.risk)
                         p.trail := true
                     if p.trail
                         if p.dir == 1
@@ -578,6 +595,11 @@ if conf
         sStrat := 1
         sSL    := s1ShortSL
     // (S2..S15 appended here: if lStrat == 0 and sNLong ...)
+    // Bug fix: BUY and SELL setup on the same candle -> conflicting, take neither
+    // (before, BUY opened and the SELL closed it at once at 0R on the same candle)
+    if lStrat > 0 and sStrat > 0
+        lStrat := 0
+        sStrat := 0
 
     // 3) take the trade immediately
     if noReentry and slTpBar

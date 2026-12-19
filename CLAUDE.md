@@ -11,13 +11,15 @@ Every strategy the user sends must be built with these chart elements by default
 
 Reference implementation: `TradingView/XAU_Liquidity_Sweep_Scalper.pine`.
 
-## Multi-strategy combined indicator (requested next)
+## Multi-strategy combined indicator (`TradingView/MultiStrategy_1H_Signals.pine`)
 User will send 10-15 strategy prompts. Build ONE combined Pine v6 indicator:
 - Chart timeframe: **1H**. Map each strategy's HTF/LTF to 1H (e.g. HTF = 4H/D, entry on 1H).
 - Any strategy that gives a setup -> trade immediately (no waiting for others).
-- One trade at a time: same-direction signal while in a trade is ignored; opposite signal = exit + reverse.
-- Chart visuals ONLY: small-font BUY / SELL (with strategy number, e.g. "B3") and small EXIT mark. No zones, boxes, lines, LIQ, dashboard or labels covering candles. This overrides the trailing-line visual above (trailing still used internally for exits).
-- Keep candles fully visible: tiny text, placed above/below bars.
+- User later asked for more signals: every setup is taken (`allowMulti` = true, several trades can be open); opposite signal closes the opposite trades. A BUY and a SELL setup on the same candle = conflict, take neither.
+- Chart visuals ONLY: small "BUY n @ price" / "SELL n @ price" and "Buy Exit / Sell Exit price reason ±R" text on the candle wick (sells/buy-exits above the high, buys/sell-exits below the low), plus tiny markers. No zones, boxes, lines, LIQ or dashboard. This overrides the trailing-line visual above.
+- Keep candles fully visible: small text, placed above/below bars.
+- Defaults are tuned by backtest on FX:XAGUSD and FX:XAUUSD 1H with spread cost (S1: Model D only, D + 4H trend filter, SL buffer 1.2 ATR, trailing OFF, liquidity target / 3R fallback). Before changing defaults, re-test on both symbols and report results honestly in R, including losing periods.
+- The user's chart feed is FX:XAGUSD (FXCM); times on their chart are IST.
 - Alerts: buy, sell, exit (+ per-strategy if cheap).
 
 ## Replies
