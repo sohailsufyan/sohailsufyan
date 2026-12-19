@@ -1,6 +1,6 @@
 //@version=6
 // ===================================================================
-//  FIB REACTION v1 - Fibonacci + Price Action (learning tool)
+//  FIBONACCI SPECIAL 1 HR - Fibonacci + Price Action (learning tool)
 // -------------------------------------------------------------------
 //  Mode "1H setup": chart 15m par dekho, entry / exit SIRF 1H close par.
 //  Mode "4H setup": chart 1H par dekho,  entry / exit SIRF 4H close par.
@@ -25,7 +25,7 @@
 //  6. Text: ek candle par ek hi label (text jud jaata hai), right side
 //     ke Fib / level text paas hon to ek line me.
 // ===================================================================
-indicator("Fib Reaction - Fib + Price Action", shorttitle = "FR", overlay = true,
+indicator("Fibonacci special 1 hr", overlay = true,
      max_labels_count = 500, max_lines_count = 500, max_boxes_count = 200, max_bars_back = 2000)
 
 // ---------------- Inputs ----------------
