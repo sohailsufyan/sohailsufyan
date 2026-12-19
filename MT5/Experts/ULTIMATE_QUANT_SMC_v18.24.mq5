@@ -406,6 +406,10 @@ input bool   InpBiasNoDcaAgainst   = true;  // Basket against the bias: no DCA (
 input int    InpScalpWaitSec       = 0;     // Scalp wait after a close (sec, 0 = no wait)
 input int    InpSwingWaitSec       = 0;     // Swing wait after a close (sec, 0 = no wait; was 60)
 input bool   InpSwingOnePerM15     = false; // Only one swing entry per M15 candle (false = no limit)
+input bool   InpTrendLooseTrail    = true;  // Trending market: loose trail, tight only when the trend flips
+input double InpTrendTrailPct      = 50.0;  // Trending market: trail gives back at least this % of the peak profit
+input int    InpTrendMinMtf        = 7;     // Trending = HMM TREND and at least this many of 10 TFs on the trade side
+input bool   InpTrendNoPartial     = true;  // Trending market: no partial profit (whole runner rides)
 input int    InpBiasScalpCoolSec   = 0;     // Scalp wait after a close while a bias is set (sec, 0 = no wait)
 input double InpBiasReScalpMult    = 2.0;   // Scalp re-entry window x this after a profitable close with the bias
 input bool   InpSwingNeedH1H4      = true;  // Swing entry needs H1 and H4 (EMA21) in the trade direction
@@ -3302,6 +3306,8 @@ void UpdateHtfBias()
 int  ActiveBias()        { return InpUseHtfBias ? gHtfBias : 0; }
 bool BiasAllows(int dir) { int b = ActiveBias(); return (b == 0 || dir == b); }
 bool H1H4Ok(int dir)     { return (!InpSwingNeedH1H4 || (gMtfEmaDir[5] == dir && gMtfEmaDir[6] == dir)); }
+// Trend still running in 'dir': loose trail, no partial, no room tightening
+bool TrendRiding(int dir) { return (InpTrendLooseTrail && dir != 0 && gHmmState == HMM_TRENDING && MtfInDir(dir) >= InpTrendMinMtf); }
 
 // 1 = first 2 hours of London / NY (8:00 New York), -1 = Asia, 0 = normal
 int SesStrength()
@@ -3807,7 +3813,8 @@ void ManageUnlimitedTrendExit(BasketState &st)
    // v18.43 LIQUIDITY PARTIAL: once per basket, book part of the runner at the next liquidity level
    // (PDH/PDL, PWH/PWL, day high/low, Asia, H4/D1 swing). Profitable legs only.
    bool liqDone = st.isScalp ? gScLiqDone : gSwLiqDone;
-   if(InpLiqPartial && InpUseTrendRoom && !liqDone && oneSided && b.netPL > 0.0)
+   if(InpLiqPartial && InpUseTrendRoom && !liqDone && oneSided && b.netPL > 0.0 &&
+      !(InpTrendNoPartial && TrendRiding((b.buyLots > 0.0) ? 1 : -1))) // v18.43: trend running -> no partial
    {
       int    ld    = (b.buyLots > 0.0) ? 1 : -1;
       double lvl   = (ld > 0) ? gLiqB : gLiqS;
@@ -3860,7 +3867,8 @@ void ManageUnlimitedTrendExit(BasketState &st)
       // (profitable legs only) when price is InpRunnerPartialAtr x ATR beyond the average.
       bool partDone = st.isScalp ? gScPartDone : gSwPartDone;
       if(InpRunnerPartialPct > 0.0 && !partDone && oneSided && b.netPL > 0.0 &&
-         !(RoomAtr((b.buyLots > 0.0) ? 1 : -1) > InpRoomWideAtr)) // v18.43: wide room -> let it run to the target
+         !(RoomAtr((b.buyLots > 0.0) ? 1 : -1) > InpRoomWideAtr) && // v18.43: wide room -> let it run to the target
+         !(InpTrendNoPartial && TrendRiding((b.buyLots > 0.0) ? 1 : -1)))  // v18.43: trend running -> no partial
       {
          int    rd    = (b.buyLots > 0.0) ? 1 : -1;
          double rAtr  = actAsSwing ? GetAtrM15() : CalcFastAtr(PERIOD_M5, 14);
@@ -3906,16 +3914,18 @@ void ManageUnlimitedTrendExit(BasketState &st)
          double runStop = 0.0;
          double rr = RoomAtr(domDir), rm = 1.0; // v18.43: tight near a target, looser with room ahead
          if(rr >= 0.0) rm = (rr < InpRoomTightAtr) ? 0.6 : ((rr > InpRoomWideAtr) ? 1.2 : 1.0);
+         bool riding = TrendRiding(domDir);
+         if(riding) rm = MathMax(1.0, rm);       // trend running: never tighter than normal
          if(atr15 > 0.0 && gSwingPeakPx > 0.0)
             runStop = (domDir > 0) ? gSwingPeakPx - SW_RUN_ATR_MULT * rm * atr15 : gSwingPeakPx + SW_RUN_ATR_MULT * rm * atr15;
          bool atrHit  = (runStop > 0.0 && ((domDir > 0 && curPx <= runStop) || (domDir < 0 && curPx >= runStop)));
          bool htfFlip = (gMtfEmaDir[3] == -domDir && gMtfEmaDir[5] == -domDir); // M15 + H1 closed against EMA21
-         double give  = htfFlip ? SW_RUN_FLIP_GIVEBACK : SW_RUN_GIVEBACK;
+         double give  = htfFlip ? SW_RUN_FLIP_GIVEBACK : (riding ? MathMax(SW_RUN_GIVEBACK, InpTrendTrailPct) : SW_RUN_GIVEBACK);
          double runFloor = st.peakProfit * (1.0 - give / 100.0);
          bool giveHit = (b.netPL <= runFloor);
          if(b.netPL > 0.50 && (atrHit || giveHit))
          {
-            CloseBasketSafe(st, atrHit ? "RUNNER ATR TRAIL" : (htfFlip ? "RUNNER HTF FLIP" : "RUNNER GIVEBACK 50%"));
+            CloseBasketSafe(st, atrHit ? "RUNNER ATR TRAIL" : (htfFlip ? "RUNNER HTF FLIP" : "RUNNER GIVEBACK"));
             return;
          }
          st.statusText = "STRONG RUNNER peak $" + DoubleToString(st.peakProfit, 1) +
@@ -3943,6 +3953,9 @@ void ManageUnlimitedTrendExit(BasketState &st)
 
       double retracePct = trendFlipped ? InpTightFlipRetracePct
                           : MathMax(5.0, MathMin(80.0, LrnTrailRetracePct(!actAsSwing) + RoomTrailAdj(domDir))); // v18.42 self-tune, v18.43 trend room
+      bool ridingT = (!trendFlipped && TrendRiding(domDir));
+      if(ridingT) // v18.43: trend running -> loose trail; room / self-tune may loosen it, never tighten it
+         retracePct = MathMin(90.0, MathMax(InpTrendTrailPct, LrnTrailRetracePct(!actAsSwing) + MathMax(0.0, RoomTrailAdj(domDir))));
       double floorProfit = st.peakProfit * (1.0 - retracePct / 100.0);
       if(floorProfit < 0.50) floorProfit = 0.50;
 
@@ -3952,7 +3965,8 @@ void ManageUnlimitedTrendExit(BasketState &st)
          CloseBasketSafe(st, trendFlipped ? "FLIP TIGHT PROFIT SL" : "RUNNER TRAIL PROFIT");
          return;
       }
-      st.statusText = (trendFlipped ? "TIGHT SL $" : "RIDE PEAK $") + DoubleToString(st.peakProfit, 1);
+      st.statusText = (trendFlipped ? "TIGHT SL $" : (ridingT ? "TREND RIDE $" : "RIDE PEAK $")) + DoubleToString(st.peakProfit, 1) +
+                      " trail " + DoubleToString(retracePct, 0) + "%";
    }
 }
 
@@ -6779,7 +6793,7 @@ int OnInit()
       return INIT_PARAMETERS_INCORRECT;
    }
    // v18.43 range check for group 18
-   if(InpMaxSpreadPts < 0 || InpBiasMinAgree < 1 || InpBiasMinAgree > 3 || InpBiasScalpCoolSec < 0 || InpScalpWaitSec < 0 || InpSwingWaitSec < 0 || InpBiasReScalpMult < 1.0 ||
+   if(InpMaxSpreadPts < 0 || InpBiasMinAgree < 1 || InpBiasMinAgree > 3 || InpBiasScalpCoolSec < 0 || InpScalpWaitSec < 0 || InpTrendTrailPct <= 0.0 || InpTrendTrailPct >= 95.0 || InpTrendMinMtf < 1 || InpTrendMinMtf > 10 || InpSwingWaitSec < 0 || InpBiasReScalpMult < 1.0 ||
       InpPplMinNetUsd < 0.0 || InpPplCooldownSec < 0 || InpAdrDays < 3 || InpAdrDays > 60 || InpRoomNoEntryAdrPct < 0.0 ||
       InpRoomTightAtr < 0.0 || InpRoomWideAtr <= InpRoomTightAtr || InpRoomTrailStep < 0.0 || InpRoomTrailStep >= 50.0 ||
       InpLiqPartialPct <= 0.0 || InpLiqPartialPct > 90.0 || InpLiqTolAtr < 0.0 || InpSesPrimeLotMult <= 0.0 ||
