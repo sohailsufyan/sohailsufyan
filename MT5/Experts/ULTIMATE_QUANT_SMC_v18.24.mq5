@@ -416,6 +416,7 @@ input bool   InpLrnBias            = true;  // Learn each setup's win rate with 
 input bool   InpScalpOnePerM1      = false; // Only one scalp entry per M1 candle (false = no limit)
 input int    InpPyrWaitSec         = 0;     // Wait between two pyramid adds (sec, 0 = no wait; was 180)
 input int    InpRunPyrWaitSec      = 0;     // Wait between two strong-runner pyramid adds (sec, 0 = no wait; was 300)
+input double InpPyrStepAtr         = 0.5;   // Pyramid add only when price is this x M15 ATR beyond the last open (0 = off)
 input int    InpBiasScalpCoolSec   = 0;     // Scalp wait after a close while a bias is set (sec, 0 = no wait)
 input double InpBiasReScalpMult    = 2.0;   // Scalp re-entry window x this after a profitable close with the bias
 input bool   InpSwingNeedH1H4      = true;  // Swing entry needs H1 and H4 (EMA21) in the trade direction
@@ -3781,11 +3782,19 @@ void ManageUnlimitedTrendExit(BasketState &st)
    // Safe Trend Pyramiding on Strong Runners
    bool actAsSwing = (!st.isScalp || st.promotedToSwing);
    if(InpUseTrendPyramiding && actAsSwing && !(!st.isScalp && gSwingStrong) && b.totalCount <= InpMaxPyramidAdds &&
-      b.netPL >= (InpSwingMinProfitUsd * 1.8) && (TimeCurrent() - st.lastPyramidTime) >= InpPyrWaitSec)
+      b.netPL >= (InpSwingMinProfitUsd * 1.8) && (TimeCurrent() - st.lastPyramidTime) >= InpPyrWaitSec &&
+      (TimeCurrent() - gLastOrderFailTime) >= 10)
    {
       int domDir = (b.buyLots >= b.sellLots) ? 1 : -1;
       bool strongDir = (gHmmState == HMM_TRENDING && ((domDir > 0 && gMtfBullCount >= 7) || (domDir < 0 && gMtfBearCount >= 7)));
-      if(strongDir && BiasAllows(domDir) && !RoomBlocksEntry(domDir) && !gTradingPaused && !gDayProfitLocked && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
+      // v18.43: add only on a fresh extension beyond the last open (no stacking at one price)
+      double stAtr = GetAtrM15();
+      double stPx  = (domDir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      bool pyrStepOk = (InpPyrStepAtr <= 0.0) ||
+                       (stAtr > 0.0 && b.lastOpenPrice > 0.0 &&
+                        ((domDir > 0 && stPx >= b.lastOpenPrice + InpPyrStepAtr * stAtr) ||
+                         (domDir < 0 && stPx <= b.lastOpenPrice - InpPyrStepAtr * stAtr)));
+      if(strongDir && pyrStepOk && BiasAllows(domDir) && !RoomBlocksEntry(domDir) && !gTradingPaused && !gDayProfitLocked && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
       {
          double pyrLot = NormalizeLot(CalcBaseLot(st.isScalp) * 0.50, false);
          ENUM_ORDER_TYPE oType = (domDir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
@@ -3804,6 +3813,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
    // v18.37 Strong runner pyramiding: add on a fresh extension, keep a 1 ATR profit cushion
    if(InpUseTrendPyramiding && !st.isScalp && gSwingStrong && (b.buyLots <= 0.0 || b.sellLots <= 0.0) &&
       b.totalCount < 1 + SW_PYR_MAX && b.netPL > 0.0 && (TimeCurrent() - st.lastPyramidTime) >= InpRunPyrWaitSec &&
+      (TimeCurrent() - gLastOrderFailTime) >= 10 &&
       !gTradingPaused && !gDayProfitLocked && !IsFridayGuardWindow() && IsTradeExecutionAllowed() && IsSpreadAcceptable())
    {
       int pd = (b.buyLots > 0.0) ? 1 : -1;
@@ -6849,7 +6859,7 @@ int OnInit()
       return INIT_PARAMETERS_INCORRECT;
    }
    // v18.43 range check for group 18
-   if(InpMaxSpreadPts < 0 || InpBiasMinAgree < 1 || InpBiasMinAgree > 3 || InpBiasScalpCoolSec < 0 || InpScalpWaitSec < 0 || InpTrendTrailPct <= 0.0 || InpTrendTrailPct >= 95.0 || InpTrendMinMtf < 1 || InpTrendMinMtf > 10 || InpSwingWaitSec < 0 || InpPyrWaitSec < 0 || InpRunPyrWaitSec < 0 || InpBiasReScalpMult < 1.0 ||
+   if(InpMaxSpreadPts < 0 || InpBiasMinAgree < 1 || InpBiasMinAgree > 3 || InpBiasScalpCoolSec < 0 || InpScalpWaitSec < 0 || InpTrendTrailPct <= 0.0 || InpTrendTrailPct >= 95.0 || InpTrendMinMtf < 1 || InpTrendMinMtf > 10 || InpSwingWaitSec < 0 || InpPyrWaitSec < 0 || InpRunPyrWaitSec < 0 || InpPyrStepAtr < 0.0 || InpBiasReScalpMult < 1.0 ||
       InpPplMinNetUsd < 0.0 || InpPplCooldownSec < 0 || InpAdrDays < 3 || InpAdrDays > 60 || InpRoomNoEntryAdrPct < 0.0 ||
       InpRoomTightAtr < 0.0 || InpRoomWideAtr <= InpRoomTightAtr || InpRoomTrailStep < 0.0 || InpRoomTrailStep >= 50.0 ||
       InpLiqPartialPct <= 0.0 || InpLiqPartialPct > 90.0 || InpLiqTolAtr < 0.0 || InpSesPrimeLotMult <= 0.0 ||
