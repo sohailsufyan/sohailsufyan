@@ -403,7 +403,8 @@ input bool   InpUseHtfBias         = true;  // D1 / 3D / W1 bias: scalp and swin
 input int    InpBiasMinAgree       = 2;     // Bias = this many of D1, 3D, W1 on one side (2 or 3)
 input bool   InpBiasUseStructure   = true;  // D1 / W1 structure against its EMA21 side = that TF counts as neutral
 input bool   InpBiasNoDcaAgainst   = true;  // Basket against the bias: no DCA (hedge / lock only)
-input int    InpBiasScalpCoolSec   = 10;    // Scalp wait after a close while a bias is set (sec, normal 20)
+input int    InpScalpWaitSec       = 0;     // Scalp wait after a close (sec, 0 = no wait)
+input int    InpBiasScalpCoolSec   = 0;     // Scalp wait after a close while a bias is set (sec, 0 = no wait)
 input double InpBiasReScalpMult    = 2.0;   // Scalp re-entry window x this after a profitable close with the bias
 input bool   InpSwingNeedH1H4      = true;  // Swing entry needs H1 and H4 (EMA21) in the trade direction
 input bool   InpUseProfitPaysLoser = true;  // Profit of winning legs closes the oldest losing leg (only net plus)
@@ -3317,9 +3318,9 @@ int SesStrength()
 double SesLotMult() { int s = SesStrength(); return (s > 0) ? InpSesPrimeLotMult : ((s < 0) ? InpSesAsiaLotMult : 1.0); }
 int ScalpWaitSec()
 {
-   int w = (ActiveBias() != 0) ? MathMax(1, InpBiasScalpCoolSec) : 20;
+   int w = (ActiveBias() != 0) ? MathMax(0, InpBiasScalpCoolSec) : MathMax(0, InpScalpWaitSec); // 0 = no wait
    int s = SesStrength();
-   if(s > 0) w = MathMax(5, w / 2);
+   if(s > 0) w = w / 2;
    else if(s < 0) w *= 2;
    return w;
 }
@@ -6776,7 +6777,7 @@ int OnInit()
       return INIT_PARAMETERS_INCORRECT;
    }
    // v18.43 range check for group 18
-   if(InpMaxSpreadPts < 0 || InpBiasMinAgree < 1 || InpBiasMinAgree > 3 || InpBiasScalpCoolSec < 1 || InpBiasReScalpMult < 1.0 ||
+   if(InpMaxSpreadPts < 0 || InpBiasMinAgree < 1 || InpBiasMinAgree > 3 || InpBiasScalpCoolSec < 0 || InpScalpWaitSec < 0 || InpBiasReScalpMult < 1.0 ||
       InpPplMinNetUsd < 0.0 || InpPplCooldownSec < 0 || InpAdrDays < 3 || InpAdrDays > 60 || InpRoomNoEntryAdrPct < 0.0 ||
       InpRoomTightAtr < 0.0 || InpRoomWideAtr <= InpRoomTightAtr || InpRoomTrailStep < 0.0 || InpRoomTrailStep >= 50.0 ||
       InpLiqPartialPct <= 0.0 || InpLiqPartialPct > 90.0 || InpLiqTolAtr < 0.0 || InpSesPrimeLotMult <= 0.0 ||
