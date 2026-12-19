@@ -409,7 +409,7 @@ input bool   InpSwingNeedH1H4      = true;  // Swing entry needs H1 and H4 (EMA2
 input bool   InpUseProfitPaysLoser = true;  // Profit of winning legs closes the oldest losing leg (only net plus)
 input double InpPplMinNetUsd       = 1.0;   // Profit pays loser: $ that must stay in plus after the close
 input bool   InpPplCrossEngine     = true;  // Scalp basket profit may pay the swing's oldest losing leg
-input int    InpPplCooldownSec     = 30;    // Profit pays loser: wait between two actions (sec)
+input int    InpPplCooldownSec     = 0;     // Profit pays loser: wait between two actions (sec, 0 = no wait)
 input bool   InpUseTrendRoom       = true;  // Trend room (ADR + next liquidity) adapts trail and partial
 input int    InpAdrDays            = 10;    // Trend room: ADR days
 input double InpRoomNoEntryAdrPct  = 90.0;  // No new entry chasing the day's move once this % of ADR is used (0 = off)
@@ -427,6 +427,9 @@ input int    InpEqgLookback        = 10;    // Equity guard: last N closed trade
 input int    InpEqgMaxLosses       = 7;     // Equity guard: this many losses in the last N -> lot x InpEqgLotMult
 input double InpEqgLotMult         = 0.5;   // Equity guard: lot multiplier while active
 input bool   InpMobileAlerts       = true;  // Phone push + journal: HP trade, lock, day lock, recovery, bias flip
+input bool   InpEqgCountLocked     = true;  // Equity guard: a basket that reached the 1:1 freeze lock also counts as a loss
+input bool   InpOnePartialOnly     = true;  // One partial per basket: liquidity partial OR ATR partial (false = both)
+input int    InpPplPartHoldSec     = 0;     // Profit pays loser (part mode): no new DCA for this long after it acts (0 = no wait)
 
 // v18.38 Trading Mode switches
 bool ScalpOn()      { return InpEnableScalpEngine && InpTradeMode != TM_SWING_ONLY; }
@@ -680,11 +683,13 @@ long     gEqgBits = 0;                            // last closed trades, bit = 1
 int      gEqgN = 0;
 bool     gEqgWasOn = false;
 string   gNotifyLast = "";
+bool     gScWasLock = false, gSwWasLock = false;  // basket reached the freeze lock (equity guard)
+datetime gPplDcaHold[2];                          // no DCA until this time after a part-mode pay
 datetime gNotifyLastT = 0;
 
 //--- Forward Declarations ---
 void   CloseBasketSafe(BasketState &st, string reason);
-void   EqgRecord(double netPL);   // v18.43
+void   EqgRecord(double netPL, bool wasLocked);   // v18.43
 void   EaNotify(string msg);
 int    ActiveBias();
 void   SaveCoreStateGV();
@@ -1400,6 +1405,8 @@ void SaveCoreStateGV()
    GlobalVariableSet(CoreGvKey("PPL_BK"),      gPplBooked);
    GlobalVariableSet(CoreGvKey("EQG_B"),       (double)gEqgBits);
    GlobalVariableSet(CoreGvKey("EQG_N"),       (double)gEqgN);
+   GlobalVariableSet(CoreGvKey("SC_WLK"),      gScWasLock ? 1.0 : 0.0);
+   GlobalVariableSet(CoreGvKey("SW_WLK"),      gSwWasLock ? 1.0 : 0.0);
 }
 
 void LoadCoreStateGV()
@@ -1437,6 +1444,8 @@ void LoadCoreStateGV()
    if(GlobalVariableCheck(CoreGvKey("PPL_BK")))    gPplBooked = GlobalVariableGet(CoreGvKey("PPL_BK"));
    if(GlobalVariableCheck(CoreGvKey("EQG_B")))     gEqgBits = (long)MathRound(GlobalVariableGet(CoreGvKey("EQG_B")));
    if(GlobalVariableCheck(CoreGvKey("EQG_N")))     gEqgN = (int)MathRound(GlobalVariableGet(CoreGvKey("EQG_N")));
+   if(GlobalVariableCheck(CoreGvKey("SC_WLK")))    gScWasLock = (GlobalVariableGet(CoreGvKey("SC_WLK")) > 0.5);
+   if(GlobalVariableCheck(CoreGvKey("SW_WLK")))    gSwWasLock = (GlobalVariableGet(CoreGvKey("SW_WLK")) > 0.5);
    // v18.36: restore armed trail peaks (an empty basket is reset on the first tick)
    if(GlobalVariableCheck(CoreGvKey("SC_PKPL")) && GlobalVariableGet(CoreGvKey("SC_PKPL")) > 0.0)
    { gScalp.trailArmed = true; gScalp.peakProfit = GlobalVariableGet(CoreGvKey("SC_PKPL")); }
@@ -1498,6 +1507,7 @@ void SetBasketFreezeLock(const BasketState &st, bool locked, double relockPx = 0
       gSwingFreezeRelockPx  = relockPx;
       gSwingFreezeRelockDir = relockDir;
    }
+   if(locked) { if(st.isScalp) gScWasLock = true; else gSwWasLock = true; } // v18.43 equity guard
    // v18.32: a new lock or a full clear restarts the staged unlock
    if(locked || relockPx <= 0.0)
    {
@@ -2620,7 +2630,8 @@ void CloseBasketSafe(BasketState &st, string reason)
    double partBk = st.isScalp ? gScPartBooked : gSwPartBooked; // v18.40: partial profit belongs to this trade
    RecordTagOutcome(st.entryTag, realizedPL + partBk);
    LrnRecordCtx(st.isScalp, st.entryTag, realizedPL + partBk); // v18.42
-   EqgRecord(realizedPL + partBk);                             // v18.43
+   EqgRecord(realizedPL + partBk, st.isScalp ? gScWasLock : gSwWasLock); // v18.43
+   if(st.isScalp) gScWasLock = false; else gSwWasLock = false;
    if(st.isScalp) gScPartBooked = 0.0; else gSwPartBooked = 0.0;
    LogTradeJournalCSV(st, reason, realizedPL);
 
@@ -3313,7 +3324,7 @@ int ScalpWaitSec()
    return w;
 }
 
-// Equity curve guard: a closed trade with net <= 0 counts as a loss.
+// Equity curve guard: a closed trade with net <= 0 (or, optionally, one that reached the freeze lock) counts as a loss.
 int EqgLosses()
 {
    int c = 0;
@@ -3323,17 +3334,18 @@ int EqgLosses()
 }
 bool   EqgActive()  { return InpUseEquityGuard && EqgLosses() >= InpEqgMaxLosses; }
 double EqgLotMult() { return EqgActive() ? InpEqgLotMult : 1.0; }
-void EqgRecord(double netPL)
+void EqgRecord(double netPL, bool wasLocked)
 {
    int lb = MathMax(1, MathMin(50, InpEqgLookback));
-   gEqgBits = (gEqgBits << 1) | ((netPL <= 0.0) ? 1 : 0);
+   bool loss = (netPL <= 0.0 || (InpEqgCountLocked && wasLocked));
+   gEqgBits = (gEqgBits << 1) | (loss ? 1 : 0);
    gEqgBits &= (((long)1 << lb) - 1);
    gEqgN = MathMin(lb, gEqgN + 1);
    bool on = EqgActive();
    if(on && !gEqgWasOn) EaNotify("EQUITY GUARD ON: " + IntegerToString(EqgLosses()) + " losses in last " + IntegerToString(lb) + " trades, lot x" + DoubleToString(InpEqgLotMult, 2));
    if(!on && gEqgWasOn) EaNotify("EQUITY GUARD OFF: lot back to normal");
    gEqgWasOn = on;
-   SaveCoreStateGV();
+   // (SaveCoreStateGV runs right after in CloseBasketSafe)
 }
 
 //--- Trend room: ADR left today and distance to the next liquidity, in ATR(M15) units ---
@@ -3345,6 +3357,7 @@ void RoomAddDn(double px, double gap, double lvl, string nm, double &dnPx, strin
 void UpdateTrendRoom()
 {
    gRoomB = -1.0; gRoomS = -1.0;
+   gLiqB = 0.0; gLiqS = 0.0; gLiqNameB = ""; gLiqNameS = ""; // never act on an old level
    int nd = MathMax(3, MathMin(60, InpAdrDays));
    if(iBars(_Symbol, PERIOD_D1) < nd + 2) return;
    double sum = 0.0;
@@ -3442,29 +3455,14 @@ ulong PplOldestLoser(ulong magic, double &pl, double &vol, int &dir)
    return best;
 }
 
-// Sum of profitable legs (all sides, and the side 'sideDir'), loser excluded.
-void PplWinSums(ulong magic, ulong skipTk, int sideDir, double &wAll, double &wSide)
-{
-   wAll = 0.0; wSide = 0.0;
-   for(int i = PositionsTotal() - 1; i >= 0; i--)
-   {
-      ulong t = PositionGetTicket(i);
-      if(t == 0 || t == skipTk) continue;
-      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
-      if((ulong)PositionGetInteger(POSITION_MAGIC) != magic) continue;
-      double p = SelLegPL();
-      if(p <= 0.0) continue;
-      wAll += p;
-      int d = ((int)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? 1 : -1;
-      if(d == sideDir) wSide += p;
-   }
-}
-
-// Books profitable legs (biggest first, last one partly) until 'need' dollars are booked.
-double PplBookWinners(ulong magic, ulong skipTk, int onlyDir, double need)
+// Profitable legs, biggest first. A leg on side d may be closed only while it moves the
+// projected net lots (buy - sell) toward zero, never across it: the basket's net direction
+// never flips. doTrade = false only estimates the $ available. proj is updated.
+double PplWinners(ulong magic, ulong skipTk, int onlyDir, double need, double &proj, bool doTrade)
 {
    ulong  tks[];
    double pls[], vols[];
+   int    dirs[];
    int n = 0;
    for(int i = PositionsTotal() - 1; i >= 0; i--)
    {
@@ -3476,8 +3474,8 @@ double PplBookWinners(ulong magic, ulong skipTk, int onlyDir, double need)
       if(onlyDir != 0 && d != onlyDir) continue;
       double p = SelLegPL();
       if(p <= 0.0) continue;
-      ArrayResize(tks, n + 1); ArrayResize(pls, n + 1); ArrayResize(vols, n + 1);
-      tks[n] = t; pls[n] = p; vols[n] = PositionGetDouble(POSITION_VOLUME);
+      ArrayResize(tks, n + 1); ArrayResize(pls, n + 1); ArrayResize(vols, n + 1); ArrayResize(dirs, n + 1);
+      tks[n] = t; pls[n] = p; vols[n] = PositionGetDouble(POSITION_VOLUME); dirs[n] = d;
       n++;
    }
    for(int a = 0; a < n - 1; a++)
@@ -3487,40 +3485,72 @@ double PplBookWinners(ulong magic, ulong skipTk, int onlyDir, double need)
             double tp = pls[a]; pls[a] = pls[c]; pls[c] = tp;
             double tv = vols[a]; vols[a] = vols[c]; vols[c] = tv;
             ulong tt = tks[a]; tks[a] = tks[c]; tks[c] = tt;
+            int td = dirs[a]; dirs[a] = dirs[c]; dirs[c] = td;
          }
    double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
    if(step <= 0.0) step = 0.01;
-   double booked = 0.0;
-   for(int k = 0; k < n && booked < need; k++)
+   double got = 0.0;
+   for(int k = 0; k < n && got < need; k++)
    {
-      double take = vols[k];
-      double rest = need - booked;
+      int sgn = (proj > step * 0.5) ? 1 : ((proj < -step * 0.5) ? -1 : 0);
+      if(sgn == 0) break;                    // net already flat: closing more would flip it
+      if(dirs[k] != sgn) continue;           // this side would push the net further away
       double perLot = (vols[k] > 0.0) ? pls[k] / vols[k] : 0.0;
-      if(perLot > 0.0 && pls[k] > rest * 1.10)
-         take = MathMin(vols[k], MathCeil(rest * 1.10 / perLot / step - 1e-9) * step);
+      if(perLot <= 0.0) continue;
+      double take = MathMin(vols[k], MathFloor(MathAbs(proj) / step + 1e-9) * step);
+      double rest = need - got;
+      if(take * perLot > rest * 1.10)
+         take = MathMin(take, MathCeil(rest * 1.10 / perLot / step - 1e-9) * step);
+      if(take <= 0.0) continue;
+      if(!doTrade)
+      {
+         take = FloorLotToStep(take);
+         got  += take * perLot;
+         proj -= dirs[k] * take;
+         continue;
+      }
       double realized = 0.0;
-      if(SafeTrimPositionLot(magic, tks[k], vols[k], take, realized)) booked += realized;
+      if(SafeTrimPositionLot(magic, tks[k], vols[k], take, realized))
+      {
+         got  += realized;
+         proj -= dirs[k] * take;             // take = lots really closed
+      }
    }
-   gBasketCacheValid = false;
-   return booked;
+   if(doTrade) gBasketCacheValid = false;
+   return got;
 }
 
-// Closes (or trims) the losing leg so that its realized loss is at most 'budget'.
-bool PplPayLoser(ulong magic, ulong tk, double budget, double &realized)
+// Closes (or trims) the losing leg: realized loss at most 'budget', at most maxLots lots.
+bool PplPayLoser(ulong magic, ulong tk, double budget, double maxLots, double &realized)
 {
    realized = 0.0;
-   if(budget <= 0.0 || !PositionSelectByTicket(tk)) return false;
+   if(budget <= 0.0 || maxLots <= 0.0 || !PositionSelectByTicket(tk)) return false;
    double pl = SelLegPL(), vol = PositionGetDouble(POSITION_VOLUME);
    if(pl >= 0.0 || vol <= 0.0) return false;
    double trim = (budget >= -pl) ? vol : budget / (-pl / vol);
+   trim = MathMin(trim, maxLots);
    return SafeTrimPositionLot(magic, tk, vol, trim, realized);
+}
+
+// Loser lots that can close without flipping the basket's net direction.
+double PplLoserCap(ulong magic, int lDir, double lVol)
+{
+   gBasketCacheValid = false;
+   BasketInfo b;
+   GetBasketInfo(magic, b);
+   double net = b.buyLots - b.sellLots;
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(step <= 0.0) step = 0.01;
+   if(net * lDir > step * 0.5) return MathMin(lVol, MathAbs(net)); // loser side is the net side: stop at flat
+   if(MathAbs(net) <= step * 0.5) return 0.0;                      // flat (paired): closing it would open net risk
+   return lVol;                                                    // net is the other side: no flip possible
 }
 
 bool ManageProfitPaysLoser(BasketState &st)
 {
    if(!InpUseProfitPaysLoser) return false;
    int ix = st.isScalp ? 0 : 1;
-   if(TimeCurrent() - gPplLastT[ix] < MathMax(5, InpPplCooldownSec)) return false;
+   if(InpPplCooldownSec > 0 && TimeCurrent() - gPplLastT[ix] < InpPplCooldownSec) return false; // 0 = no wait
    if(IsBasketFreezeLocked(st)) return false;
    if((TimeCurrent() - gLastOrderFailTime) < 10) return false;
    if(!IsTerminalTradeAllowed()) return false;
@@ -3532,20 +3562,32 @@ bool ManageProfitPaysLoser(BasketState &st)
    ulong lTk = PplOldestLoser(st.magic, lPl, lVol, lDir);
    if(lTk == 0 || lPl > -1.0) return false;
    double minNet = MathMax(0.0, InpPplMinNetUsd);
-   double wAll = 0.0, wSide = 0.0;
-   PplWinSums(st.magic, lTk, lDir, wAll, wSide);
+   double net = b.buyLots - b.sellLots;
 
    double booked = 0.0, paid = 0.0;
    string how = "";
-   if(b.totalCount >= 2 && wAll + lPl >= minNet)
+   // FULL: loser closed completely; winners only up to the lots that keep the net direction
+   double projF = net - lDir * lVol;
+   double availF = (b.totalCount >= 2) ? PplWinners(st.magic, lTk, 0, -lPl + minNet, projF, false) : 0.0;
+   // PART: same-side winners trim the loser; not right after a DCA leg (no open/close churn)
+   double projP = net;
+   bool   partOk = (b.totalCount >= 2 && (InpPplPartHoldSec <= 0 || TimeCurrent() - st.lastRecoveryTime >= InpPplPartHoldSec));
+   double availP = partOk ? PplWinners(st.magic, lTk, lDir, 1e12, projP, false) : 0.0;
+
+   if(availF + lPl >= minNet)
    {
-      booked = PplBookWinners(st.magic, lTk, 0, -lPl + minNet);           // full: loser closed completely
+      gPplLastT[ix] = TimeCurrent();                                       // cooldown even if an order fails
+      double pj = net - lDir * lVol;
+      booked = PplWinners(st.magic, lTk, 0, -lPl + minNet, pj, true);
       how = "FULL";
    }
-   else if(b.totalCount >= 2 && wSide >= minNet * 3.0)
+   else if(availP >= minNet * 3.0)
    {
-      booked = PplBookWinners(st.magic, lTk, lDir, wSide);               // part: same-side winners trim it
+      gPplLastT[ix] = TimeCurrent();
+      double pj = net;
+      booked = PplWinners(st.magic, lTk, lDir, availP, pj, true);
       how = "PART";
+      gPplDcaHold[ix] = TimeCurrent() + MathMax(0, InpPplPartHoldSec);    // no DCA right after
    }
    else if(!st.isScalp && InpPplCrossEngine && gScalp.trailArmed)
    {
@@ -3553,8 +3595,10 @@ bool ManageProfitPaysLoser(BasketState &st)
       GetBasketInfo(InpMagicScalp, sc);
       int scDir = (sc.buyLots > 0.0) ? 1 : -1;
       bool oneSide = (sc.buyLots <= 0.0 || sc.sellLots <= 0.0);
-      if(sc.totalCount > 0 && oneSide && sc.netPL >= minNet * 3.0 && RoomAtr(scDir) <= InpRoomWideAtr)
+      if(sc.totalCount > 0 && oneSide && sc.netPL >= minNet * 3.0 && RoomAtr(scDir) <= InpRoomWideAtr &&
+         PplLoserCap(st.magic, lDir, lVol) > 0.0)
       {
+         gPplLastT[ix] = TimeCurrent();
          double scNet = sc.netPL;
          CloseBasketSafe(gScalp, "PROFIT PAYS SWING LOSER");
          GetBasketInfo(InpMagicScalp, sc);
@@ -3563,9 +3607,9 @@ bool ManageProfitPaysLoser(BasketState &st)
          how = "CROSS";
       }
    }
-   if(how == "" || booked <= 0.0) return false;
-   if(booked > minNet) PplPayLoser(st.magic, lTk, booked - minNet, paid);
-   gPplLastT[ix] = TimeCurrent();
+   if(how == "") return false;
+   if(booked <= 0.0) { gLastOrderFailTime = TimeCurrent(); st.statusText = "PROFIT PAYS LOSER: ORDER FAILED"; return true; }
+   if(booked > minNet) PplPayLoser(st.magic, lTk, booked - minNet, PplLoserCap(st.magic, lDir, lVol), paid);
    gPplBooked += booked + paid;
    gBasketCacheValid = false;
    SaveCoreStateGV();
@@ -3781,6 +3825,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
          if(cut >= vMin - 1e-9 && lLots - cut >= vMin - 1e-9)
             doneLots = CloseWinnerLots(st, ld, cut, booked);
          if(st.isScalp) gScLiqDone = true; else gSwLiqDone = true; // one try per basket
+         if(InpOnePartialOnly && doneLots > 0.0) { if(st.isScalp) gScPartDone = true; else gSwPartDone = true; }
          SaveCoreStateGV();
          if(doneLots > 0.0)
          {
@@ -3831,6 +3876,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
             if(cut >= vMin - 1e-9 && rLots - cut >= vMin - 1e-9)
                doneLots = CloseWinnerLots(st, rd, cut, booked);
             if(st.isScalp) gScPartDone = true; else gSwPartDone = true; // one try per basket (too small = skip)
+            if(InpOnePartialOnly && doneLots > 0.0) { if(st.isScalp) gScLiqDone = true; else gSwLiqDone = true; } // v18.43
             SaveCoreStateGV();
             if(doneLots > 0.0)
             {
@@ -4060,6 +4106,7 @@ void ManageSmartRecovery(BasketState &st)
       if(InpRecMode != REC_DCA_ONLY && gIsHedgingAccount) { wantDir = -wantDir; isHedge = true; }
       else { st.statusText = "DCA OFF: AGAINST HTF BIAS"; return; }
    }
+   if(!isHedge && TimeCurrent() < gPplDcaHold[st.isScalp ? 0 : 1]) { st.statusText = "DCA WAIT: AFTER PROFIT PAYS LOSER"; return; } // v18.43
    if(!isHedge && gMxBlock) { st.statusText = "DCA PAUSED: NEWS"; return; } // v18.28: hedges/locks still allowed
    if(!isHedge && IsFridayGuardWindow()) { st.statusText = "DCA PAUSED: FRIDAY"; return; } // v18.30
    if(!isHedge)
@@ -4974,6 +5021,8 @@ void ExecuteScalpEntry()
       if(tB == "") tB = gSmcSwTagB;
       if(tS == "") tS = gSmcSwTagS;
    }
+   // v18.43: with a D1/3D/W1 bias, setups against it do not vote (they cannot block a with-bias trade)
+   if(ActiveBias() > 0) { vS = 0; tS = ""; } else if(ActiveBias() < 0) { vB = 0; tB = ""; }
 
    int dir = 0;
    if(vB > vS) dir = 1;
@@ -4990,6 +5039,7 @@ void ExecuteScalpEntry()
    int votesOpp = (dir > 0) ? vS : vB;
    int hpCount  = votesIn + (SwingOn() ? ((dir > 0) ? gSmcSwB : gSmcSwS) : 0) + (BayesAgrees(dir) ? 1 : 0);
    int hpOpp    = votesOpp + (SwingOn() ? ((dir > 0) ? gSmcSwS : gSmcSwB) : 0);
+   if(ActiveBias() == dir) hpOpp = 0; // v18.43: against-bias setups are ignored
    bool hp = (InpHighProbLotMult > 1.0 && hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0));
    // v18.37: while a strong swing runner is open, no scalp against it
    if(runDir != 0 && dir == -runDir) { gScalp.statusText = "NO SCALP VS SWING RUNNER"; return; }
@@ -5119,6 +5169,8 @@ void ExecuteSwingEntry()
       if(tB == "") tB = gSmcScTagB;
       if(tS == "") tS = gSmcScTagS;
    }
+   if(ActiveBias() > 0) { vS = 0; tS = ""; } else if(ActiveBias() < 0) { vB = 0; tB = ""; } // v18.43
+
    int dir = 0;
    if(vB > vS) dir = 1;
    else if(vS > vB) dir = -1;
@@ -5135,6 +5187,7 @@ void ExecuteSwingEntry()
    int votesIn = (dir > 0) ? vB : vS;
    int hpCount = votesIn + (ScalpOn() ? ((dir > 0) ? gSmcScB : gSmcScS) : 0) + (scFresh ? ((dir > 0) ? gScSigB : gScSigS) : 0);
    int hpOpp   = ((dir > 0) ? vS : vB) + (ScalpOn() ? ((dir > 0) ? gSmcScS : gSmcScB) : 0) + (scFresh ? ((dir > 0) ? gScSigS : gScSigB) : 0);
+   if(ActiveBias() == dir) hpOpp = 0; // v18.43: against-bias setups are ignored
    bool hp = (InpHighProbLotMult > 1.0 && hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0));
    if(!BiasAllows(dir)) { gSwing.statusText = "AGAINST HTF BIAS " + BiasName(ActiveBias()); NoteBlock("SWING AGAINST HTF BIAS"); return; } // v18.43
    if(!H1H4Ok(dir)) { gSwing.statusText = "WAIT H1+H4 " + (dir > 0 ? "BUY" : "SELL"); NoteBlock("SWING H1/H4 NOT ALIGNED"); return; }
@@ -5398,10 +5451,10 @@ void UpdatePanel(bool force = false)
                C'255,225,150', 8);
    int ses = SesStrength();
    CreateLabel(gPrefix + "L15", x + 10, y + 284,
-               "LIQ up " + (gLiqB > 0.0 ? DoubleToString(gLiqB, _Digits) + " " + gLiqNameB : "-") +
-               " dn " + (gLiqS > 0.0 ? DoubleToString(gLiqS, _Digits) + " " + gLiqNameS : "-") +
-               " | Ses " + (ses > 0 ? "PRIME" : (ses < 0 ? "ASIA" : "NORM")) + " | EqG " + (EqgActive() ? "ON" : "off") +
-               " | PPL +$" + DoubleToString(gPplBooked, 0), C'170,210,255', 8);
+               "LIQ " + (gLiqB > 0.0 ? DoubleToString(gLiqB, _Digits) + " " + gLiqNameB : "-") +
+               " / " + (gLiqS > 0.0 ? DoubleToString(gLiqS, _Digits) + " " + gLiqNameS : "-") +
+               " | " + (ses > 0 ? "PRIME" : (ses < 0 ? "ASIA" : "NORM")) + (EqgActive() ? " | EQG" : "") +
+               " | PPL $" + DoubleToString(gPplBooked, 0), C'170,210,255', 8);
 
    // One-Click Live Control Buttons
    CreateButton(gPrefix + "BTN_PAUSE", x + 10,  y + 306, 135, 32,
@@ -6728,12 +6781,13 @@ int OnInit()
       InpRoomTightAtr < 0.0 || InpRoomWideAtr <= InpRoomTightAtr || InpRoomTrailStep < 0.0 || InpRoomTrailStep >= 50.0 ||
       InpLiqPartialPct <= 0.0 || InpLiqPartialPct > 90.0 || InpLiqTolAtr < 0.0 || InpSesPrimeLotMult <= 0.0 ||
       InpSesAsiaLotMult <= 0.0 || InpEqgLookback < 1 || InpEqgLookback > 50 || InpEqgMaxLosses < 1 ||
-      InpEqgMaxLosses > InpEqgLookback || InpEqgLotMult <= 0.0 || InpEqgLotMult > 1.0)
+      InpEqgMaxLosses > InpEqgLookback || InpEqgLotMult <= 0.0 || InpEqgLotMult > 1.0 || InpPplPartHoldSec < 0)
    {
       Print("INIT FAILED: a bias / trend room / guard input (group 18) is out of range. Check the journal values.");
       return INIT_PARAMETERS_INCORRECT;
    }
    ArrayInitialize(gPplLastT, 0);
+   ArrayInitialize(gPplDcaHold, 0);
    if(MQLInfoInteger(MQL_TESTER) != 0 && InpUseSmcPack && InpSmcNewsCont)
       Print("NOTE: NEWS_CONT needs the economic calendar, which the Strategy Tester does not provide. It works live only.");
    ZeroMemory(gArmSes);
