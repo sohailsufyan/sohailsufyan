@@ -831,6 +831,36 @@ double NormalizeLot(double rawLot, bool isRecovery)
    return lot;
 }
 
+// v18.43: total lot for a hedge / lock that may be sent in several orders (no per-order cap here)
+double NormalizeLotTotal(double rawLot)
+{
+   double minLot  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double stepLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(stepLot <= 0.0) stepLot = 0.01;
+   if(minLot  <= 0.0) minLot  = stepLot;
+   if(rawLot < minLot) return 0.0;
+   return NormalizeDouble(MathFloor((rawLot + 1e-10) / stepLot) * stepLot, GetLotDigits());
+}
+
+// v18.43: sends 'lot' in orders of at most the per-order cap; returns the lots really filled
+double SendSplitMarket(int dir, double lot, string cmt)
+{
+   double maxOrd = MathMin(SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX), InpMaxSingleLot);
+   double stepLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(stepLot <= 0.0) stepLot = 0.01;
+   double done = 0.0;
+   for(int part = 0; part < 50 && lot - done >= stepLot * 0.5; part++)
+   {
+      double chunk = NormalizeLot(MathMin(lot - done, maxOrd), true);
+      if(chunk <= 0.0) break;
+      bool sent = (dir > 0) ? trade.Buy(chunk, _Symbol, 0.0, 0.0, 0.0, cmt)
+                            : trade.Sell(chunk, _Symbol, 0.0, 0.0, 0.0, cmt);
+      if(!(sent && TradeRetcodeSuccessful())) break;
+      done += chunk;
+   }
+   return done;
+}
+
 double FloorLotToStep(double rawLot)
 {
    double minLot  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
@@ -891,7 +921,11 @@ bool HasEnoughMargin(ENUM_ORDER_TYPE oType, double lot)
                                          : SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double reqMargin = 0.0;
    if(lot <= 0.0 || px <= 0.0) return false;
-   if(!OrderCalcMargin(oType, _Symbol, lot, px, reqMargin)) return false;
+   // v18.43: a lot above the broker's max volume (split hedge) -> margin of one max order, scaled
+   double vMax = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   double cLot = (vMax > 0.0 && lot > vMax) ? vMax : lot;
+   if(!OrderCalcMargin(oType, _Symbol, cLot, px, reqMargin)) return false;
+   reqMargin *= lot / cLot;
    return (freeM > reqMargin * 1.35);
 }
 
@@ -2795,11 +2829,11 @@ double CalcMathHedgeLot(const BasketInfo &b, int wantDir, double stepDist, doubl
    if(stepLot <= 0.0) stepLot = 0.01;
 
    if(tickVal <= 0.0 || tickSize <= 0.0 || targetDist <= 0.0)
-      return NormalizeLot(baseL * InpHedgeMultiplier, true);
+      return NormalizeLotTotal(baseL * InpHedgeMultiplier);
 
    double valPerLot = (targetDist / tickSize) * tickVal;
    if(valPerLot <= 0.0)
-      return NormalizeLot(baseL * InpHedgeMultiplier, true);
+      return NormalizeLotTotal(baseL * InpHedgeMultiplier);
 
    double lossToRecover = MathMax(0.0, -b.netPL);
    double targetProfit  = MathMax(InpMathNetProfitUsd, (b.buyLots + b.sellLots) * 12.0);
@@ -2807,14 +2841,13 @@ double CalcMathHedgeLot(const BasketInfo &b, int wantDir, double stepDist, doubl
 
    double exactLot = ((lossToRecover + targetProfit) / valPerLot) - currNetInDir;
    double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
-   double hardMax = MathMin(SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX), InpMaxSingleLot);
    double maxMult = MathMax(1.0, InpMathMaxMultCap);
-   double maxCap = MathMin(hardMax, baseL * maxMult);
+   double maxCap = baseL * maxMult; // v18.43: no per-order cap (a big hedge is sent in several orders)
    double minFloor = MathMax(minLot, oppNet + stepLot);
    // If a safe hedge cannot fit inside the hard cap, reject it; never lift the cap.
    if(maxCap < minFloor || maxCap < minLot) return 0.0;
    double candidate = MathMax(minFloor, MathMin(maxCap, exactLot));
-   return NormalizeLot(candidate, true);
+   return NormalizeLotTotal(candidate);
 }
 
 //--- Upgrade 1: Partial Liquidation / Hedge Harvesting (DD Chipping) ---
@@ -2915,14 +2948,17 @@ bool ExecuteEmergencyFreezeLock(BasketState &st, const BasketInfo &b, string rea
 
    int lockDir = (diff > 0.0) ? -1 : 1;
    // Freeze is a risk-neutralization order: bypass equity throttle, but never bypass hard caps.
-   double lockLot = NormalizeLot(MathAbs(diff), true);
-   if(lockLot <= 0.0 || MathAbs(lockLot - MathAbs(diff)) > stepLot * 0.51)
+   // v18.43: a net bigger than one order's max lot is locked in several orders (each <= max lot).
+   double maxOrd = MathMin(SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX), InpMaxSingleLot);
+   double minOrd = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double needLot = MathRound(MathAbs(diff) / stepLot) * stepLot;
+   if(maxOrd < stepLot || needLot < MathMax(minOrd, stepLot) - 1e-9)
    {
-      st.statusText = "FREEZE BLOCKED: NET LOT EXCEEDS ORDER CAP/STEP";
+      st.statusText = "FREEZE BLOCKED: NET LOT BELOW MIN / CAP";
       return false;
    }
    ENUM_ORDER_TYPE oType = (lockDir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
-   if(!HasMarginForLock(oType, lockLot))
+   if(!HasMarginForLock(oType, MathMin(needLot, maxOrd)))
    {
       st.statusText = "FREEZE BLOCKED: MARGIN";
       return false;
@@ -2931,10 +2967,20 @@ bool ExecuteEmergencyFreezeLock(BasketState &st, const BasketInfo &b, string rea
    trade.SetExpertMagicNumber(st.magic);
    SetAutoFilling(_Symbol);
    string cmt = st.tag + "_FREEZE_" + (lockDir > 0 ? "B" : "S");
-   bool ok = (lockDir > 0)
-             ? trade.Buy(lockLot, _Symbol, 0.0, 0.0, 0.0, cmt)
-             : trade.Sell(lockLot, _Symbol, 0.0, 0.0, 0.0, cmt);
-   if(ok && TradeRetcodeSuccessful())
+   double lockLot = 0.0;
+   bool ok = false;
+   for(int part = 0; part < 50 && needLot - lockLot >= stepLot * 0.5; part++)
+   {
+      double chunk = NormalizeLot(MathMin(needLot - lockLot, maxOrd), true);
+      if(chunk <= 0.0) break;
+      bool sent = (lockDir > 0)
+                  ? trade.Buy(chunk, _Symbol, 0.0, 0.0, 0.0, cmt)
+                  : trade.Sell(chunk, _Symbol, 0.0, 0.0, 0.0, cmt);
+      if(!(sent && TradeRetcodeSuccessful())) break;
+      lockLot += chunk;
+      ok = true;
+   }
+   if(ok)
    {
       gBasketCacheValid = false;
       RefreshBasketCache();
@@ -4293,7 +4339,7 @@ void ManageSmartRecovery(BasketState &st)
       if(InpUseMathHedgeSize)
          nextLot = CalcMathHedgeLot(b, wantDir, stepDist, oppNet, baseL);
       else
-         nextLot = NormalizeLot(baseL * InpHedgeMultiplier, true);
+         nextLot = NormalizeLotTotal(baseL * InpHedgeMultiplier);
 
       // Zero-Deadlock 1:1 Guard
       double stepLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
@@ -4301,9 +4347,8 @@ void ManageSmartRecovery(BasketState &st)
       double newNet = (wantDir > 0) ? (b.buyLots + nextLot - b.sellLots) : (b.sellLots + nextLot - b.buyLots);
       if(MathAbs(newNet) < stepLot * 0.5)
       {
-         double bumped = NormalizeLot(nextLot + stepLot, true);
-         if(bumped <= 0.0 || bumped > MathMin(SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX), InpMaxSingleLot) + 1e-9)
-            return;
+         double bumped = NormalizeLotTotal(nextLot + stepLot);
+         if(bumped <= 0.0) return;
          nextLot = bumped;
       }
       if(InpUseMathHedgeSize && nextLot > baseL * MathMax(1.0, InpMathMaxMultCap) + 1e-9)
@@ -4338,9 +4383,19 @@ void ManageSmartRecovery(BasketState &st)
    trade.SetExpertMagicNumber(st.magic);
    SetAutoFilling(_Symbol);
    string cmt = st.tag + (isHedge ? "_HDG_" : "_DCA_") + (wantDir > 0 ? "B" : "S");
-   bool ok = (wantDir > 0) ? trade.Buy(nextLot, _Symbol, 0.0, 0.0, 0.0, cmt)
-                           : trade.Sell(nextLot, _Symbol, 0.0, 0.0, 0.0, cmt);
-   if(ok && TradeRetcodeSuccessful())
+   bool ok = false;
+   if(isHedge)
+   {
+      // v18.43: a hedge bigger than one order's max lot goes out in several orders
+      double filled = SendSplitMarket(wantDir, nextLot, cmt);
+      ok = (filled > 0.0);
+      if(ok && filled < nextLot - SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP) * 0.5) gLastOrderFailTime = TimeCurrent(); // rest next time
+      if(ok) nextLot = filled;
+   }
+   else
+      ok = ((wantDir > 0) ? trade.Buy(nextLot, _Symbol, 0.0, 0.0, 0.0, cmt)
+                          : trade.Sell(nextLot, _Symbol, 0.0, 0.0, 0.0, cmt)) && TradeRetcodeSuccessful();
+   if(ok)
    {
       gBasketCacheValid   = false;
       st.lastRecoveryTime = TimeCurrent();
