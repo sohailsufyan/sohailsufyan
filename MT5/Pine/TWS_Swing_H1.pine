@@ -1,0 +1,320 @@
+//@version=5
+// TWS Swing H1 - swing-only indicator for the 1 hour chart.
+// Built from the swing part of the Dual Quant strategy (no scalping):
+//   10-timeframe EMA 21 matrix, wick rejection at EMA 21, SMC order block and
+//   fair value gap, CRT / liquidity sweep, classic price action (pin bar,
+//   engulfing, double top/bottom), volume suite (CMF, OBV, VWAP, delta)
+//   and the Fibonacci retracement zone of the last swing -> score 0 to 1.
+// Open Long / Open Short : H1 candle closes in the trend direction, inside the
+//   Fibonacci zone, with a candle formation, and the score is high enough.
+//   Also re-entry after a profit exit (strong trend) and missed-move catcher.
+// Trailing line: starts beyond the recent swing, after 1 ATR in profit it
+//   follows the peak profit. Buy Exit / Sell Exit when an H1 candle closes
+//   beyond the line, or when the opposite signal comes.
+// Not in Pine (needs MT5 / live data): DOM, Binance flow, HMM, Monte Carlo, news.
+// Signals only on closed H1 candles, no repaint. Nothing is sure: test on demo first.
+indicator("TWS Swing H1", overlay = true, max_labels_count = 500)
+
+buyColor  = #22ab94
+sellColor = #f23645
+exitColor = #787b86
+
+// ---------------- Inputs ----------------
+grpE = "1. Entry score (0 to 1)"
+minScore    = input.float(0.62, "Min score to open a trade", minval = 0, maxval = 1, step = 0.01, group = grpE)
+strongScore = input.float(0.55, "Min score when trend is strong (8 of 10 TF)", minval = 0, maxval = 1, step = 0.01, group = grpE)
+minTf       = input.int(6, "Min timeframes in trend (out of 10)", minval = 1, maxval = 10, group = grpE, tooltip = "M5 M15 M30 H1 H2 H4 H6 H12 D1 W1: close above / below EMA 21")
+bodyMin     = input.float(0.4, "Signal candle body / size min", minval = 0, maxval = 1, step = 0.05, group = grpE)
+
+grpF = "2. Fibonacci zone and swings"
+pivLen = input.int(5, "Swing pivot length (bars)", minval = 2, group = grpF)
+fibLo  = input.float(0.382, "Zone start (retracement)", minval = 0, maxval = 1, step = 0.001, group = grpF)
+fibHi  = input.float(0.786, "Zone end (retracement)", minval = 0, maxval = 1, step = 0.001, group = grpF)
+needFib = input.bool(true, "Entry must be in Fibonacci zone", group = grpF)
+needPa  = input.bool(true, "Entry needs candle formation (pin bar, engulfing, double top/bottom, liquidity sweep)", group = grpF)
+
+grpR = "3. Re-entry and missed move"
+useRe    = input.bool(true, "Re-entry after a profit exit (strong trend)", group = grpR)
+reBars   = input.int(8, "Re-entry window (H1 bars)", minval = 1, group = grpR)
+useMiss  = input.bool(true, "Missed-move catcher", group = grpR)
+missAtr  = input.float(2.5, "Missed move size (x ATR within 3 bars)", minval = 0.5, step = 0.5, group = grpR)
+missBars = input.int(6, "Catcher window (H1 bars)", minval = 1, group = grpR)
+
+grpX = "4. Trailing line (exit on H1 close)"
+initAtr  = input.float(0.5, "First line: beyond recent swing by ATR x", minval = 0, step = 0.1, group = grpX)
+armAtr   = input.float(1.0, "Trail starts after price moves ATR x", minval = 0.1, step = 0.1, group = grpX)
+giveNorm = input.float(32, "Normal trade: exit if price gives back % of peak profit", minval = 1, maxval = 99, group = grpX)
+giveRun  = input.float(50, "Strong runner: give back %", minval = 1, maxval = 99, group = grpX)
+runAtr   = input.float(3.0, "Strong runner: also trail ATR x from peak", minval = 0.5, step = 0.5, group = grpX)
+giveEma  = input.float(25, "Give back % when M15 and H1 close against EMA 21", minval = 1, maxval = 99, group = grpX)
+
+// ---------------- Basics ----------------
+isH1 = timeframe.period == "60"
+atr  = ta.atr(14)
+ema21 = ta.ema(close, 21)
+rng  = high - low
+body = math.abs(close - open)
+upWick = high - math.max(open, close)
+dnWick = math.min(open, close) - low
+bullC = close > open and body >= bodyMin * rng
+bearC = close < open and body >= bodyMin * rng
+
+// ---------------- 10 timeframe EMA 21 matrix (closed candles) ----------------
+vLow(tf) => request.security(syminfo.tickerid, tf, close > ta.ema(close, 21) ? 1 : -1)
+vHigh(tf) => request.security(syminfo.tickerid, tf, (close > ta.ema(close, 21) ? 1 : -1)[1], lookahead = barmerge.lookahead_on)
+v5   = nz(vLow("5"))
+v15  = nz(vLow("15"))
+v30  = nz(vLow("30"))
+v60  = close > ema21 ? 1 : -1
+v120 = nz(vHigh("120"))
+v240 = nz(vHigh("240"))
+v360 = nz(vHigh("360"))
+v720 = nz(vHigh("720"))
+vD   = nz(vHigh("D"))
+vW   = nz(vHigh("W"))
+c1(v, s) => v == s ? 1 : 0
+upTf = c1(v5, 1) + c1(v15, 1) + c1(v30, 1) + c1(v60, 1) + c1(v120, 1) + c1(v240, 1) + c1(v360, 1) + c1(v720, 1) + c1(vD, 1) + c1(vW, 1)
+dnTf = c1(v5, -1) + c1(v15, -1) + c1(v30, -1) + c1(v60, -1) + c1(v120, -1) + c1(v240, -1) + c1(v360, -1) + c1(v720, -1) + c1(vD, -1) + c1(vW, -1)
+
+// ---------------- Swings and Fibonacci zone ----------------
+ph = ta.pivothigh(high, pivLen, pivLen)
+hiPiv = ta.highest(high, pivLen + 1)
+loPiv = ta.lowest(low, pivLen + 1)
+hiRecent = ta.highest(high, pivLen)
+loRecent = ta.lowest(low, pivLen)
+pl = ta.pivotlow(low, pivLen, pivLen)
+var float lastPH = na
+var float prevPH = na
+var float lastPL = na
+var float prevPL = na
+var float hiSincePL = na
+var float loSincePH = na
+if not na(ph)
+    prevPH := lastPH
+    lastPH := ph
+    loSincePH := loPiv
+else
+    loSincePH := math.min(nz(loSincePH, low), low)
+if not na(pl)
+    prevPL := lastPL
+    lastPL := pl
+    hiSincePL := hiPiv
+else
+    hiSincePL := math.max(nz(hiSincePL, high), high)
+legL = hiSincePL - lastPL
+legS = lastPH - loSincePH
+fibL = 0.0
+if legL >= 2 * atr and close > lastPL
+    rIn = (hiSincePL - low) / legL
+    rCl = (hiSincePL - close) / legL
+    fibL := rIn >= fibLo and rCl <= fibHi ? 1.0 : rIn >= 0.236 and rCl <= fibHi ? 0.5 : 0.0
+fibS = 0.0
+if legS >= 2 * atr and close < lastPH
+    rIn = (high - loSincePH) / legS
+    rCl = (close - loSincePH) / legS
+    fibS := rIn >= fibLo and rCl <= fibHi ? 1.0 : rIn >= 0.236 and rCl <= fibHi ? 0.5 : 0.0
+
+// ---------------- Wick rejection + EMA 21 ----------------
+wickL = dnWick >= 0.4 * rng and low <= ema21 + 0.3 * atr and close > ema21 ? 1.0 : close > ema21 ? 0.4 : 0.0
+wickS = upWick >= 0.4 * rng and high >= ema21 - 0.3 * atr and close < ema21 ? 1.0 : close < ema21 ? 0.4 : 0.0
+
+// ---------------- SMC: order block + fair value gap ----------------
+var float obTopL = na
+var float obBotL = na
+var int obBarL = 0
+var float obTopS = na
+var float obBotS = na
+var int obBarS = 0
+dispUp = close > open and rng >= 1.5 * atr and close > ta.highest(high, 3)[1]
+dispDn = close < open and rng >= 1.5 * atr and close < ta.lowest(low, 3)[1]
+if dispUp and close[1] < open[1]
+    obTopL := high[1]
+    obBotL := low[1]
+    obBarL := bar_index
+if dispDn and close[1] > open[1]
+    obTopS := high[1]
+    obBotS := low[1]
+    obBarS := bar_index
+if not na(obBotL) and (close < obBotL or bar_index - obBarL > 60)
+    obTopL := na
+    obBotL := na
+if not na(obTopS) and (close > obTopS or bar_index - obBarS > 60)
+    obTopS := na
+    obBotS := na
+var float fvTopL = na
+var float fvBotL = na
+var int fvBarL = 0
+var float fvTopS = na
+var float fvBotS = na
+var int fvBarS = 0
+if low > high[2] and close[1] > open[1]
+    fvTopL := low
+    fvBotL := high[2]
+    fvBarL := bar_index
+if high < low[2] and close[1] < open[1]
+    fvTopS := low[2]
+    fvBotS := high
+    fvBarS := bar_index
+if not na(fvBotL) and (close < fvBotL or bar_index - fvBarL > 40)
+    fvTopL := na
+    fvBotL := na
+if not na(fvTopS) and (close > fvTopS or bar_index - fvBarS > 40)
+    fvTopS := na
+    fvBotS := na
+obHitL = not na(obTopL) and bar_index > obBarL + 1 and low <= obTopL and close > obBotL
+obHitS = not na(obBotS) and bar_index > obBarS + 1 and high >= obBotS and close < obTopS
+fvHitL = not na(fvTopL) and bar_index > fvBarL and low <= fvTopL and close >= fvBotL
+fvHitS = not na(fvBotS) and bar_index > fvBarS and high >= fvBotS and close <= fvTopS
+smcL = obHitL or fvHitL ? 1.0 : 0.0
+smcS = obHitS or fvHitS ? 1.0 : 0.0
+
+// ---------------- CRT / liquidity trap ----------------
+lo10 = ta.lowest(low, 10)[1]
+hi10 = ta.highest(high, 10)[1]
+crtL = low < lo10 and close > lo10 ? 1.0 : low < low[1] and close > low[1] and close > open ? 0.6 : 0.0
+crtS = high > hi10 and close < hi10 ? 1.0 : high > high[1] and close < high[1] and close < open ? 0.6 : 0.0
+
+// ---------------- Classic price action ----------------
+pinL = dnWick >= 2 * body and dnWick >= 0.5 * rng and close >= low + 0.6 * rng
+pinS = upWick >= 2 * body and upWick >= 0.5 * rng and close <= high - 0.6 * rng
+engL = close > open and close[1] < open[1] and close >= open[1] and open <= close[1]
+engS = close < open and close[1] > open[1] and close <= open[1] and open >= close[1]
+dbL = not na(prevPL) and math.abs(lastPL - prevPL) <= 0.3 * atr and close > lastPL
+dtS = not na(prevPH) and math.abs(lastPH - prevPH) <= 0.3 * atr and close < lastPH
+paL = pinL or engL ? 1.0 : dbL ? 0.7 : 0.0
+paS = pinS or engS ? 1.0 : dtS ? 0.7 : 0.0
+
+// ---------------- Volume suite ----------------
+mfm = rng > 0 ? ((close - low) - (high - close)) / rng : 0.0
+volSum = math.sum(volume, 20)
+mfvSum = math.sum(mfm * volume, 20)
+cmf = volSum > 0 ? mfvSum / volSum : 0.0
+obv = ta.obv
+obvE = ta.ema(obv, 20)
+vw = ta.vwap(hlc3)
+delta = math.sum(close > open ? volume : close < open ? -volume : 0, 20)
+volL = ((cmf > 0 ? 1 : 0) + (obv > obvE ? 1 : 0) + (close > vw ? 1 : 0) + (delta > 0 ? 1 : 0)) / 4.0
+volS = ((cmf < 0 ? 1 : 0) + (obv < obvE ? 1 : 0) + (close < vw ? 1 : 0) + (delta < 0 ? 1 : 0)) / 4.0
+
+// ---------------- Score ----------------
+scoreL = 0.25 * upTf / 10.0 + 0.10 * wickL + 0.15 * smcL + 0.10 * crtL + 0.15 * paL + 0.10 * volL + 0.15 * fibL
+scoreS = 0.25 * dnTf / 10.0 + 0.10 * wickS + 0.15 * smcS + 0.10 * crtS + 0.15 * paS + 0.10 * volS + 0.15 * fibS
+needL = upTf >= 8 ? strongScore : minScore
+needS = dnTf >= 8 ? strongScore : minScore
+zoneL = not needFib or fibL >= 1.0
+zoneS = not needFib or fibS >= 1.0
+formL = not needPa or paL > 0 or crtL >= 1.0
+formS = not needPa or paS > 0 or crtS >= 1.0
+
+// ---------------- Trade state (H1 candle close only) ----------------
+var int pos = 0
+var float entryPx = na
+var float peak = na
+var float trail = na
+var bool armed = false
+var bool runner = false
+var int lastExitBar = -1000
+var int lastExitDir = 0
+var bool lastExitWin = false
+var int missUpEnd = -1
+var int missDnEnd = -1
+var string tag = ""
+openL = false
+openS = false
+exitL = false
+exitS = false
+if barstate.isconfirmed and isH1
+    // missed-move watch
+    if pos == 0 and close - close[3] >= missAtr * atr
+        missUpEnd := bar_index + missBars
+    if pos == 0 and close[3] - close >= missAtr * atr
+        missDnEnd := bar_index + missBars
+    // trailing line and exits
+    if pos == 1
+        peak := math.max(peak, high)
+        prof = peak - entryPx
+        if prof >= armAtr * atr
+            armed := true
+        if armed
+            strong = runner or upTf >= 8
+            give = close < ema21 and v15 == -1 ? giveEma : strong ? giveRun : giveNorm
+            lvl = entryPx + (1 - give / 100) * prof
+            if strong
+                lvl := math.max(lvl, peak - runAtr * atr)
+            trail := math.max(trail, lvl)
+        if close < trail
+            exitL := true
+    else if pos == -1
+        peak := math.min(peak, low)
+        prof = entryPx - peak
+        if prof >= armAtr * atr
+            armed := true
+        if armed
+            strong = runner or dnTf >= 8
+            give = close > ema21 and v15 == 1 ? giveEma : strong ? giveRun : giveNorm
+            lvl = entryPx - (1 - give / 100) * prof
+            if strong
+                lvl := math.min(lvl, peak + runAtr * atr)
+            trail := math.min(trail, lvl)
+        if close > trail
+            exitS := true
+    // entries: Bayesian score, re-entry, missed-move catcher
+    reL = useRe and lastExitDir == 1 and lastExitWin and bar_index - lastExitBar <= reBars and upTf >= 8 and low <= ema21 + 0.3 * atr and close > ema21 and bullC
+    reS = useRe and lastExitDir == -1 and lastExitWin and bar_index - lastExitBar <= reBars and dnTf >= 8 and high >= ema21 - 0.3 * atr and close < ema21 and bearC
+    msL = useMiss and bar_index <= missUpEnd and upTf >= 7 and close[1] < open[1] and bullC and close > high[1]
+    msS = useMiss and bar_index <= missDnEnd and dnTf >= 7 and close[1] > open[1] and bearC and close < low[1]
+    sigL = upTf >= minTf and bullC and zoneL and formL and scoreL >= needL or reL or msL
+    sigS = dnTf >= minTf and bearC and zoneS and formS and scoreS >= needS or reS or msS
+    if sigL and pos == -1
+        exitS := true
+    if sigS and pos == 1
+        exitL := true
+    if exitL or exitS
+        lastExitDir := pos
+        lastExitWin := pos == 1 ? close > entryPx : close < entryPx
+        lastExitBar := bar_index
+        pos := 0
+    if pos == 0 and not (exitL and sigL) and not (exitS and sigS)
+        if sigL and not sigS
+            openL := true
+            tag := reL ? "Re-entry" : msL ? "Missed-move catcher" : "Score " + str.tostring(scoreL, "#.##")
+            pos := 1
+            entryPx := close
+            peak := high
+            armed := false
+            runner := scoreL >= 0.75
+            trail := loRecent - initAtr * atr
+            missUpEnd := -1
+        else if sigS and not sigL
+            openS := true
+            tag := reS ? "Re-entry" : msS ? "Missed-move catcher" : "Score " + str.tostring(scoreS, "#.##")
+            pos := -1
+            entryPx := close
+            peak := low
+            armed := false
+            runner := scoreS >= 0.75
+            trail := hiRecent + initAtr * atr
+            missDnEnd := -1
+
+// ---------------- Drawing: only signals, exits and the trailing line ----------------
+showLine = pos != 0 or exitL or exitS
+lineCol = pos == 1 ? buyColor : pos == -1 ? sellColor : exitL ? buyColor : sellColor
+plot(showLine ? trail : na, "Trailing line", color = lineCol, linewidth = 2, style = plot.style_linebr)
+if exitL
+    label.new(bar_index, high, "Buy Exit", style = label.style_label_down, color = exitColor, textcolor = color.white, size = size.small)
+if exitS
+    label.new(bar_index, low, "Sell Exit", style = label.style_label_up, color = exitColor, textcolor = color.white, size = size.small)
+if openL
+    label.new(bar_index, exitS ? low - atr : low, "Open Long", style = label.style_label_up, color = buyColor, textcolor = color.white, size = size.normal, tooltip = tag + " | TF up " + str.tostring(upTf) + "/10")
+if openS
+    label.new(bar_index, exitL ? high + atr : high, "Open Short", style = label.style_label_down, color = sellColor, textcolor = color.white, size = size.normal, tooltip = tag + " | TF down " + str.tostring(dnTf) + "/10")
+
+var table warn = table.new(position.top_right, 1, 1)
+if barstate.islast and not isH1
+    table.cell(warn, 0, 0, "TWS Swing H1: use the 1 hour chart", text_color = color.white, bgcolor = sellColor, text_size = size.normal)
+
+alertcondition(openL, "Open Long", "TWS Swing H1: OPEN LONG {{ticker}} at {{close}}")
+alertcondition(openS, "Open Short", "TWS Swing H1: OPEN SHORT {{ticker}} at {{close}}")
+alertcondition(exitL, "Buy Exit", "TWS Swing H1: BUY EXIT {{ticker}} at {{close}}")
+alertcondition(exitS, "Sell Exit", "TWS Swing H1: SELL EXIT {{ticker}} at {{close}}")
+alertcondition(openL or openS or exitL or exitS, "Any signal", "TWS Swing H1 signal {{ticker}} at {{close}}")
