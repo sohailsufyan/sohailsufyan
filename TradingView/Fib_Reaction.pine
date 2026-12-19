@@ -1,0 +1,1012 @@
+//@version=6
+// ===================================================================
+//  FIB REACTION v1 - Fibonacci + Price Action (learning tool)
+// -------------------------------------------------------------------
+//  Mode "1H setup": chart 15m par dekho, entry / exit SIRF 1H close par.
+//  Mode "4H setup": chart 1H par dekho,  entry / exit SIRF 4H close par.
+//
+//  1. Bade TF (1H / 4H) ke swing close (line chart) se. Fib aakhri leg
+//     ke wick high / low par. Zone 0.5 - 0.786 (halka peela).
+//     A+ (gehra) = 0.618 - 0.65 par HTF level ho (1H mode: ya 4H zone).
+//     0.786 ke bahar close = "Zone fail", Fib agle swing par shift.
+//     Level 1 ke bahar close = 1.27 / 2.618 / 3.618 / 4.236 dikhenge.
+//  2. Zone me chart TF par: HH HL LH LL, Sweep, Breakout / Breakdown
+//     (sirf close se, wick nahi), Fakeout, FVG + OB.
+//     FVG me wapas aaye + direction me close = "setup ✓".
+//  3. Entry: bade TF candle direction me close (setup valid ho).
+//     SL  = entry se pehle wali 1H candle ka close (buy: neeche,
+//           sell: upar). Wick lagte hi exit.
+//     TP1 = Fib 0 (sell) / Fib 1 (buy), bade TF close par exit.
+//     Ulta signal = close par exit + naya trade.
+//  4. Score 10 factor (sirf score, trade nahi rokta): W/3D/D trend,
+//     structure 1H 2H 4H 8H 12H D, EMA 50/200 + 9/21/34, RSI 14,
+//     RSI(7) div, Stoch RSI, liquidity sweep, HTF level, volume, candle.
+//  5. CHOPPY / NEWS SPIKE text. Repaint nahi (sirf band candle).
+//  6. Text: ek candle par ek hi label (text jud jaata hai), right side
+//     ke Fib / level text paas hon to ek line me.
+// ===================================================================
+indicator("Fib Reaction - Fib + Price Action", shorttitle = "FR", overlay = true,
+     max_labels_count = 500, max_lines_count = 500, max_boxes_count = 200, max_bars_back = 2000)
+
+// ---------------- Inputs ----------------
+grpM = "Mode"
+modeIn = input.string("1H setup (15m chart)", "Mode", options = ["1H setup (15m chart)", "4H setup (1H chart)"], group = grpM,
+     tooltip = "1H setup: chart 15m rakho, entry / exit sirf 1H candle close par.\n4H setup: chart 1H rakho, entry / exit sirf 4H candle close par.")
+tzIn = input.string("Asia/Kolkata", "Time zone", group = grpM)
+
+grpW = "Swing"
+swL = input.int(3, "Bada TF swing (left / right)", minval = 1, maxval = 10, group = grpW, inline = "w1")
+swR = input.int(2, "", minval = 1, maxval = 10, group = grpW, inline = "w1")
+ltL = input.int(2, "Chart TF swing (left / right)", minval = 1, maxval = 10, group = grpW, inline = "w2")
+ltR = input.int(2, "", minval = 1, maxval = 10, group = grpW, inline = "w2")
+
+grpE = "Entry / Exit"
+setupExp = input.int(2, "Setup kitne bade TF close tak valid", minval = 1, maxval = 6, group = grpE)
+minScore = input.int(0, "Min score (0 = off)", minval = 0, maxval = 10, group = grpE)
+biasFilt = input.bool(false, "Sirf W / 3D / D trend ki direction me", group = grpE)
+spikeMul = input.float(2.5, "News spike: candle > x ATR = signal ruko", minval = 1.0, step = 0.1, group = grpE)
+numReset = input.string("Roz", "Number (Buy 1, Sell 2...) reset", options = ["Roz", "Kabhi nahi"], group = grpE)
+
+grpV = "Chart par dikhao"
+showSet = input.bool(true, "Bade TF swing + zig-zag + CHoCH / BOS", group = grpV)
+showLt  = input.bool(true, "Chart TF swing / Sweep / Break (sirf zone me)", group = grpV)
+showFvg = input.bool(true, "FVG / OB box", group = grpV)
+showLv  = input.bool(true, "HTF levels (6M 3M 1M W 3D D + Asia)", group = grpV)
+lvNear  = input.float(3.0, "HTF level: price se kitni doori tak (x ATR)", minval = 0.5, step = 0.5, group = grpV)
+showKz  = input.bool(true, "Killzone rang (London / NY)", group = grpV)
+mergeK  = input.float(0.6, "Paas wale text jodne ki doori (x ATR)", minval = 0.1, step = 0.1, group = grpV)
+
+setTF   = modeIn == "1H setup (15m chart)" ? "60" : "240"
+setName = modeIn == "1H setup (15m chart)" ? "1H" : "4H"
+setMs   = timeframe.in_seconds(setTF) * 1000
+
+// ---------------- Colors (white theme) ----------------
+cUp   = color.rgb(8, 153, 129)
+cDn   = color.rgb(242, 54, 69)
+cTxt  = color.rgb(19, 23, 34)
+cMute = color.rgb(120, 123, 134)
+cBlue = color.rgb(41, 98, 255)
+cPurp = color.rgb(126, 87, 194)
+cOrgT = color.rgb(194, 65, 12)
+cMar  = color.rgb(128, 0, 0)
+cTpTx = color.rgb(11, 107, 85)
+cZone = color.new(color.rgb(255, 193, 7), 86)
+cAp   = color.new(color.rgb(255, 145, 0), 70)
+cTpBg = color.rgb(231, 246, 242)
+cSlBg = color.rgb(253, 236, 238)
+cGyBg = color.rgb(240, 243, 250)
+
+// ===================================================================
+//  Bade TF data (request.security)
+// ===================================================================
+// RSI(7) divergence (pivot 3/2, confirm ke baad - repaint nahi)
+f_div() =>
+    r7   = ta.rsi(close, 7)
+    pl   = ta.pivotlow(r7, 3, 2)
+    ph   = ta.pivothigh(r7, 3, 2)
+    lowP = low[2]
+    hiP  = high[2]
+    var float plR = na
+    var float plP = na
+    var float phR = na
+    var float phP = na
+    bool bullD = false
+    bool bearD = false
+    if not na(pl)
+        if not na(plR) and lowP < plP and pl > plR
+            bullD := true
+        plR := pl
+        plP := lowP
+    if not na(ph)
+        if not na(phR) and hiP > phP and ph < phR
+            bearD := true
+        phR := ph
+        phP := hiP
+    [bullD, bearD]
+
+// setup TF: swing event (close pivot, wick price) + indicators
+f_core(int L, int R) =>
+    ph = ta.pivothigh(close, L, R)
+    pl = ta.pivotlow(close, L, R)
+    hb = ta.highestbars(high, L + R + 1)
+    lb = ta.lowestbars(low, L + R + 1)
+    int   evT  = not na(ph) ? 1 : not na(pl) ? -1 : 0
+    float evP  = evT == 1 ? high[-hb] : evT == -1 ? low[-lb] : na
+    int   evTm = evT == 1 ? time[-hb] : evT == -1 ? time[-lb] : na
+    e9   = ta.ema(close, 9)
+    e21  = ta.ema(close, 21)
+    e34  = ta.ema(close, 34)
+    e50  = ta.ema(close, 50)
+    e200 = ta.ema(close, 200)
+    r14  = ta.rsi(close, 14)
+    k    = ta.sma(ta.stoch(r14, r14, r14, 14), 3)
+    d    = ta.sma(k, 3)
+    [bullD, bearD] = f_div()
+    bAgo = nz(ta.barssince(bullD), 999)
+    sAgo = nz(ta.barssince(bearD), 999)
+    a     = ta.atr(14)
+    rng14 = ta.highest(high, 14) - ta.lowest(low, 14)
+    sumTr = math.sum(ta.tr(true), 14)
+    chop  = rng14 > 0 ? 100 * math.log10(sumTr / rng14) / math.log10(14) : 50.0
+    [bM, bU, bL] = ta.bb(close, 20, 2.0)
+    bw  = bM != 0 ? (bU - bL) / bM : 0.0
+    bwP = ta.percentrank(bw, 100)
+    [evT, evP, evTm, open, high, low, high[1], low[1], e9, e21, e34, e50, e200, r14, k, d, bAgo, sAgo, a, chop, bwP]
+
+// Sirf setup TF ke band candle par padha jaata hai (lookahead off = repaint nahi)
+[sEvT, sEvP, sEvTm, sO, sH, sL, sH1, sL1, sE9, sE21, sE34, sE50, sE200, sR14, sK, sD, sBAgo, sSAgo, sAtr, sChop, sBwP] =
+     request.security(syminfo.tickerid, setTF, f_core(swL, swR), lookahead = barmerge.lookahead_off)
+
+// Structure trend (+1 / -1) = aakhri swing break ki direction. Pichhli band candle ka.
+f_str() =>
+    ph = ta.pivothigh(close, 3, 2)
+    pl = ta.pivotlow(close, 3, 2)
+    hh = ta.highest(high, 6)
+    ll = ta.lowest(low, 6)
+    var float sh = na
+    var float sl = na
+    var int tr = 0
+    if not na(ph)
+        sh := hh
+    if not na(pl)
+        sl := ll
+    if not na(sh) and close > sh
+        tr := 1
+        sh := na
+    if not na(sl) and close < sl
+        tr := -1
+        sl := na
+    tr[1]
+
+st1  = request.security(syminfo.tickerid, "60",  f_str(), lookahead = barmerge.lookahead_on)
+st2  = request.security(syminfo.tickerid, "120", f_str(), lookahead = barmerge.lookahead_on)
+st4  = request.security(syminfo.tickerid, "240", f_str(), lookahead = barmerge.lookahead_on)
+st8  = request.security(syminfo.tickerid, "480", f_str(), lookahead = barmerge.lookahead_on)
+st12 = request.security(syminfo.tickerid, "720", f_str(), lookahead = barmerge.lookahead_on)
+stD  = request.security(syminfo.tickerid, "D",   f_str(), lookahead = barmerge.lookahead_on)
+
+// HTF levels: pichhla High / Low / Close + abhi ka Open, trend (close vs EMA21), ADR
+f_lv() =>
+    e = ta.ema(close, 21)
+    [high[1], low[1], close[1], open, close[1] > e[1] ? 1 : -1, ta.sma(high - low, 14)[1]]
+
+[dH, dL, dC, dO, dTr, dAdr]     = request.security(syminfo.tickerid, "D",  f_lv(), lookahead = barmerge.lookahead_on)
+[d3H, d3L, d3C, d3O, d3Tr, d3A] = request.security(syminfo.tickerid, "3D", f_lv(), lookahead = barmerge.lookahead_on)
+[wH, wL, wC, wO, wTr, wA]       = request.security(syminfo.tickerid, "W",  f_lv(), lookahead = barmerge.lookahead_on)
+[mH, mL, mC, mO, mTr, mAdr]       = request.security(syminfo.tickerid, "M",  f_lv(), lookahead = barmerge.lookahead_on)
+[m3H, m3L, m3C, m3O, m3Tr, m3A] = request.security(syminfo.tickerid, "3M", f_lv(), lookahead = barmerge.lookahead_on)
+[m6H, m6L, m6C, m6O, m6Tr, m6A] = request.security(syminfo.tickerid, "6M", f_lv(), lookahead = barmerge.lookahead_on)
+
+// 4H ka aakhri leg zone (0.5 - 0.786) - 1H mode me A+ ke liye
+f_leg() =>
+    ph = ta.pivothigh(close, 3, 2)
+    pl = ta.pivotlow(close, 3, 2)
+    hh = ta.highest(high, 6)
+    ll = ta.lowest(low, 6)
+    var float lh = na
+    var float lw = na
+    var int last = 0
+    if not na(ph)
+        lh := last == 1 ? math.max(lh, hh) : hh
+        last := 1
+    if not na(pl)
+        lw := last == -1 ? math.min(lw, ll) : ll
+        last := -1
+    float za = na
+    float zb = na
+    if not na(lh) and not na(lw)
+        eP = last == 1 ? lh : lw
+        oP = last == 1 ? lw : lh
+        za := eP + 0.5 * (oP - eP)
+        zb := eP + 0.786 * (oP - eP)
+    [za[1], zb[1]]
+
+[z4a, z4b] = request.security(syminfo.tickerid, "240", f_leg(), lookahead = barmerge.lookahead_on)
+
+// ===================================================================
+//  Chart TF basics
+// ===================================================================
+atrC  = ta.atr(14)
+tolY  = mergeK * atrC
+vAvg  = ta.sma(volume, 20)
+volR  = vAvg > 0 ? volume / vAvg : 1.0
+hh20  = ta.highest(high, 20)
+tfOk  = timeframe.in_seconds() <= 3600
+isSetClose = tfOk and barstate.isconfirmed and time_close == time_close(setTF)
+is1hClose  = barstate.isconfirmed and time_close == time_close("60")
+
+// Killzones (IST) + Asia range
+inLon  = not na(time(timeframe.period, "1230-1530", tzIn))
+inNY   = not na(time(timeframe.period, "1800-2100", tzIn))
+inAsia = not na(time(timeframe.period, "0530-1230", tzIn))
+bgcolor(showKz and timeframe.isintraday and inLon ? color.new(cBlue, 95) : na, title = "London killzone")
+bgcolor(showKz and timeframe.isintraday and inNY ? color.new(color.orange, 94) : na, title = "NY killzone")
+
+var float asRunH = na
+var float asRunL = na
+var float asiaH  = na
+var float asiaL  = na
+if inAsia
+    if not inAsia[1]
+        asRunH := high
+        asRunL := low
+    else
+        asRunH := math.max(asRunH, high)
+        asRunL := math.min(asRunL, low)
+if not inAsia and inAsia[1] and not na(asRunH)
+    asiaH := asRunH
+    asiaL := asRunL
+
+// Aaj ka range (ADR check)
+var float dayHi = na
+var float dayLo = na
+if timeframe.change("D")
+    dayHi := high
+    dayLo := low
+else
+    dayHi := math.max(nz(dayHi, high), high)
+    dayLo := math.min(nz(dayLo, low), low)
+
+// Candle patterns (chart TF)
+bodyC = math.abs(close - open)
+rngC  = high - low
+engB  = close > open and close[1] < open[1] and close >= open[1] and open <= close[1]
+engS  = close < open and close[1] > open[1] and close <= open[1] and open >= close[1]
+pinB  = rngC > 0 and math.min(open, close) - low >= 2 * bodyC and high - math.max(open, close) <= bodyC and close > low + 0.5 * rngC
+pinS  = rngC > 0 and high - math.max(open, close) >= 2 * bodyC and math.min(open, close) - low <= bodyC and close < low + 0.5 * rngC
+
+// Chart TF swing (close pivot, wick price)
+lph = ta.pivothigh(close, ltL, ltR)
+lpl = ta.pivotlow(close, ltL, ltR)
+lhb = ta.highestbars(high, ltL + ltR + 1)
+llb = ta.lowestbars(low, ltL + ltR + 1)
+
+// ===================================================================
+//  Drawing helpers (limit rakhte hain taaki purane apne aap hatein)
+// ===================================================================
+var array<line>  keepLn = array.new<line>()
+var array<box>   keepBx = array.new<box>()
+var array<label> keepDot = array.new<label>()
+
+f_keepLine(line l) =>
+    keepLn.push(l)
+    if keepLn.size() > 300
+        line.delete(keepLn.shift())
+
+f_keepBox(box b) =>
+    keepBx.push(b)
+    if keepBx.size() > 120
+        box.delete(keepBx.shift())
+
+// ---- Note labels: ek candle ki ek side par sirf EK label (text jud jaata hai)
+var map<int, label> nAbv = map.new<int, label>()   // candle ke upar
+var map<int, label> nBlw = map.new<int, label>()   // candle ke neeche
+var array<int>   qB = array.new<int>()
+var array<bool>  qU = array.new<bool>()
+var array<int>   rB = array.new<int>()
+var array<float> rY = array.new<float>()
+var array<bool>  rU = array.new<bool>()
+
+// Paas ki candle par same height par label ho to thoda door rakho
+f_free(int b, float y0, bool above) =>
+    float y = y0
+    n = rB.size()
+    if n > 0
+        for k = 0 to 3
+            bool hit = false
+            for i = 0 to n - 1
+                if rU.get(i) == above and math.abs(rB.get(i) - b) <= 10 and math.abs(rY.get(i) - y) < tolY
+                    hit := true
+                    break
+            if not hit
+                break
+            y := above ? y + tolY : y - tolY
+    y
+
+f_note(int b, bool above, string txt, color tc, float y, string sz, color bg) =>
+    m = above ? nAbv : nBlw
+    if m.contains(b)
+        lb = m.get(b)
+        t0 = label.get_text(lb)
+        label.set_text(lb, above ? txt + "\n" + t0 : t0 + "\n" + txt)
+        if not na(bg)
+            label.set_color(lb, bg)
+            label.set_textcolor(lb, tc)
+            label.set_size(lb, sz)
+        y0 = label.get_y(lb)
+        if above ? y > y0 : y < y0
+            label.set_y(lb, f_free(b, y, above))
+    else
+        yy = f_free(b, y, above)
+        lb = label.new(b, yy, txt, xloc.bar_index, yloc.price, na(bg) ? color(na) : bg,
+             above ? label.style_label_down : label.style_label_up, tc, sz)
+        m.put(b, lb)
+        qB.push(b)
+        qU.push(above)
+        rB.push(b)
+        rY.push(yy)
+        rU.push(above)
+        if rB.size() > 40
+            rB.shift()
+            rY.shift()
+            rU.shift()
+        if qB.size() > 330
+            ob = qB.shift()
+            ou = qU.shift()
+            mm = ou ? nAbv : nBlw
+            if mm.contains(ob)
+                lbOld = mm.remove(ob)
+                label.delete(lbOld)
+
+f_noteDel(int b, bool above, string txt) =>
+    m = above ? nAbv : nBlw
+    if m.contains(b)
+        lb = m.get(b)
+        t = label.get_text(lb)
+        if t == txt
+            m.remove(b)
+            label.delete(lb)
+        else
+            t := str.replace(t, txt + "\n", "", 0)
+            t := str.replace(t, "\n" + txt, "", 0)
+            label.set_text(lb, t)
+
+// ---- HTF level list
+f_lvAdd(array<float> p, array<string> n, float v, string s) =>
+    if not na(v)
+        p.push(v)
+        n.push(s)
+
+f_levels() =>
+    array<float>  p = array.new<float>()
+    array<string> n = array.new<string>()
+    f_lvAdd(p, n, dH, "D High")
+    f_lvAdd(p, n, dL, "D Low")
+    f_lvAdd(p, n, dC, "D Close")
+    f_lvAdd(p, n, dO, "D Open")
+    f_lvAdd(p, n, d3H, "3D High")
+    f_lvAdd(p, n, d3L, "3D Low")
+    f_lvAdd(p, n, d3C, "3D Close")
+    f_lvAdd(p, n, d3O, "3D Open")
+    f_lvAdd(p, n, wH, "W High")
+    f_lvAdd(p, n, wL, "W Low")
+    f_lvAdd(p, n, wC, "W Close")
+    f_lvAdd(p, n, wO, "W Open")
+    f_lvAdd(p, n, mH, "M High")
+    f_lvAdd(p, n, mL, "M Low")
+    f_lvAdd(p, n, mC, "M Close")
+    f_lvAdd(p, n, mO, "M Open")
+    f_lvAdd(p, n, m3H, "3M High")
+    f_lvAdd(p, n, m3L, "3M Low")
+    f_lvAdd(p, n, m3C, "3M Close")
+    f_lvAdd(p, n, m3O, "3M Open")
+    f_lvAdd(p, n, m6H, "6M High")
+    f_lvAdd(p, n, m6L, "6M Low")
+    f_lvAdd(p, n, m6C, "6M Close")
+    f_lvAdd(p, n, m6O, "6M Open")
+    if timeframe.isintraday
+        f_lvAdd(p, n, asiaH, "Asia High")
+        f_lvAdd(p, n, asiaL, "Asia Low")
+    [p, n]
+
+// ===================================================================
+//  Fib leg (bade TF)
+// ===================================================================
+var float legO  = na     // level 1 (leg ki shuruaat)
+var float legE  = na     // level 0 (leg ka end)
+var int   legOB = na
+var int   legEB = na
+
+f_lvl(float r) =>
+    legE + r * (legO - legE)
+
+f_fibCol(float r) =>
+    r == 0.5 ? cMar : r == 0.618 ? cDn : r == 0.786 ? cUp : cTxt
+
+var array<line> fibLn = array.new<line>()
+var array<box>  fibBx = array.new<box>()
+
+f_fibDraw(bool ext, bool ap) =>
+    for l in fibLn
+        line.delete(l)
+    fibLn.clear()
+    for bx in fibBx
+        box.delete(bx)
+    fibBx.clear()
+    if not na(legO) and not na(legE)
+        x2 = bar_index + 2
+        fibBx.push(box.new(legOB, math.max(f_lvl(0.5), f_lvl(0.786)), x2, math.min(f_lvl(0.5), f_lvl(0.786)),
+             border_color = color(na), bgcolor = cZone))
+        if ap
+            fibBx.push(box.new(legOB, math.max(f_lvl(0.618), f_lvl(0.65)), x2, math.min(f_lvl(0.618), f_lvl(0.65)),
+                 border_color = color(na), bgcolor = cAp))
+        rs = array.from(0.0, 0.5, 0.618, 0.65, 0.786, 1.0)
+        if ext
+            rs.concat(array.from(1.27, 2.618, 3.618, 4.236))
+        for r in rs
+            fibLn.push(line.new(legOB, f_lvl(r), x2, f_lvl(r), color = f_fibCol(r), width = 1))
+
+// A+ = 0.618-0.65 par HTF level (ya 1H mode me 4H zone)
+f_aplus() =>
+    bool ok = false
+    if not na(legO) and not na(legE)
+        lo = math.min(f_lvl(0.618), f_lvl(0.65))
+        hi = math.max(f_lvl(0.618), f_lvl(0.65))
+        t  = 0.25 * nz(sAtr, atrC)
+        [lp, ln] = f_levels()
+        for v in lp
+            if v >= lo - t and v <= hi + t
+                ok := true
+                break
+        if setTF == "60" and not na(z4a) and not na(z4b)
+            if math.max(z4a, z4b) >= lo and math.min(z4a, z4b) <= hi
+                ok := true
+    ok
+
+// ===================================================================
+//  State
+// ===================================================================
+// zig-zag (bade TF) - 0 = latest
+var float zP0 = na
+var float zP1 = na
+var float zP2 = na
+var int   zB0 = na
+var int   zB1 = na
+var int   zT0 = 0
+var string zTx0 = ""
+var line  zzLn = na
+// bade TF structure levels (BOS / CHoCH)
+var float sSH = na
+var int   sSHb = na
+var bool  sSHbr = true
+var float sSL = na
+var int   sSLb = na
+var bool  sSLbr = true
+var int   sTr = 0
+// zone
+var bool  zTouch = false
+var bool  zFail = false
+var bool  ext1 = false
+var bool  aPlusV = false
+// chart TF structure
+var float lSH = na
+var int   lSHb = na
+var bool  lSHbr = true
+var bool  lSHsw = true
+var float lSL = na
+var int   lSLb = na
+var bool  lSLbr = true
+var bool  lSLsw = true
+var int   lastSwp = 0        // +1 = upar ki liquidity li (sell side vote), -1 = neeche ki
+// break / FVG / setup
+var int   bDir = 0
+var int   bBar = na
+var float bLvl = na
+var float bVol = 1.0
+var int   fDir = 0
+var float fTop = na
+var float fBot = na
+var int   fBar = na
+var int   fAge = 0
+var box   fBx = na
+var box   oBx = na
+var int   sDir = 0
+var int   sAge = 0
+var int   sPat = 0
+var int   sVolV = 0
+// trade
+var int   pos = 0
+var float entP = na
+var float slP = na
+var float tpP = na
+var int   entBar = na
+var int   entNum = 0
+var int   num = 0
+var line  slLn = na
+var line  enLn = na
+var int   h1LastBar = na
+// status
+var bool  stChop = false
+var bool  stSpike = false
+
+legOk = not na(legO) and not na(legE)
+zTop  = legOk ? math.max(f_lvl(0.5), f_lvl(0.786)) : na
+zBot  = legOk ? math.min(f_lvl(0.5), f_lvl(0.786)) : na
+aS    = nz(sAtr, atrC)
+
+f_stopFvg() =>
+    if not na(fBx)
+        box.set_right(fBx, bar_index)
+    if not na(oBx)
+        box.set_right(oBx, bar_index)
+
+f_exitLbl(string why, float px, bool flip) =>
+    risk = math.abs(entP - slP)
+    rr   = risk > 0 ? (px - entP) * pos / risk : 0.0
+    pc   = (px - entP) * pos / entP * 100
+    up   = pos == 1 ? not flip : flip
+    tc   = why == "SL" ? cDn : why == "TP1" ? cTpTx : cTxt
+    bg   = why == "SL" ? cSlBg : why == "TP1" ? cTpBg : cGyBg
+    t = "✕ Exit " + (pos == 1 ? "Buy " : "Sell ") + str.tostring(entNum) + " · " + why + "\n" +
+         str.tostring(px, format.mintick) + " · " + (rr >= 0 ? "+" : "") + str.tostring(rr, "0.0") + "R · " +
+         (pc >= 0 ? "+" : "") + str.tostring(pc, "0.00") + "%"
+    f_note(bar_index, up, t, tc, up ? high : low, size.small, bg)
+    line.set_x2(slLn, bar_index)
+    line.set_x2(enLn, bar_index)
+    alert("FR " + syminfo.ticker + ": " + str.replace_all(t, "\n", " | "), alert.freq_once_per_bar_close)
+
+// numbering reset (roz)
+if numReset == "Roz" and dayofmonth(time, tzIn) != dayofmonth(time[1], tzIn)
+    num := 0
+
+// ===================================================================
+//  1) Zone touch + SL (wick) + TP (bade TF close)
+// ===================================================================
+if barstate.isconfirmed and legOk and not zFail and high >= zBot and low <= zTop
+    zTouch := true
+zAct  = legOk and zTouch and not zFail
+zNear = legOk and high >= zBot - aS and low <= zTop + aS
+
+if barstate.isconfirmed and pos != 0 and bar_index > entBar
+    hitSL = pos == 1 ? low <= slP : high >= slP
+    if hitSL
+        f_exitLbl("SL", pos == 1 ? math.min(slP, open) : math.max(slP, open), false)
+        pos := 0
+if isSetClose and pos != 0 and bar_index > entBar
+    hitTP = pos == 1 ? close >= tpP : close <= tpP
+    if hitTP
+        f_exitLbl("TP1", close, false)
+        pos := 0
+if barstate.isconfirmed and pos != 0
+    line.set_x2(slLn, bar_index)
+    line.set_x2(enLn, bar_index)
+
+// ===================================================================
+//  2) Chart TF: swing, sweep, break, fakeout, FVG / OB, setup
+// ===================================================================
+if barstate.isconfirmed
+    // Fakeout: break ke 1-3 candle me wapas level ke andar close
+    if bDir != 0 and bar_index > bBar and bar_index - bBar <= 3 and (bDir == 1 ? close < bLvl : close > bLvl)
+        if showLt
+            f_note(bar_index, bDir == 1, "Fakeout", cPurp, bDir == 1 ? high : low, size.tiny, na)
+        if fDir == bDir
+            f_stopFvg()
+            fDir := 0
+        if sDir == bDir
+            sDir := 0
+        bDir := 0
+
+    // Swing (close pivot), level = wick
+    if not na(lph)
+        p = high[-lhb]
+        b = bar_index + lhb
+        t = na(lSH) ? "H" : p > lSH ? "HH" : "LH"
+        lSH := p
+        lSHb := b
+        lSHbr := false
+        lSHsw := false
+        if showLt and zAct and p >= zBot - aS and p <= zTop + aS
+            f_note(b, true, t, t == "HH" ? cUp : cDn, p, size.tiny, na)
+    if not na(lpl)
+        p = low[-llb]
+        b = bar_index + llb
+        t = na(lSL) ? "L" : p < lSL ? "LL" : "HL"
+        lSL := p
+        lSLb := b
+        lSLbr := false
+        lSLsw := false
+        if showLt and zAct and p >= zBot - aS and p <= zTop + aS
+            f_note(b, false, t, t == "HL" ? cUp : cDn, p, size.tiny, na)
+
+    // Sweep: wick purane swing ke bahar, close andar
+    if zAct and zNear
+        if not na(lSH) and not lSHbr and not lSHsw and high > lSH and close <= lSH
+            lSHsw := true
+            lastSwp := 1
+            if showLt
+                f_note(bar_index, true, "Sweep ↑", cPurp, high, size.tiny, na)
+        if not na(lSL) and not lSLbr and not lSLsw and low < lSL and close >= lSL
+            lSLsw := true
+            lastSwp := -1
+            if showLt
+                f_note(bar_index, false, "Sweep ↓", cPurp, low, size.tiny, na)
+
+    // Breakout / Breakdown: sirf close se
+    upBrk = not na(lSH) and not lSHbr and close > lSH
+    dnBrk = not na(lSL) and not lSLbr and close < lSL
+    if upBrk
+        lSHbr := true
+    if dnBrk
+        lSLbr := true
+    if zAct and zNear and upBrk != dnBrk
+        d = upBrk ? 1 : -1
+        lvB = d == 1 ? lSH : lSL
+        x1  = d == 1 ? lSHb : lSLb
+        if fDir != 0
+            f_stopFvg()
+            fDir := 0
+        if sDir == -d
+            sDir := 0
+        bDir := d
+        bBar := bar_index
+        bLvl := lvB
+        bVol := volR
+        if showLt
+            f_keepLine(line.new(x1, lvB, bar_index, lvB, color = d == 1 ? cUp : cDn, style = line.style_dashed, width = 1))
+            f_note(bar_index, d == 1, d == 1 ? "Breakout ↑" : "Breakdown ↓", d == 1 ? cUp : cDn, d == 1 ? high : low, size.tiny, na)
+
+    // FVG (break ke 0-3 candle me) + OB (break se pehle ki aakhri ulti candle)
+    if bDir != 0 and fDir == 0 and bar_index - bBar <= 3
+        gapDn = bDir == -1 and high < low[2]
+        gapUp = bDir == 1 and low > high[2]
+        if gapDn or gapUp
+            fDir := bDir
+            fTop := gapDn ? low[2] : low
+            fBot := gapDn ? high : high[2]
+            fBar := bar_index
+            fAge := 0
+            fBx := na
+            oBx := na
+            if showFvg
+                fBx := box.new(bar_index - 2, fTop, bar_index + 1, fBot, border_color = color.new(bDir == 1 ? cUp : cDn, 30),
+                     bgcolor = color.new(bDir == 1 ? cUp : cDn, 86), text = "FVG", text_size = size.tiny,
+                     text_color = bDir == 1 ? cUp : cDn, text_halign = text.align_right)
+                f_keepBox(fBx)
+                int ob = na
+                for i = bar_index - bBar + 1 to bar_index - bBar + 10
+                    if bDir == -1 ? close[i] > open[i] : close[i] < open[i]
+                        ob := i
+                        break
+                if not na(ob)
+                    oBx := box.new(bar_index - ob, high[ob], bar_index + 1, low[ob], border_color = color.new(cPurp, 30),
+                         bgcolor = color.new(cPurp, 88), text = "OB", text_size = size.tiny, text_color = cPurp,
+                         text_halign = text.align_right)
+                    f_keepBox(oBx)
+
+    // FVG chalu: box aage badhao, toota to band, retest + close = setup
+    if fDir != 0
+        if fDir == -1 ? close > fTop : close < fBot
+            f_stopFvg()
+            fDir := 0
+            if sDir != 0
+                sDir := 0
+        else
+            if not na(fBx)
+                box.set_right(fBx, bar_index + 1)
+            if not na(oBx)
+                box.set_right(oBx, bar_index + 1)
+            if bar_index > fBar
+                setS = fDir == -1 and high >= fBot and close < open
+                setB = fDir == 1 and low <= fTop and close > open
+                if setS or setB
+                    if sDir != fDir and showLt
+                        f_note(bar_index, setB, "setup ✓", setB ? cUp : cDn, setB ? high : low, size.tiny, na)
+                    sDir := fDir
+                    sAge := 0
+                    sPat := setS ? (engS or pinS ? -1 : 0) : (engB or pinB ? 1 : 0)
+                    sVolV := bVol >= 1.2 ? bDir : 0
+
+// ===================================================================
+//  3) Bade TF close: score, choppy, ENTRY
+// ===================================================================
+if isSetClose
+    [lvP, lvN] = f_levels()
+    // choppy / spike (status ke liye har close par)
+    emaTangle = math.max(sE9, sE21, sE34) - math.min(sE9, sE21, sE34) < 0.15 * sAtr
+    chopF  = sChop > 61.8 or sBwP < 10 or emaTangle or (dayHi - dayLo) > dAdr
+    spike  = sH - sL > spikeMul * sAtr or sH1 - sL1 > spikeMul * sAtr
+    stChop := chopF
+    stSpike := spike
+
+    if sDir != 0 and legOk
+        // ---- 10 factor score
+        nU = (dTr == 1 ? 1 : 0) + (d3Tr == 1 ? 1 : 0) + (wTr == 1 ? 1 : 0)
+        nD = (dTr == -1 ? 1 : 0) + (d3Tr == -1 ? 1 : 0) + (wTr == -1 ? 1 : 0)
+        v1 = nU >= 2 and dTr != -1 ? 1 : nD >= 2 and dTr != 1 ? -1 : 0
+        sU = (st1 == 1 ? 1 : 0) + (st2 == 1 ? 1 : 0) + (st4 == 1 ? 1 : 0) + (st8 == 1 ? 1 : 0) + (st12 == 1 ? 1 : 0) + (stD == 1 ? 1 : 0)
+        sN = (st1 == -1 ? 1 : 0) + (st2 == -1 ? 1 : 0) + (st4 == -1 ? 1 : 0) + (st8 == -1 ? 1 : 0) + (st12 == -1 ? 1 : 0) + (stD == -1 ? 1 : 0)
+        v2 = sU >= 4 ? 1 : sN >= 4 ? -1 : 0
+        eU = (close > sE50 ? 1 : 0) + (sE50 > sE200 ? 1 : 0) + (sE9 > sE21 and sE21 > sE34 ? 1 : 0)
+        eD = (close < sE50 ? 1 : 0) + (sE50 < sE200 ? 1 : 0) + (sE9 < sE21 and sE21 < sE34 ? 1 : 0)
+        v3 = eU >= 2 ? 1 : eD >= 2 ? -1 : 0
+        v4 = sR14 > 50 ? 1 : sR14 < 50 ? -1 : 0
+        v5 = sBAgo <= 10 and sBAgo < sSAgo ? 1 : sSAgo <= 10 and sSAgo < sBAgo ? -1 : 0
+        v6 = sK > sD ? 1 : sK < sD ? -1 : 0
+        v7 = lastSwp == 1 ? -1 : lastSwp == -1 ? 1 : 0
+        hi2 = math.max(sH, sH1)
+        lo2 = math.min(sL, sL1)
+        tl  = 0.1 * sAtr
+        bool resHit = false
+        bool supHit = false
+        for v in lvP
+            if hi2 >= v - tl and close < v
+                resHit := true
+            if lo2 <= v + tl and close > v
+                supHit := true
+        v8 = resHit and not supHit ? -1 : supHit and not resHit ? 1 : 0
+        v9 = sVolV
+        v10 = sPat
+        score = (v1 == sDir ? 1 : 0) + (v2 == sDir ? 1 : 0) + (v3 == sDir ? 1 : 0) + (v4 == sDir ? 1 : 0) + (v5 == sDir ? 1 : 0) +
+             (v6 == sDir ? 1 : 0) + (v7 == sDir ? 1 : 0) + (v8 == sDir ? 1 : 0) + (v9 == sDir ? 1 : 0) + (v10 == sDir ? 1 : 0)
+
+        // ---- entry sharten
+        dirOk = sDir == 1 ? close > sO : close < sO
+        slRef = na(h1LastBar) ? na : close[bar_index - h1LastBar]
+        slOk  = not na(slRef) and (sDir == 1 ? slRef < close : slRef > close)
+        tp    = sDir == 1 ? math.max(legO, legE) : math.min(legO, legE)
+        tpOk  = sDir == 1 ? tp > close : tp < close
+        biasOk = not biasFilt or v1 == sDir
+        if dirOk and slOk and tpOk and not spike and score >= minScore and biasOk
+            if pos != sDir
+                flip = pos == -sDir
+                if flip
+                    f_exitLbl("ulta signal", close, true)
+                    pos := 0
+                num += 1
+                pos := sDir
+                entP := close
+                slP := slRef
+                tpP := tp
+                entBar := bar_index
+                entNum := num
+                txt = (sDir == 1 ? "▲ Buy " : "▼ Sell ") + str.tostring(num) + " · " + str.tostring(score) + "/10" +
+                     (aPlusV ? "\nA+" : "") + (chopF ? "\nCHOPPY" : "")
+                f_note(bar_index, sDir == -1, txt, color.white, sDir == -1 ? high : low, size.small, sDir == 1 ? cUp : cDn)
+                dot = label.new(h1LastBar, slRef, "", xloc.bar_index, yloc.price, cDn, label.style_circle, cDn, size.tiny)
+                keepDot.push(dot)
+                if keepDot.size() > 50
+                    label.delete(keepDot.shift())
+                slLn := line.new(h1LastBar, slRef, bar_index, slRef, color = cDn, style = line.style_dotted, width = 1)
+                enLn := line.new(bar_index, close, bar_index, close, color = cMute, style = line.style_dashed, width = 1)
+                f_keepLine(slLn)
+                f_keepLine(enLn)
+                alert("FR " + syminfo.ticker + ": " + str.replace_all(txt, "\n", " ") + " | Entry " + str.tostring(close, format.mintick) +
+                     " | SL " + str.tostring(slRef, format.mintick) + " | TP1 " + str.tostring(tp, format.mintick), alert.freq_once_per_bar_close)
+            sDir := 0
+            f_stopFvg()
+            fDir := 0
+
+    // setup / FVG umar (bade TF closes)
+    if sDir != 0
+        sAge += 1
+        if sAge >= setupExp
+            sDir := 0
+    if fDir != 0
+        fAge += 1
+        if fAge > setupExp + 2
+            f_stopFvg()
+            fDir := 0
+
+// ===================================================================
+//  4) Bade TF close: CHoCH / BOS, zone fail, swing -> zig-zag + Fib
+// ===================================================================
+if isSetClose
+    bool redraw = false
+    // CHoCH / BOS (close se)
+    if not na(sSH) and not sSHbr and close > sSH
+        sSHbr := true
+        if showSet
+            f_keepLine(line.new(sSHb, sSH, bar_index, sSH, color = cUp, style = line.style_dashed, width = 1))
+            f_note(bar_index, true, (sTr == -1 ? "CHoCH ↑ " : "BOS ↑ ") + setName, cUp, high, size.tiny, na)
+        sTr := 1
+    if not na(sSL) and not sSLbr and close < sSL
+        sSLbr := true
+        if showSet
+            f_keepLine(line.new(sSLb, sSL, bar_index, sSL, color = cDn, style = line.style_dashed, width = 1))
+            f_note(bar_index, false, (sTr == 1 ? "CHoCH ↓ " : "BOS ↓ ") + setName, cDn, low, size.tiny, na)
+        sTr := -1
+
+    // Zone fail / level 1 toota
+    if legOk
+        dl   = legO > legE
+        l786 = f_lvl(0.786)
+        if not zFail and (dl ? close > l786 : close < l786)
+            zFail := true
+            if sDir != 0
+                sDir := 0
+            if fDir != 0
+                f_stopFvg()
+                fDir := 0
+            bDir := 0
+            f_note(bar_index, dl, "Zone fail", cMute, dl ? high : low, size.tiny, na)
+        if not ext1 and (dl ? close > legO : close < legO)
+            ext1 := true
+            redraw := true
+
+    // Naya swing (bade TF)
+    if sEvT != 0 and not na(sEvP)
+        tS = sEvTm
+        tE = sEvTm + setMs
+        int   off  = 0
+        float best = na
+        for i = 0 to 1999
+            if i > bar_index
+                break
+            ti = time[i]
+            if ti < tS
+                break
+            if ti < tE
+                v = sEvT == 1 ? high[i] : low[i]
+                if na(best) or (sEvT == 1 ? v > best : v < best)
+                    best := v
+                    off := i
+        wb = bar_index - off
+        wp = na(best) ? sEvP : best
+        oldB0 = zB0
+        bool isRepl = false
+        bool isNew  = false
+        if zT0 == sEvT
+            if sEvT == 1 ? wp > zP0 : wp < zP0
+                isRepl := true
+                if showSet and zTx0 != ""
+                    f_noteDel(zB0, sEvT == 1, zTx0)
+                zP0 := wp
+                zB0 := wb
+                if showSet and not na(zzLn)
+                    line.set_xy2(zzLn, zB0, zP0)
+        else
+            isNew := true
+            zP2 := zP1
+            zP1 := zP0
+            zB1 := zB0
+            zP0 := wp
+            zB0 := wb
+            zT0 := sEvT
+            if showSet and not na(zP1)
+                zzLn := line.new(zB1, zP1, zB0, zP0, color = color.new(cMute, 25), width = 1)
+                f_keepLine(zzLn)
+        if isRepl or isNew
+            cls = sEvT == 1 ? (na(zP2) ? "H" : zP0 > zP2 ? "HH" : "LH") : (na(zP2) ? "L" : zP0 < zP2 ? "LL" : "HL")
+            zTx0 := cls + " " + setName
+            if showSet
+                f_note(zB0, sEvT == 1, zTx0, cls == "HH" or cls == "HL" ? cUp : cls == "H" or cls == "L" ? cMute : cDn, zP0, size.small, na)
+            if sEvT == 1
+                sSH := zP0
+                sSHb := zB0
+                sSHbr := false
+            else
+                sSL := zP0
+                sSLb := zB0
+                sSLbr := false
+            // ---- Fib leg niyam
+            bool setLatest = false
+            bool extend = false
+            if na(legE)
+                setLatest := not na(zP1)
+            else
+                endT = legO > legE ? -1 : 1
+                if isRepl and oldB0 == legEB
+                    extend := true
+                else if zT0 == endT and (endT == -1 ? zP0 < legE : zP0 > legE)
+                    setLatest := true
+                else if zT0 != endT and zFail
+                    setLatest := true
+            if extend
+                legE := zP0
+                legEB := zB0
+            if setLatest
+                legO := zP1
+                legOB := zB1
+                legE := zP0
+                legEB := zB0
+            if extend or setLatest
+                zTouch := false
+                zFail := false
+                ext1 := false
+                bDir := 0
+                if fDir != 0
+                    f_stopFvg()
+                    fDir := 0
+                sDir := 0
+                lastSwp := 0
+                redraw := true
+
+    ap = f_aplus()
+    if redraw or ap != aPlusV
+        aPlusV := ap
+        f_fibDraw(ext1, aPlusV)
+
+// 1H candle ka close yaad rakho (SL ke liye) - entry check ke BAAD
+if is1hClose
+    h1LastBar := bar_index
+
+// ===================================================================
+//  5) Right side text (Fib / HTF level / trade) - paas wale ek line me
+// ===================================================================
+var array<label> colLb = array.new<label>()
+var array<line>  lvLn  = array.new<line>()
+if barstate.islast
+    for l in fibLn
+        line.set_x2(l, bar_index + 2)
+    for bx in fibBx
+        box.set_right(bx, bar_index + 2)
+    for lb in colLb
+        label.delete(lb)
+    colLb.clear()
+    for l in lvLn
+        line.delete(l)
+    lvLn.clear()
+
+    array<float>  ip = array.new<float>()
+    array<string> it = array.new<string>()
+    array<color>  ic = array.new<color>()
+    array<int>    ik = array.new<int>()     // 3 trade, 2 fib, 1 HTF
+    if legOk
+        rs = array.from(0.0, 0.5, 0.618, 0.65, 0.786, 1.0)
+        if ext1
+            rs.concat(array.from(1.27, 2.618, 3.618, 4.236))
+        for r in rs
+            ip.push(f_lvl(r))
+            it.push(str.tostring(r))
+            ic.push(f_fibCol(r))
+            ik.push(r >= 0.5 and r <= 0.786 ? 4 : 2)
+    if showLv
+        [lp, ln] = f_levels()
+        nL = lp.size()
+        if nL > 0
+            for i = 0 to nL - 1
+                v = lp.get(i)
+                if math.abs(v - close) <= lvNear * aS
+                    ip.push(v)
+                    it.push(ln.get(i))
+                    ic.push(cBlue)
+                    ik.push(1)
+                    lvLn.push(line.new(bar_index - 20, v, bar_index + 2, v, color = color.new(cBlue, 25), style = line.style_dotted, width = 1))
+    if pos != 0
+        ip.push(slP)
+        it.push("SL")
+        ic.push(cDn)
+        ik.push(3)
+        ip.push(entP)
+        it.push("Entry")
+        ic.push(cTxt)
+        ik.push(3)
+        ip.push(tpP)
+        it.push("TP1")
+        ic.push(cTpTx)
+        ik.push(3)
+
+    n = ip.size()
+    float topY = na
+    if n > 0
+        idx = ip.sort_indices(order.descending)
+        int i = 0
+        while i < n
+            j0 = idx.get(i)
+            gY = ip.get(j0)
+            string gt = it.get(j0)
+            int gk = ik.get(j0)
+            color gc = ic.get(j0)
+            bool hasZ = ik.get(j0) == 4
+            bool hasL = ik.get(j0) == 1
+            float last = gY
+            int j = i + 1
+            while j < n and last - ip.get(idx.get(j)) < tolY
+                jj = idx.get(j)
+                gt := gt + " · " + it.get(jj)
+                hasZ := hasZ or ik.get(jj) == 4
+                hasL := hasL or ik.get(jj) == 1
+                if ik.get(jj) == 3 or (ik.get(jj) > gk and gk != 3)
+                    gk := ik.get(jj)
+                    gc := ic.get(jj)
+                last := ip.get(jj)
+                j += 1
+            gt := gt + " · " + str.tostring(gY, format.mintick) + (hasZ and hasL ? " · A+" : "")
+            colLb.push(label.new(bar_index + 3, gY, gt, xloc.bar_index, yloc.price, color(na), label.style_label_left,
+                 hasZ and hasL ? cOrgT : gc, size.small))
+            topY := na(topY) ? gY : math.max(topY, gY)
+            i := j
+
+    // Status: CHOPPY / NEWS SPIKE / galat chart TF
+    string st = ""
+    if not tfOk
+        st := "FR: chart 1H ya chhota rakho (1H setup = 15m, 4H setup = 1H)"
+    else
+        if stChop
+            st := "CHOPPY – savdhaan"
+        if stSpike
+            st := st + (st == "" ? "" : "\n") + "NEWS SPIKE – ruko"
+    if st != ""
+        sy = math.max(nz(topY, hh20), hh20) + 2 * tolY
+        colLb.push(label.new(bar_index + 3, sy, st, xloc.bar_index, yloc.price, color(na), label.style_label_left,
+             not tfOk ? cDn : cOrgT, size.small))
