@@ -46,7 +46,7 @@ trailMode   = input.string("ATR", "Trailing mode", options = ["ATR", "Swing"], g
 trailStartR = input.float(1.0, "Activate BE + trailing at (R)", minval = 0.0, step = 0.1, group = grpRisk)
 atrLen      = input.int(14, "ATR length", minval = 1, group = grpRisk)
 trailMult   = input.float(1.5, "ATR trailing multiplier", minval = 0.1, step = 0.1, group = grpRisk)
-maxTrades   = input.int(25, "Trades kept on chart", minval = 1, maxval = 60, group = grpRisk)
+maxTrades   = input.int(50, "Trades kept on chart (old ones auto-deleted)", minval = 1, maxval = 120, group = grpRisk)
 
 grpVis    = "5 · Visuals"
 showTable = input.bool(true, "Show dashboard", group = grpVis)
