@@ -20,6 +20,7 @@ User will send 10-15 strategy prompts. Build ONE combined Pine v6 indicator:
 - Keep candles fully visible: small text, placed above/below bars.
 - Defaults are tuned by backtest on FX:XAGUSD and FX:XAUUSD 1H with spread cost (S1: Model D only, D + 4H trend filter, SL buffer 1.2 ATR, trailing OFF, liquidity target / 3R fallback). Before changing defaults, re-test on both symbols and report results honestly in R, including losing periods.
 - The user's chart feed is FX:XAGUSD (FXCM); times on their chart are IST.
+- `safeMode` input (default off): 1 trade per direction + fixed `safeRR` (2R) target; lower DD, positive on silver in every tested period, about breakeven/negative on gold.
 - Alerts: buy, sell, exit (+ per-strategy if cheap).
 
 ## Replies
