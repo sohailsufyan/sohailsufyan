@@ -1,4 +1,4 @@
-; Dual Quant v18.41 (ULTIMATE_QUANT_SMC_v18.24.mq5) - BTCUSD - Swing only: Trading Mode = Swing Only, martingale 1.1-1.8x, 6 legs, loose strong-runner trail
+; Dual Quant v18.42 (ULTIMATE_QUANT_SMC_v18.24.mq5) - BTCUSD - Swing only: Trading Mode = Swing Only, martingale 1.1-1.8x, 6 legs, loose strong-runner trail
 ; Load on a BTCUSD chart. Base lot 0.01 fixed: change InpScalpBaseLot / InpSwingBaseLot for your size.
 InpTradeMode=2
 InpEnableScalpEngine=true
@@ -48,3 +48,11 @@ InpUseNewsFilter=true
 InpUseMacroBias=true
 InpUseCrossRescue=false
 InpPersistStateGV=true
+InpUseSmcPack=true
+InpHighProbMinSetups=3
+InpHighProbLotMult=5.0
+InpHighProbNoOpp=true
+InpLrnSession=true
+InpLrnRegime=true
+InpTrailSelfTune=true
+InpDailyProfitLockPct=2.0

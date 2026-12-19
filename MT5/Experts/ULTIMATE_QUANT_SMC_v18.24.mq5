@@ -41,6 +41,9 @@
 //|   v18.40: partial works on small lots, partial profit counted   |
 //|           in setup stats, probe day kept across restarts        |
 //|   v18.41: all former fixed settings are now inputs (8-15)       |
+//|   v18.42: SMC setup pack (10 setups), every setup can trade,     |
+//|           high probability lot (many setups agree), session /    |
+//|           regime learning, trail self-tune, day profit lock      |
 //|           candle -> entry on 50% pullback; failed breakout never |
 //|           gets DCA (hedge only); M1 pullback only in trend       |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
@@ -126,6 +129,8 @@ struct BasketState
    string   entryTag;
    string   statusText;
 };
+
+#define TAG_MAX 30   // v18.42: number of tracked setups
 
 struct TagStat
 {
@@ -341,6 +346,50 @@ input bool               InpPersistStateGV       = true  ; // VPS Restart Self-H
 input double             InpPanicAtrRatio        = 1.80  ; // PANIC if ATR14(M15) > this x ATR100(M15)
 input double             InpAutoSLAtrMult        = 1.50  ; // Auto lot: assumed SL = this x ATR14(M15)
 
+// v18.42 SMC setup pack: every setup enters with NO SL and NO TP (normal trail / recovery manage it)
+input group "=== 16. SMC SETUP PACK (no SL / no TP) ==="
+input bool   InpUseSmcPack        = true;  // SMC pack master switch
+input bool   InpSmcSwpPoi         = true;  // SWP_POI: H1+M15 aligned, M15 OB/FVG tap + M5 CISD (swing)
+input bool   InpSmcSesSweep       = true;  // SES_SWP: killzone sweep of Asian/London range + CISD (scalp)
+input bool   InpSmcSilverBullet   = true;  // SLV_BLT: PDH/PDL sweep -> M1 CISD -> M1 FVG tap (scalp)
+input bool   InpSmcNyOrb          = true;  // NY_ORB: NY 9:30 first M15 range, breakout + retest (scalp)
+input bool   InpSmcLdnOrb         = true;  // LDN_ORB: London open first M15 range, breakout + retest (scalp)
+input bool   InpSmcOte            = true;  // OTE_FIB: 0.618-0.786 retrace + engulfing/wick (swing)
+input bool   InpSmcEqTrap         = true;  // EQL_EQH: equal lows/highs swept into an FVG (scalp)
+input bool   InpSmcH1Crt          = true;  // H1C3: H1 3-candle range sweep + M5 CISD (swing)
+input bool   InpSmcIfvg           = true;  // IFVG_M1: M15 OB/FVG tap + M1 inversion FVG (scalp)
+input bool   InpSmcNewsCont       = true;  // NEWS_CONT: news spike, then first M1 pullback (scalp)
+input bool   InpSmcNeedHtfAlign   = true;  // SWP_POI needs H1 and M15 structure in trade direction
+input bool   InpSmcSesNeedH1      = false; // SES_SWP needs H1 structure in trade direction
+input bool   InpSmcUsePD          = true;  // Buy only in discount, sell only in premium (M15 60-bar range)
+input int    InpSmcMinScore       = 2;     // Reversal score needed 0-4 (V-recovery, CISD, double sweep, volume)
+input int    InpSmcFractal        = 2;     // Swing point = N bars on each side
+input int    InpSmcPoiBars        = 40;    // M15 bars searched for OB + FVG
+input int    InpSmcObMaxAge       = 40;    // M15 OB older than this many bars is stale
+input double InpSmcFvgMinAtr      = 0.05;  // Min FVG size x ATR
+input int    InpSmcMaxPerSession  = 2;     // Max trades per SMC setup per session (0 = no cap)
+input int    InpKillzoneMin       = 180;   // Killzone length (min): from London open / from 1h before NY open
+input int    InpOrbWindowMin      = 180;   // ORB setup active this long after the open (min)
+input double InpOrbBodyAtr        = 1.3;   // ORB breakout M5 body >= this x ATR(M5)
+input double InpOteMinLegAtr      = 2.0;   // OTE impulse leg >= this x ATR(M15)
+input double InpEqTolAtr          = 0.10;  // Equal highs/lows tolerance x ATR(M15)
+input int    InpNewsContWinMin    = 90;    // NEWS_CONT window after the release (min)
+input double InpNewsSpikeAtr      = 1.5;   // News spike: first 15 min move >= this x ATR(M15)
+
+input group "=== 17. LEARNING / HIGH PROBABILITY / DAY LOCK ==="
+input int    InpHighProbMinSetups  = 3;    // High probability = this many setups agree on one direction
+input double InpHighProbLotMult    = 5.0;  // High probability lot = base lot x this (1 = off)
+input bool   InpHighProbNoOpp      = true; // High probability only when no setup points the other way
+input bool   InpLrnSession         = true; // Learn each setup's win rate per session (Asia / London / NY)
+input bool   InpLrnRegime          = true; // Learn each setup's win rate per regime (trend / range)
+input int    InpLrnMinTrades       = 15;   // Learning: min trades in that session/regime before judging
+input double InpLrnOffWinPct       = 35.0; // Learning: win rate % below this = setup off there
+input double InpLrnHalfLotWinPct   = 45.0; // Learning: win rate % below this = half lot there
+input bool   InpTrailSelfTune      = true; // Trail self-tune: trail % adapts to what price did after exits
+input double InpTrailTuneMin       = 20.0; // Trail self-tune: min trail %
+input double InpTrailTuneMax       = 45.0; // Trail self-tune: max trail %
+input double InpDailyProfitLockPct = 2.0;  // Day profit lock: no new entries after +X% equity today (0 = off)
+
 // v18.38 Trading Mode switches
 bool ScalpOn()      { return InpEnableScalpEngine && InpTradeMode != TM_SWING_ONLY; }
 bool SwingOn()      { return InpEnableSwingEngine && InpTradeMode != TM_SCALP_ONLY; }
@@ -438,7 +487,7 @@ int         gWickConsensusDir   = 0;
 bool        gWickEma21Confl     = false;
 
 //--- Adaptive Self-Learning Tag Weights ---
-TagStat     gTagStats[20];
+TagStat     gTagStats[TAG_MAX];
 int         gTagStatCount       = 0;
 string      gTopSetupText       = "LEARNING...";
 
@@ -505,7 +554,7 @@ int         gTimerSec = 0;
 bool        gScPartDone = false, gSwPartDone = false; // runner partial booked for the open basket
 double      gScPartBooked = 0.0, gSwPartBooked = 0.0; // v18.40: $ booked by the partial (for setup stats)
 double      gCmpStartBal = 0.0;                       // compounding start balance
-int         gTagProbeDay[20];                         // last day a switched-off setup took its probe trade
+int         gTagProbeDay[TAG_MAX];                         // last day a switched-off setup took its probe trade
 
 //--- v18.37 trend capture state ---
 int         gScCloseDir = 0, gSwCloseDir = 0; // v18.38: basket direction kept across close retries
@@ -554,6 +603,28 @@ double      gMxFunding = 0.0, gMxOiChg = 0.0, gMxLsRatio = 0.0, gMxTaker = 0.0, 
 datetime    gMxCryptoTime = 0;
 int         gMxFng = 0;
 string      gMxFngTxt = "";
+
+//--- v18.42 SMC setup pack, learning & high probability state ---
+struct SmcArm { int dir; int stage; double lvl; datetime exp; };
+struct SmcOrb { int day; double hi; double lo; int brk; datetime brkTime; bool used; datetime openSrv; };
+int      gSmcH1Dir = 0, gSmcM15Dir = 0, gSmcScoreB = 0, gSmcScoreS = 0;
+int      gSmcScB = 0, gSmcScS = 0, gSmcSwB = 0, gSmcSwS = 0;
+string   gSmcScTagB = "", gSmcScTagS = "", gSmcSwTagB = "", gSmcSwTagS = "";
+string   gSmcListB = "", gSmcListS = "";
+SmcArm   gArmSes, gArmSb;
+SmcOrb   gOrbNy, gOrbLdn;
+datetime gMxLastHiT = 0, gNewsUsedT = 0;          // last released high-impact event / last one traded
+int      gScSigB = 0, gScSigS = 0;                 // classic scalp signals on the last scan
+datetime gScSigTime = 0;
+string   gHpText = "";                             // last high-probability decision (HUD)
+int      gCtxW[TAG_MAX][5], gCtxL[TAG_MAX][5];     // wins/losses per setup: 0 Asia 1 London 2 NY 3 trend 4 range
+int      gSesCapKey[TAG_MAX], gSesCapCnt[TAG_MAX]; // trades per setup per session
+int      gScEntSes = -1, gScEntReg = -1, gSwEntSes = -1, gSwEntReg = -1;
+double   gTrailAdj = 0.0;                          // trail self-tune offset (% points)
+int      gTtDir = 0;
+double   gTtPx = 0.0, gTtAtr = 0.0;
+datetime gTtT = 0;
+bool     gDayProfitLocked = false;
 
 //--- Forward Declarations ---
 void   CloseBasketSafe(BasketState &st, string reason);
@@ -1216,6 +1287,12 @@ void SaveCoreStateGV()
    GlobalVariableSet(CoreGvKey("SW_PART"),     gSwPartDone ? 1.0 : 0.0);
    GlobalVariableSet(CoreGvKey("SC_PBK"),      gScPartBooked); // v18.40
    GlobalVariableSet(CoreGvKey("SW_PBK"),      gSwPartBooked);
+   GlobalVariableSet(CoreGvKey("DAY_PLOCK"),   gDayProfitLocked ? 1.0 : 0.0); // v18.42
+   GlobalVariableSet(CoreGvKey("TRL_ADJ"),     gTrailAdj);
+   GlobalVariableSet(CoreGvKey("SC_ESES"),     (double)gScEntSes);
+   GlobalVariableSet(CoreGvKey("SC_EREG"),     (double)gScEntReg);
+   GlobalVariableSet(CoreGvKey("SW_ESES"),     (double)gSwEntSes);
+   GlobalVariableSet(CoreGvKey("SW_EREG"),     (double)gSwEntReg);
 }
 
 void LoadCoreStateGV()
@@ -1239,6 +1316,12 @@ void LoadCoreStateGV()
    if(GlobalVariableCheck(CoreGvKey("SW_PART"))) gSwPartDone = (GlobalVariableGet(CoreGvKey("SW_PART")) > 0.5);
    if(GlobalVariableCheck(CoreGvKey("SC_PBK")))  gScPartBooked = GlobalVariableGet(CoreGvKey("SC_PBK")); // v18.40
    if(GlobalVariableCheck(CoreGvKey("SW_PBK")))  gSwPartBooked = GlobalVariableGet(CoreGvKey("SW_PBK"));
+   if(GlobalVariableCheck(CoreGvKey("DAY_PLOCK"))) gDayProfitLocked = (GlobalVariableGet(CoreGvKey("DAY_PLOCK")) > 0.5); // v18.42
+   if(GlobalVariableCheck(CoreGvKey("TRL_ADJ")))   gTrailAdj = GlobalVariableGet(CoreGvKey("TRL_ADJ"));
+   if(GlobalVariableCheck(CoreGvKey("SC_ESES")))   gScEntSes = (int)MathRound(GlobalVariableGet(CoreGvKey("SC_ESES")));
+   if(GlobalVariableCheck(CoreGvKey("SC_EREG")))   gScEntReg = (int)MathRound(GlobalVariableGet(CoreGvKey("SC_EREG")));
+   if(GlobalVariableCheck(CoreGvKey("SW_ESES")))   gSwEntSes = (int)MathRound(GlobalVariableGet(CoreGvKey("SW_ESES")));
+   if(GlobalVariableCheck(CoreGvKey("SW_EREG")))   gSwEntReg = (int)MathRound(GlobalVariableGet(CoreGvKey("SW_EREG")));
    // v18.36: restore armed trail peaks (an empty basket is reset on the first tick)
    if(GlobalVariableCheck(CoreGvKey("SC_PKPL")) && GlobalVariableGet(CoreGvKey("SC_PKPL")) > 0.0)
    { gScalp.trailArmed = true; gScalp.peakProfit = GlobalVariableGet(CoreGvKey("SC_PKPL")); }
@@ -1341,14 +1424,16 @@ void SaveTagStatGV(int i)
 
 void InitAdaptiveTagWeights()
 {
-   string tags[20] = {
+   string tags[TAG_MAX] = {
       "WK_E21", "WICKTR", "EMA21S", "TK_PULL",
       "CVD", "sPOC", "nPOC", "IMBAL",
       "DOM", "OB_FVG", "BPR", "CRT",
       "TRAP", "PA_PIN", "TL3", "TLB",
-      "BRK_BOOM", "RE_TREND", "MISS_TR", "RUN_PULL"
+      "BRK_BOOM", "RE_TREND", "MISS_TR", "RUN_PULL",
+      "SWP_POI", "SES_SWP", "SLV_BLT", "NY_ORB", "LDN_ORB",          // v18.42 SMC pack
+      "OTE_FIB", "EQL_EQH", "H1C3", "IFVG_M1", "NEWS_CONT"
    };
-   gTagStatCount = 20;
+   gTagStatCount = TAG_MAX;
    for(int i = 0; i < gTagStatCount; i++)
    {
       gTagStats[i].name   = tags[i];
@@ -1356,6 +1441,18 @@ void InitAdaptiveTagWeights()
       gTagStats[i].losses = 0;
       gTagStats[i].weight = 1.0;
       gTagProbeDay[i]     = -1;
+      gSesCapKey[i]       = -1;
+      gSesCapCnt[i]       = 0;
+      for(int c = 0; c < 5; c++)
+      {
+         gCtxW[i][c] = 0;
+         gCtxL[i][c] = 0;
+         if(InpPersistStateGV)
+         {
+            if(GlobalVariableCheck(TagGvKey(i, "C" + IntegerToString(c) + "W"))) gCtxW[i][c] = (int)MathRound(GlobalVariableGet(TagGvKey(i, "C" + IntegerToString(c) + "W")));
+            if(GlobalVariableCheck(TagGvKey(i, "C" + IntegerToString(c) + "L"))) gCtxL[i][c] = (int)MathRound(GlobalVariableGet(TagGvKey(i, "C" + IntegerToString(c) + "L")));
+         }
+      }
       if(InpPersistStateGV)
       {
          if(GlobalVariableCheck(TagGvKey(i, "P"))) gTagProbeDay[i] = (int)MathRound(GlobalVariableGet(TagGvKey(i, "P"))); // v18.40
@@ -1395,6 +1492,134 @@ void MarkTagEntry(string tag)
    if(i < 0) return;
    gTagProbeDay[i] = (int)(TimeCurrent() / 86400);
    if(InpPersistStateGV) GlobalVariableSet(TagGvKey(i, "P"), (double)gTagProbeDay[i]); // v18.40
+}
+
+//+------------------------------------------------------------------+
+//| v18.42 LEARNING: per session / per regime win rate, trail tune   |
+//+------------------------------------------------------------------+
+int    LrnSesIdx()     { return (gCurrentSession == "LONDON") ? 1 : ((gCurrentSession == "NEWYORK") ? 2 : 0); }
+int    LrnRegIdx()     { return (gHmmState == HMM_TRENDING) ? 3 : 4; }
+int    SmcSesKey()     { return (int)(TimeCurrent() / 86400) * 10 + LrnSesIdx(); }
+string LrnCtxName(int c)
+{
+   if(c == 0) return "ASIA";
+   if(c == 1) return "LDN";
+   if(c == 2) return "NY";
+   if(c == 3) return "TREND";
+   return "RANGE";
+}
+
+bool LrnCtxBad(int i, int c, double limPct)
+{
+   int tot = gCtxW[i][c] + gCtxL[i][c];
+   if(tot < InpLrnMinTrades || tot <= 0) return false;
+   return (100.0 * (double)gCtxW[i][c] / (double)tot < limPct);
+}
+
+// true = this setup must not trade now (auto-off, bad in this session/regime, session cap)
+bool LrnBlocked(string tag, string &why)
+{
+   if(IsTagDisabled(tag)) { why = "SETUP OFF " + tag; return true; }
+   int i = TagIndex(tag);
+   if(i < 0) return false;
+   if(InpLrnSession && LrnCtxBad(i, LrnSesIdx(), InpLrnOffWinPct)) { why = "LEARN OFF " + tag + " " + LrnCtxName(LrnSesIdx()); return true; }
+   if(InpLrnRegime  && LrnCtxBad(i, LrnRegIdx(), InpLrnOffWinPct)) { why = "LEARN OFF " + tag + " " + LrnCtxName(LrnRegIdx()); return true; }
+   if(InpSmcMaxPerSession > 0 && i >= 20 && gSesCapKey[i] == SmcSesKey() && gSesCapCnt[i] >= InpSmcMaxPerSession)
+   { why = "SESSION CAP " + tag; return true; }
+   return false;
+}
+
+double LrnLotFactor(string tag)
+{
+   int i = TagIndex(tag);
+   if(i < 0) return 1.0;
+   if(InpLrnSession && LrnCtxBad(i, LrnSesIdx(), InpLrnHalfLotWinPct)) return 0.5;
+   if(InpLrnRegime  && LrnCtxBad(i, LrnRegIdx(), InpLrnHalfLotWinPct)) return 0.5;
+   return 1.0;
+}
+
+void LrnMarkEntry(bool isScalp, string tag)
+{
+   if(isScalp) { gScEntSes = LrnSesIdx(); gScEntReg = LrnRegIdx(); }
+   else        { gSwEntSes = LrnSesIdx(); gSwEntReg = LrnRegIdx(); }
+   int i = TagIndex(tag);
+   if(i >= 0)
+   {
+      int k = SmcSesKey();
+      if(gSesCapKey[i] != k) { gSesCapKey[i] = k; gSesCapCnt[i] = 0; }
+      gSesCapCnt[i]++;
+   }
+   SaveCoreStateGV();
+}
+
+void LrnAddCtx(int i, int c, bool win)
+{
+   if(c < 0 || c > 4) return;
+   if(win) gCtxW[i][c]++; else gCtxL[i][c]++;
+   if(gCtxW[i][c] + gCtxL[i][c] > 100) { gCtxW[i][c] = (gCtxW[i][c] + 1) / 2; gCtxL[i][c] = (gCtxL[i][c] + 1) / 2; }
+   if(InpPersistStateGV)
+   {
+      GlobalVariableSet(TagGvKey(i, "C" + IntegerToString(c) + "W"), (double)gCtxW[i][c]);
+      GlobalVariableSet(TagGvKey(i, "C" + IntegerToString(c) + "L"), (double)gCtxL[i][c]);
+   }
+}
+
+void LrnRecordCtx(bool isScalp, string tag, double netPL)
+{
+   int ses = isScalp ? gScEntSes : gSwEntSes;
+   int reg = isScalp ? gScEntReg : gSwEntReg;
+   if(isScalp) { gScEntSes = -1; gScEntReg = -1; } else { gSwEntSes = -1; gSwEntReg = -1; }
+   SaveCoreStateGV();
+   int i = TagIndex(tag);
+   if(i < 0 || ses < 0) return;
+   LrnAddCtx(i, ses, netPL >= 0.0);
+   LrnAddCtx(i, reg, netPL >= 0.0);
+}
+
+// Trail self-tune: after a normal trail exit, look 60 min later. Price ran on >= 1 ATR = trail was
+// too tight (+2%); price came back >= 1 ATR = trail was right, tighten a little (-1%).
+double LrnTrailRetracePct()
+{
+   if(!InpTrailSelfTune) return InpProfitRetracePct;
+   return MathMax(InpTrailTuneMin, MathMin(InpTrailTuneMax, InpProfitRetracePct + gTrailAdj));
+}
+
+void LrnTrailNote(int dir)
+{
+   if(!InpTrailSelfTune || dir == 0) return;
+   gTtDir = dir;
+   gTtPx  = (dir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_BID) : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   gTtAtr = GetAtrM15();
+   gTtT   = TimeCurrent();
+}
+
+void LrnTrailCheck()
+{
+   if(gTtDir == 0 || TimeCurrent() - gTtT < 3600) return;
+   double px = (gTtDir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_BID) : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   if(gTtAtr > 0.0 && px > 0.0 && gTtPx > 0.0)
+   {
+      double mv = (px - gTtPx) * (double)gTtDir;
+      double old = gTrailAdj;
+      if(mv >= gTtAtr)       gTrailAdj += 2.0;
+      else if(mv <= -gTtAtr) gTrailAdj -= 1.0;
+      gTrailAdj = MathMax(InpTrailTuneMin - InpProfitRetracePct, MathMin(InpTrailTuneMax - InpProfitRetracePct, gTrailAdj));
+      if(gTrailAdj != old)
+      {
+         PrintFormat("TRAIL SELF-TUNE: trail now %.0f%% (after-exit move %.2f ATR)", LrnTrailRetracePct(), mv / gTtAtr);
+         SaveCoreStateGV();
+      }
+   }
+   gTtDir = 0;
+}
+
+// Scales a normalized base lot without applying the DD throttle a second time.
+double ScaleLot(double base, double m)
+{
+   if(base <= 0.0 || MathAbs(m - 1.0) < 1e-9) return base;
+   double mx = MathMin(SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX), InpMaxSingleLot);
+   double v  = FloorLotToStep(MathMin(mx, base * m));
+   return (v > 0.0) ? v : base;
 }
 
 double GetTagWeight(string tag)
@@ -2269,6 +2494,7 @@ void CloseBasketSafe(BasketState &st, string reason)
    SaveCoreStateGV();
    double partBk = st.isScalp ? gScPartBooked : gSwPartBooked; // v18.40: partial profit belongs to this trade
    RecordTagOutcome(st.entryTag, realizedPL + partBk);
+   LrnRecordCtx(st.isScalp, st.entryTag, realizedPL + partBk); // v18.42
    if(st.isScalp) gScPartBooked = 0.0; else gSwPartBooked = 0.0;
    LogTradeJournalCSV(st, reason, realizedPL);
 
@@ -3156,12 +3382,13 @@ void ManageUnlimitedTrendExit(BasketState &st)
       bool wickFlip   = (gWickConsensusDir != 0 && gWickConsensusDir != domDir);
       bool trendFlipped = (kalmanFlip || wickFlip);
 
-      double retracePct = trendFlipped ? InpTightFlipRetracePct : InpProfitRetracePct;
+      double retracePct = trendFlipped ? InpTightFlipRetracePct : LrnTrailRetracePct(); // v18.42 self-tune
       double floorProfit = st.peakProfit * (1.0 - retracePct / 100.0);
       if(floorProfit < 0.50) floorProfit = 0.50;
 
       if(b.netPL <= floorProfit && b.netPL > 0.0)
       {
+         if(!trendFlipped) LrnTrailNote(domDir); // v18.42: judge this exit 60 min later
          CloseBasketSafe(st, trendFlipped ? "FLIP TIGHT PROFIT SL" : "RUNNER TRAIL PROFIT");
          return;
       }
@@ -3614,6 +3841,544 @@ void DetectBreakoutBoom()
    gScalp.statusText = "BRK_BOOM WAIT " + (bestDir > 0 ? "BUY @" : "SELL @") + DoubleToString(gBbEntryPx, _Digits);
 }
 
+//+------------------------------------------------------------------+
+//| v18.42 SMC SETUP PACK (closed bars only, no SL / no TP)          |
+//|  SWP_POI  H1+M15 structure aligned, M15 OB+FVG tapped, M5 CISD   |
+//|  SES_SWP  killzone sweep of Asian (London) / London (NY) range   |
+//|  SLV_BLT  PDH/PDL sweep -> M1 CISD -> M1 FVG tap                 |
+//|  NY_ORB / LDN_ORB  first M15 candle range, M5 displacement       |
+//|           breakout, retest + rejection                           |
+//|  OTE_FIB  0.618-0.786 retrace of the last M15 leg + confirmation |
+//|  EQL_EQH  equal lows/highs swept into an FVG (turtle soup)       |
+//|  H1C3     H1 candle 2 sweeps candle 1 and closes inside, M5 CISD |
+//|  IFVG_M1  M15 OB+FVG tapped, opposite M1 FVG inverted            |
+//|  NEWS_CONT high-impact news spike, first M1 pullback after it    |
+//| Reversal score X/4: V-recovery 80%, CISD, double sweep, volume   |
+//+------------------------------------------------------------------+
+long SmcOffset()
+{
+   datetime sv = TimeCurrent(), gm = TimeGMT();
+   return (long)MathRound((double)(sv - gm) / 900.0) * 900;
+}
+
+bool SmcUsDst(datetime utc)
+{
+   MqlDateTime d;
+   TimeToStruct(utc, d);
+   if(d.mon < 3 || d.mon > 11) return false;
+   if(d.mon > 3 && d.mon < 11) return true;
+   int dow1 = ((d.day_of_week - (d.day - 1)) % 7 + 7) % 7;   // weekday of the 1st
+   int firstSun = 1 + (7 - dow1) % 7;
+   if(d.mon == 3) { int st = firstSun + 7; return (d.day > st || (d.day == st && d.hour >= 7)); }
+   return (d.day < firstSun || (d.day == firstSun && d.hour < 6));
+}
+
+bool SmcUkDst(datetime utc)
+{
+   MqlDateTime d;
+   TimeToStruct(utc, d);
+   if(d.mon < 3 || d.mon > 10) return false;
+   if(d.mon > 3 && d.mon < 10) return true;
+   int dow31 = (d.day_of_week + (31 - d.day)) % 7;            // weekday of the 31st
+   int lastSun = 31 - dow31;
+   if(d.mon == 3) return (d.day > lastSun || (d.day == lastSun && d.hour >= 1));
+   return (d.day < lastSun || (d.day == lastSun && d.hour < 1));
+}
+
+bool SmcIsSwing(ENUM_TIMEFRAMES tf, int i, int n, bool high)
+{
+   if(i - n < 1) return false;
+   double v = high ? iHigh(_Symbol, tf, i) : iLow(_Symbol, tf, i);
+   if(v <= 0.0) return false;
+   for(int k = 1; k <= n; k++)
+   {
+      double a = high ? iHigh(_Symbol, tf, i - k) : iLow(_Symbol, tf, i - k);
+      double b = high ? iHigh(_Symbol, tf, i + k) : iLow(_Symbol, tf, i + k);
+      if(a <= 0.0 || b <= 0.0) return false;
+      if(high  && (a >= v || b > v)) return false;
+      if(!high && (a <= v || b < v)) return false;
+   }
+   return true;
+}
+
+// Latest confirmed swing points, newest first.
+int SmcSwings(ENUM_TIMEFRAMES tf, int look, bool high, double &px[], int &ix[], int maxN)
+{
+   ArrayResize(px, maxN);
+   ArrayResize(ix, maxN);
+   int n = MathMax(1, InpSmcFractal), c = 0;
+   if(iBars(_Symbol, tf) < look + n + 3) return 0;
+   for(int i = n + 1; i <= look && c < maxN; i++)
+      if(SmcIsSwing(tf, i, n, high))
+      {
+         px[c] = high ? iHigh(_Symbol, tf, i) : iLow(_Symbol, tf, i);
+         ix[c] = i;
+         c++;
+      }
+   return c;
+}
+
+// Market structure: body close beyond the last swing = BOS, else HH/HL or LH/LL.
+int SmcStructDir(ENUM_TIMEFRAMES tf)
+{
+   double hp[], lp[];
+   int hi[], li[];
+   int nh = SmcSwings(tf, 80, true, hp, hi, 2);
+   int nl = SmcSwings(tf, 80, false, lp, li, 2);
+   if(nh < 2 || nl < 2) return 0;
+   double c1 = iClose(_Symbol, tf, 1);
+   if(c1 > hp[0]) return 1;
+   if(c1 < lp[0]) return -1;
+   if(hp[0] > hp[1] && lp[0] > lp[1]) return 1;
+   if(hp[0] < hp[1] && lp[0] < lp[1]) return -1;
+   return 0;
+}
+
+// Newest 3-candle FVG in direction d that no close has run through.
+bool SmcFindFvg(ENUM_TIMEFRAMES tf, int d, int look, double &top, double &bot, int &idx)
+{
+   top = 0.0; bot = 0.0; idx = -1;
+   double minGap = CalcFastAtr(tf, 14) * InpSmcFvgMinAtr;
+   if(iBars(_Symbol, tf) < look + 5) return false;
+   for(int i = 1; i <= look; i++)
+   {
+      double t, b;
+      if(d > 0) { b = iHigh(_Symbol, tf, i + 2); t = iLow(_Symbol, tf, i); }
+      else      { b = iHigh(_Symbol, tf, i);     t = iLow(_Symbol, tf, i + 2); }
+      if(b <= 0.0 || t - b <= minGap) continue;
+      bool dead = false;
+      for(int j = 1; j < i; j++)
+      {
+         double cj = iClose(_Symbol, tf, j);
+         if((d > 0 && cj < b) || (d < 0 && cj > t)) { dead = true; break; }
+      }
+      if(dead) continue;
+      top = t; bot = b; idx = i;
+      return true;
+   }
+   return false;
+}
+
+// POI = FVG + the candle before the displacement (any colour, wick included).
+bool SmcPoi(ENUM_TIMEFRAMES tf, int d, double &pTop, double &pBot, int &age)
+{
+   double ft, fb;
+   int i;
+   pTop = 0.0; pBot = 0.0; age = 0;
+   if(!SmcFindFvg(tf, d, InpSmcPoiBars, ft, fb, i)) return false;
+   if(d > 0) { pTop = ft; pBot = MathMin(fb, iLow(_Symbol, tf, i + 2)); }
+   else      { pTop = MathMax(ft, iHigh(_Symbol, tf, i + 2)); pBot = fb; }
+   for(int j = 1; j < i; j++)
+   {
+      double cj = iClose(_Symbol, tf, j);
+      if((d > 0 && cj < pBot) || (d < 0 && cj > pTop)) return false;  // closed through the distal edge
+   }
+   age = i;
+   return (pTop > pBot);
+}
+
+bool SmcTappedAny(ENUM_TIMEFRAMES tf, int d, double pTop, double pBot, int bars)
+{
+   for(int k = 1; k <= bars; k++)
+   {
+      double l = iLow(_Symbol, tf, k), h = iHigh(_Symbol, tf, k), c = iClose(_Symbol, tf, k);
+      if(d > 0 && l <= pTop && c >= pBot) return true;
+      if(d < 0 && h >= pBot && c <= pTop) return true;
+   }
+   return false;
+}
+
+bool SmcPdOk(ENUM_TIMEFRAMES tf, int d, double px)
+{
+   if(!InpSmcUsePD) return true;
+   int hI = iHighest(_Symbol, tf, MODE_HIGH, 60, 1), lI = iLowest(_Symbol, tf, MODE_LOW, 60, 1);
+   if(hI < 0 || lI < 0) return true;
+   double eq = (iHigh(_Symbol, tf, hI) + iLow(_Symbol, tf, lI)) / 2.0;
+   return (d > 0) ? (px < eq) : (px > eq);
+}
+
+bool SmcOppCandle(ENUM_TIMEFRAMES tf, int i, int d)
+{
+   double c = iClose(_Symbol, tf, i), o = iOpen(_Symbol, tf, i);
+   return (d > 0) ? (c < o) : (c > o);
+}
+
+// CISD: bar 1 closes beyond the open of the FIRST candle of the opposite delivery run.
+bool SmcCisd(ENUM_TIMEFRAMES tf, int d)
+{
+   double c1 = iClose(_Symbol, tf, 1), o1 = iOpen(_Symbol, tf, 1);
+   if((d > 0 && c1 <= o1) || (d < 0 && c1 >= o1)) return false;
+   int j = 2;
+   while(j <= 4 && !SmcOppCandle(tf, j, d)) j++;
+   if(j > 4) return false;
+   int k = j;
+   while(k < 15 && SmcOppCandle(tf, k + 1, d)) k++;
+   double ref = iOpen(_Symbol, tf, k);
+   return (d > 0) ? (c1 > ref) : (c1 < ref);
+}
+
+// Wick sweep (take the level, close back) or one close beyond then close back.
+bool SmcSweptAt(ENUM_TIMEFRAMES tf, int i, int d, double lvl)
+{
+   if(lvl <= 0.0) return false;
+   double l = iLow(_Symbol, tf, i), h = iHigh(_Symbol, tf, i);
+   double c = iClose(_Symbol, tf, i), cp = iClose(_Symbol, tf, i + 1);
+   if(d > 0) return ((l < lvl && c > lvl) || (cp < lvl && c > lvl));
+   return ((h > lvl && c < lvl) || (cp > lvl && c < lvl));
+}
+
+// 4-layer reversal score for direction d on tf.
+int SmcRevScore(ENUM_TIMEFRAMES tf, int d)
+{
+   int look = 12, sc = 0;
+   if(iBars(_Symbol, tf) < 40) return 0;
+   int e = (d > 0) ? iLowest(_Symbol, tf, MODE_LOW, look, 1) : iHighest(_Symbol, tf, MODE_HIGH, look, 1);
+   if(e < 1) return 0;
+   double ext = (d > 0) ? iLow(_Symbol, tf, e) : iHigh(_Symbol, tf, e);
+   int o = (d > 0) ? iHighest(_Symbol, tf, MODE_HIGH, 8, e) : iLowest(_Symbol, tf, MODE_LOW, 8, e);
+   double org = (o >= 0) ? ((d > 0) ? iHigh(_Symbol, tf, o) : iLow(_Symbol, tf, o)) : 0.0;
+   double c1 = iClose(_Symbol, tf, 1);
+   if(org > 0.0 && MathAbs(org - ext) > 0.0 && (c1 - ext) * (double)d / MathAbs(org - ext) >= 0.80) sc++;  // 1 V-recovery
+   if(SmcCisd(tf, d)) sc++;                                                                             // 2 CISD
+   int sw = 0;                                                                                         // 3 double sweep
+   for(int k = 1; k <= look; k++)
+   {
+      int r = (d > 0) ? iLowest(_Symbol, tf, MODE_LOW, 10, k + 1) : iHighest(_Symbol, tf, MODE_HIGH, 10, k + 1);
+      if(r < 0) continue;
+      double lv = (d > 0) ? iLow(_Symbol, tf, r) : iHigh(_Symbol, tf, r);
+      double xk = (d > 0) ? iLow(_Symbol, tf, k) : iHigh(_Symbol, tf, k);
+      double ck = iClose(_Symbol, tf, k);
+      if((d > 0 && xk < lv && ck > lv) || (d < 0 && xk > lv && ck < lv)) sw++;
+   }
+   if(sw >= 2) sc++;
+   double av = 0.0;                                                                                    // 4 volume spike
+   for(int k = 2; k <= 21; k++) av += (double)iVolume(_Symbol, tf, k);
+   av /= 20.0;
+   if(av > 0.0 && ((double)iVolume(_Symbol, tf, e) >= 1.5 * av || (double)iVolume(_Symbol, tf, 1) >= 1.5 * av)) sc++;
+   return sc;
+}
+
+bool SmcRangeHL(datetime fromSrv, datetime toSrv, double &hi, double &lo)
+{
+   hi = 0.0; lo = 0.0;
+   for(int i = 1; i < 300; i++)
+   {
+      datetime t = iTime(_Symbol, PERIOD_M15, i);
+      if(t == 0 || t < fromSrv) break;
+      if(t >= toSrv) continue;
+      double h = iHigh(_Symbol, PERIOD_M15, i), l = iLow(_Symbol, PERIOD_M15, i);
+      if(hi == 0.0 || h > hi) hi = h;
+      if(lo == 0.0 || l < lo) lo = l;
+   }
+   return (lo > 0.0 && hi > lo);
+}
+
+bool IsSmcTag(string tag)
+{
+   return (tag == "SWP_POI" || tag == "SES_SWP" || tag == "SLV_BLT" || tag == "NY_ORB" || tag == "LDN_ORB" ||
+           tag == "OTE_FIB" || tag == "EQL_EQH" || tag == "H1C3" || tag == "IFVG_M1" || tag == "NEWS_CONT");
+}
+
+void SmcVote(bool swingClass, int d, string t)
+{
+   if(d == 0) return;
+   string why = "";
+   if(LrnBlocked(t, why)) { NoteBlock(why); return; }
+   if(swingClass)
+   {
+      if(d > 0) { gSmcSwB++; if(gSmcSwTagB == "") gSmcSwTagB = t; }
+      else      { gSmcSwS++; if(gSmcSwTagS == "") gSmcSwTagS = t; }
+   }
+   else
+   {
+      if(d > 0) { gSmcScB++; if(gSmcScTagB == "") gSmcScTagB = t; }
+      else      { gSmcScS++; if(gSmcScTagS == "") gSmcScTagS = t; }
+   }
+   if(d > 0) gSmcListB += (gSmcListB == "" ? "" : ",") + t;
+   else      gSmcListS += (gSmcListS == "" ? "" : ",") + t;
+}
+
+void SmcDrawLevel(string nm, double px, color clr, string tip)
+{
+   if(px <= 0.0) return;
+   string n = gPrefix + nm;
+   if(ObjectFind(0, n) < 0) ObjectCreate(0, n, OBJ_HLINE, 0, 0, px);
+   ObjectSetDouble(0, n, OBJPROP_PRICE, px);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, clr);
+   ObjectSetInteger(0, n, OBJPROP_STYLE, STYLE_DOT);
+   ObjectSetString(0, n, OBJPROP_TOOLTIP, tip);
+}
+
+// Opening range: first M15 candle after the open, M5 displacement breakout, then retest + rejection.
+void SmcOrbStep(SmcOrb &o, datetime openUtc, long off, string tag)
+{
+   datetime nowUtc = TimeCurrent() - (datetime)off;
+   int day = (int)(openUtc / 86400);
+   if(o.day != day)
+   {
+      o.day = day; o.hi = 0.0; o.lo = 0.0; o.brk = 0; o.brkTime = 0; o.used = false;
+      o.openSrv = openUtc + (datetime)off;
+   }
+   if(o.used || nowUtc < openUtc + 900 || nowUtc > openUtc + InpOrbWindowMin * 60) return;
+   if(o.hi <= 0.0)
+   {
+      int sh = iBarShift(_Symbol, PERIOD_M15, o.openSrv, true);
+      if(sh < 1) { o.used = true; return; }
+      o.hi = iHigh(_Symbol, PERIOD_M15, sh);
+      o.lo = iLow(_Symbol, PERIOD_M15, sh);
+      SmcDrawLevel(tag + "_H", o.hi, clrDodgerBlue, tag + " high");
+      SmcDrawLevel(tag + "_L", o.lo, clrDodgerBlue, tag + " low");
+   }
+   double atr5 = CalcFastAtr(PERIOD_M5, 14);
+   if(atr5 <= 0.0) return;
+   datetime t1 = iTime(_Symbol, PERIOD_M5, 1);
+   if(t1 < o.openSrv + 900) return;
+   double o1 = iOpen(_Symbol, PERIOD_M5, 1), c1 = iClose(_Symbol, PERIOD_M5, 1);
+   double h1 = iHigh(_Symbol, PERIOD_M5, 1), l1 = iLow(_Symbol, PERIOD_M5, 1);
+   if(o.brk == 0)
+   {
+      if(c1 > o.hi && c1 - o1 >= InpOrbBodyAtr * atr5)      { o.brk = 1;  o.brkTime = t1; }
+      else if(c1 < o.lo && o1 - c1 >= InpOrbBodyAtr * atr5) { o.brk = -1; o.brkTime = t1; }
+      return;
+   }
+   if(t1 <= o.brkTime) return;
+   if(o.brk > 0)
+   {
+      if(c1 < o.lo) { o.used = true; return; }                       // breakout failed
+      if(l1 <= o.hi + 0.15 * atr5 && c1 > o.hi && c1 > o1) SmcVote(false, 1, tag);
+   }
+   else
+   {
+      if(c1 > o.hi) { o.used = true; return; }
+      if(h1 >= o.lo - 0.15 * atr5 && c1 < o.lo && c1 < o1) SmcVote(false, -1, tag);
+   }
+}
+
+void SmcScanAll()
+{
+   gSmcScB = 0; gSmcScS = 0; gSmcSwB = 0; gSmcSwS = 0;
+   gSmcScTagB = ""; gSmcScTagS = ""; gSmcSwTagB = ""; gSmcSwTagS = "";
+   gSmcListB = ""; gSmcListS = "";
+   if(!InpUseSmcPack) return;
+   if(iBars(_Symbol, PERIOD_H1) < 120 || iBars(_Symbol, PERIOD_M15) < 150 ||
+      iBars(_Symbol, PERIOD_M5) < 150 || iBars(_Symbol, PERIOD_M1) < 100) return;
+
+   gSmcH1Dir  = SmcStructDir(PERIOD_H1);
+   gSmcM15Dir = SmcStructDir(PERIOD_M15);
+   gSmcScoreB = SmcRevScore(PERIOD_M5, 1);
+   gSmcScoreS = SmcRevScore(PERIOD_M5, -1);
+
+   long     off     = SmcOffset();
+   datetime nowUtc  = TimeCurrent() - (datetime)off;
+   datetime day0    = (datetime)(((long)nowUtc / 86400) * 86400);
+   datetime ldnOpen = day0 + (SmcUkDst(nowUtc) ? 7 : 8) * 3600;
+   datetime nyOpen  = day0 + (SmcUsDst(nowUtc) ? 13 : 14) * 3600 + 1800;   // 9:30 New York
+   bool inLdnKz = (nowUtc >= ldnOpen && nowUtc < ldnOpen + InpKillzoneMin * 60);
+   bool inNyKz  = (nowUtc >= nyOpen - 3600 && nowUtc < nyOpen - 3600 + InpKillzoneMin * 60);
+   bool inLdnNy = (nowUtc >= ldnOpen && nowUtc < nyOpen + 4 * 3600);
+   double c5    = iClose(_Symbol, PERIOD_M5, 1);
+   double atr15 = GetAtrM15();
+
+   // 1) SWP_POI (swing class)
+   if(InpSmcSwpPoi)
+      for(int d = 1; d >= -1; d -= 2)
+      {
+         if(InpSmcNeedHtfAlign && (gSmcH1Dir != d || gSmcM15Dir != d)) continue;
+         double pt, pb;
+         int age;
+         if(!SmcPoi(PERIOD_M15, d, pt, pb, age) || age > InpSmcObMaxAge) continue;
+         if(!SmcTappedAny(PERIOD_M5, d, pt, pb, 3) || !SmcPdOk(PERIOD_M15, d, c5)) continue;
+         int sc = (d > 0) ? gSmcScoreB : gSmcScoreS;
+         if(SmcCisd(PERIOD_M5, d) && sc >= InpSmcMinScore) SmcVote(true, d, "SWP_POI");
+      }
+
+   // 2) SES_SWP: London killzone sweeps the Asian range, NY killzone sweeps the London range
+   if(gArmSes.dir != 0 && TimeCurrent() > gArmSes.exp) gArmSes.dir = 0;
+   if(InpSmcSesSweep)
+   {
+      double rh = 0.0, rl = 0.0;
+      if(inLdnKz) { rh = gAsianHigh; rl = gAsianLow; }
+      else if(inNyKz) SmcRangeHL(ldnOpen + (datetime)off, nyOpen - 3600 + (datetime)off, rh, rl);
+      if(rh > rl && rl > 0.0)
+      {
+         if(SmcSweptAt(PERIOD_M5, 1, -1, rh))     { gArmSes.dir = -1; gArmSes.lvl = rh; gArmSes.exp = TimeCurrent() + 45 * 60; }
+         else if(SmcSweptAt(PERIOD_M5, 1, 1, rl)) { gArmSes.dir = 1;  gArmSes.lvl = rl; gArmSes.exp = TimeCurrent() + 45 * 60; }
+      }
+      if(gArmSes.dir != 0)
+      {
+         int ad = gArmSes.dir;
+         int sc = (ad > 0) ? gSmcScoreB : gSmcScoreS;
+         if(SmcCisd(PERIOD_M5, ad) && sc >= InpSmcMinScore && (!InpSmcSesNeedH1 || gSmcH1Dir == ad))
+            SmcVote(false, ad, "SES_SWP");
+      }
+   }
+
+   // 3) SLV_BLT: PDH/PDL sweep in London/NY -> M1 CISD -> pullback into the M1 FVG
+   if(gArmSb.dir != 0 && TimeCurrent() > gArmSb.exp) gArmSb.dir = 0;
+   if(InpSmcSilverBullet && gPrevDayHigh > gPrevDayLow && gPrevDayLow > 0.0)
+   {
+      if(inLdnNy)
+      {
+         if(gArmSb.dir != -1 && SmcSweptAt(PERIOD_M5, 1, -1, gPrevDayHigh))     { gArmSb.dir = -1; gArmSb.stage = 0; gArmSb.lvl = gPrevDayHigh; gArmSb.exp = TimeCurrent() + 60 * 60; }
+         else if(gArmSb.dir != 1 && SmcSweptAt(PERIOD_M5, 1, 1, gPrevDayLow))  { gArmSb.dir = 1;  gArmSb.stage = 0; gArmSb.lvl = gPrevDayLow;  gArmSb.exp = TimeCurrent() + 60 * 60; }
+      }
+      if(gArmSb.dir != 0)
+      {
+         int bd = gArmSb.dir;
+         if(gArmSb.stage == 0 && SmcCisd(PERIOD_M1, bd)) gArmSb.stage = 1;
+         else if(gArmSb.stage == 1)
+         {
+            double ft, fb;
+            int fi;
+            double o1 = iOpen(_Symbol, PERIOD_M1, 1), c1 = iClose(_Symbol, PERIOD_M1, 1);
+            if(SmcFindFvg(PERIOD_M1, bd, 12, ft, fb, fi) && fi >= 2 && SmcTappedAny(PERIOD_M1, bd, ft, fb, 1) &&
+               ((bd > 0 && c1 > o1) || (bd < 0 && c1 < o1)))
+               SmcVote(false, bd, "SLV_BLT");
+         }
+      }
+   }
+
+   // 4) Opening range breakouts
+   if(InpSmcNyOrb)  SmcOrbStep(gOrbNy,  nyOpen,  off, "NY_ORB");
+   if(InpSmcLdnOrb) SmcOrbStep(gOrbLdn, ldnOpen, off, "LDN_ORB");
+
+   // 5) OTE_FIB (swing class): 0.618-0.786 of the last M15 impulse leg
+   if(InpSmcOte && atr15 > 0.0)
+   {
+      double hp[], lp[];
+      int hi[], li[];
+      int nh = SmcSwings(PERIOD_M15, 80, true, hp, hi, 1);
+      int nl = SmcSwings(PERIOD_M15, 80, false, lp, li, 1);
+      if(nh > 0 && nl > 0)
+      {
+         double leg = hp[0] - lp[0];
+         int od = (li[0] > hi[0]) ? 1 : -1;          // low older than high = up leg
+         if(leg >= InpOteMinLegAtr * atr15 && gSmcH1Dir != -od)
+         {
+            double zTop = (od > 0) ? hp[0] - 0.618 * leg : lp[0] + 0.786 * leg;
+            double zBot = (od > 0) ? hp[0] - 0.786 * leg : lp[0] + 0.618 * leg;
+            double o1 = iOpen(_Symbol, PERIOD_M5, 1), c1 = iClose(_Symbol, PERIOD_M5, 1);
+            double h1 = iHigh(_Symbol, PERIOD_M5, 1), l1 = iLow(_Symbol, PERIOD_M5, 1);
+            double o2 = iOpen(_Symbol, PERIOD_M5, 2), c2 = iClose(_Symbol, PERIOD_M5, 2);
+            double body = MathAbs(c1 - o1);
+            bool inZone = (od > 0) ? (l1 <= zTop && c1 >= zBot) : (h1 >= zBot && c1 <= zTop);
+            bool engulf = (od > 0) ? (c1 > o1 && c2 < o2 && c1 >= o2 && o1 <= c2) : (c1 < o1 && c2 > o2 && c1 <= o2 && o1 >= c2);
+            bool rej    = (od > 0) ? (c1 > o1 && MathMin(o1, c1) - l1 >= 2.0 * body) : (c1 < o1 && h1 - MathMax(o1, c1) >= 2.0 * body);
+            bool lost   = (od > 0) ? (l1 < lp[0]) : (h1 > hp[0]);
+            if(inZone && !lost && (engulf || rej)) SmcVote(true, od, "OTE_FIB");
+         }
+      }
+   }
+
+   // 6) EQL_EQH: equal lows (highs) swept into an FVG right below (above), with the H1 trend
+   if(InpSmcEqTrap && atr15 > 0.0)
+   {
+      double hp[], lp[];
+      int hi[], li[];
+      int nh = SmcSwings(PERIOD_M15, 60, true, hp, hi, 6);
+      int nl = SmcSwings(PERIOD_M15, 60, false, lp, li, 6);
+      for(int d = 1; d >= -1; d -= 2)
+      {
+         if(gSmcH1Dir != d) continue;
+         double lvl = 0.0;
+         int cnt = (d > 0) ? nl : nh;
+         for(int a = 0; a < cnt && lvl <= 0.0; a++)
+            for(int b = a + 1; b < cnt; b++)
+            {
+               double pa = (d > 0) ? lp[a] : hp[a], pb = (d > 0) ? lp[b] : hp[b];
+               if(MathAbs(pa - pb) <= InpEqTolAtr * atr15) { lvl = (d > 0) ? MathMin(pa, pb) : MathMax(pa, pb); break; }
+            }
+         if(lvl <= 0.0 || !SmcSweptAt(PERIOD_M5, 1, d, lvl)) continue;
+         double ft, fb;
+         int fi;
+         if(!SmcFindFvg(PERIOD_M5, d, 30, ft, fb, fi)) continue;
+         bool nearLvl = (d > 0) ? (ft <= lvl + 0.2 * atr15 && ft >= lvl - atr15) : (fb >= lvl - 0.2 * atr15 && fb <= lvl + atr15);
+         bool tap     = (d > 0) ? (iLow(_Symbol, PERIOD_M5, 1) <= ft) : (iHigh(_Symbol, PERIOD_M5, 1) >= fb);
+         if(nearLvl && tap) SmcVote(false, d, "EQL_EQH");
+      }
+   }
+
+   // 7) H1C3 (swing class): H1 candle 2 sweeps candle 1 and closes inside, M5 CISD in candle 3
+   if(InpSmcH1Crt)
+   {
+      double hA = iHigh(_Symbol, PERIOD_H1, 2), lA = iLow(_Symbol, PERIOD_H1, 2);
+      double hB = iHigh(_Symbol, PERIOD_H1, 1), lB = iLow(_Symbol, PERIOD_H1, 1);
+      double oB = iOpen(_Symbol, PERIOD_H1, 1), cB = iClose(_Symbol, PERIOD_H1, 1);
+      bool inside = (oB <= hA && oB >= lA && cB <= hA && cB >= lA);
+      int cd = 0;
+      if(inside && lB < lA && hB <= hA) cd = 1;
+      else if(inside && hB > hA && lB >= lA) cd = -1;
+      if(cd != 0 && iTime(_Symbol, PERIOD_M5, 1) >= iTime(_Symbol, PERIOD_H1, 0) && gSmcH1Dir != -cd && SmcCisd(PERIOD_M5, cd))
+         SmcVote(true, cd, "H1C3");
+   }
+
+   // 8) IFVG_M1: M15 OB+FVG tapped, then an opposite M1 FVG is closed through (inversion)
+   if(InpSmcIfvg)
+      for(int d = 1; d >= -1; d -= 2)
+      {
+         if(gSmcM15Dir != d) continue;
+         double pt, pb;
+         int age;
+         if(!SmcPoi(PERIOD_M15, d, pt, pb, age) || age > InpSmcObMaxAge) continue;
+         if(!SmcTappedAny(PERIOD_M1, d, pt, pb, 15)) continue;
+         double c1 = iClose(_Symbol, PERIOD_M1, 1), c2 = iClose(_Symbol, PERIOD_M1, 2);
+         for(int i = 2; i <= 20; i++)
+         {
+            if(d > 0)
+            {
+               double gTop = iLow(_Symbol, PERIOD_M1, i + 2), gBot = iHigh(_Symbol, PERIOD_M1, i);   // bearish FVG
+               if(gTop > gBot && c1 > gTop && c2 <= gTop) { SmcVote(false, d, "IFVG_M1"); break; }
+            }
+            else
+            {
+               double gTop = iLow(_Symbol, PERIOD_M1, i), gBot = iHigh(_Symbol, PERIOD_M1, i + 2);   // bullish FVG
+               if(gTop > gBot && c1 < gBot && c2 >= gBot) { SmcVote(false, d, "IFVG_M1"); break; }
+            }
+         }
+      }
+
+   // 9) NEWS_CONT: after the blackout, first M1 pullback in the direction of the news spike
+   if(InpSmcNewsCont && gMxLastHiT > 0 && gNewsUsedT != gMxLastHiT && atr15 > 0.0)
+   {
+      datetime nt = gMxLastHiT, now = TimeCurrent();
+      if(now >= nt + MX_NEWS_AFTER_MIN * 60 && now <= nt + InpNewsContWinMin * 60)
+      {
+         int s0 = iBarShift(_Symbol, PERIOD_M5, nt, false);
+         if(s0 >= 3)
+         {
+            double mv = iClose(_Symbol, PERIOD_M5, s0 - 2) - iOpen(_Symbol, PERIOD_M5, s0);
+            int nd = (mv >= InpNewsSpikeAtr * atr15) ? 1 : ((mv <= -InpNewsSpikeAtr * atr15) ? -1 : 0);
+            if(nd != 0 && TrendPullbackOk(PERIOD_M1, nd)) SmcVote(false, nd, "NEWS_CONT");
+         }
+      }
+   }
+}
+
+// After an SMC entry: consume the one-shot setups.
+void SmcOnEntry(string tag)
+{
+   if(tag == "SES_SWP")   gArmSes.dir = 0;
+   if(tag == "SLV_BLT")   gArmSb.dir = 0;
+   if(tag == "NY_ORB")    gOrbNy.used = true;
+   if(tag == "LDN_ORB")   gOrbLdn.used = true;
+   if(tag == "NEWS_CONT") gNewsUsedT = gMxLastHiT;
+}
+
+// Vote helper for the entry engines.
+void EngVote(int d, string t, int &vB, int &vS, string &tB, string &tS)
+{
+   if(d == 0 || t == "") return;
+   string why = "";
+   if(LrnBlocked(t, why)) { NoteBlock(why); return; }
+   if(d > 0) { vB++; if(tB == "") tB = t; }
+   else      { vS++; if(tS == "") tS = t; }
+}
+
+bool BayesAgrees(int dir)
+{
+   return ((dir > 0) ? gLastBayesBuy : gLastBayesSell) >= InpSwingBayesThreshold;
+}
+
 void ExecuteScalpEntry()
 {
    if(!ScalpOn() || gTradingPaused) return;
@@ -3629,38 +4394,36 @@ void ExecuteScalpEntry()
    if(gScalp.lastEntryTime >= iTime(_Symbol, PERIOD_M1, 0)) return; // v18.30: one scalp per M1 bar
    if(gHmmState == HMM_PANIC) { NoteBlock("HMM PANIC"); return; }
    if(IsFridayGuardWindow()) { NoteBlock("FRIDAY GUARD"); return; } // v18.30
+   if(gDayProfitLocked) { gScalp.statusText = "DAY PROFIT LOCK"; NoteBlock("DAY PROFIT LOCK"); return; } // v18.42
 
-   int    dir = 0;
-   string tag = "";
+   // v18.42: every setup votes. Any setup can open a trade; the side with more setups wins.
+   int    vB = 0, vS = 0;
+   string tB = "", tS = "";
 
    // Priority 0 (v18.33): BRK_BOOM pullback fill
-   bool bbEntry = false;
    if(gBbDir != 0 && TimeCurrent() <= gBbExpiry)
    {
       double bq = SymbolInfoDouble(_Symbol, SYMBOL_BID), aq = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-      if(gBbDir > 0 && aq <= gBbEntryPx && bq > gBbLevel)      { dir = 1;  tag = "BRK_BOOM"; bbEntry = true; }
-      else if(gBbDir < 0 && bq >= gBbEntryPx && aq < gBbLevel) { dir = -1; tag = "BRK_BOOM"; bbEntry = true; }
+      if(gBbDir > 0 && aq <= gBbEntryPx && bq > gBbLevel)      EngVote(1,  "BRK_BOOM", vB, vS, tB, tS);
+      else if(gBbDir < 0 && bq >= gBbEntryPx && aq < gBbLevel) EngVote(-1, "BRK_BOOM", vB, vS, tB, tS);
    }
 
    // Priority 1: Multi-TF Wick-Range + EMA21 Sniper Confluence
-   if(dir == 0 && InpUseWickRangeTrend && gWickConsensusDir != 0 && (gWickTfDir[0] == gWickConsensusDir || gWickTfDir[2] == gWickConsensusDir))
-   {
-      dir = gWickConsensusDir;
-      tag = gWickEma21Confl ? "WK_E21" : "WICKTR";
-   }
+   if(InpUseWickRangeTrend && gWickConsensusDir != 0 && (gWickTfDir[0] == gWickConsensusDir || gWickTfDir[2] == gWickConsensusDir))
+      EngVote(gWickConsensusDir, gWickEma21Confl ? "WK_E21" : "WICKTR", vB, vS, tB, tS);
 
    // Priority 2: EMA21 Near + Clean Structure Bounce (M1 / M3 / M5) aligned with 10-TF Matrix
-   if(dir == 0 && InpUseEma21Scalp)
+   if(InpUseEma21Scalp)
    {
       int e1 = CheckEma21StructureBounce(PERIOD_M1);
       int e5 = CheckEma21StructureBounce(PERIOD_M5);
       int sig = (e5 != 0) ? e5 : e1;
-      if(sig > 0 && gMtfBullCount >= 6)      { dir = 1;  tag = "EMA21S"; }
-      else if(sig < 0 && gMtfBearCount >= 6) { dir = -1; tag = "EMA21S"; }
+      if(sig > 0 && gMtfBullCount >= 6)      EngVote(1,  "EMA21S", vB, vS, tB, tS);
+      else if(sig < 0 && gMtfBearCount >= 6) EngVote(-1, "EMA21S", vB, vS, tB, tS);
    }
 
    // Priority 3: Trend Killer M1 Pullback (EMA9 / EMA21 + RSI)
-   if(dir == 0 && !gEquityThrottled && gHmmState == HMM_TRENDING) // v18.33: trend only
+   if(!gEquityThrottled && gHmmState == HMM_TRENDING) // v18.33: trend only
    {
       double e9  = CalcFastEma(PERIOD_M1, 9, 1);
       double e21 = CalcFastEma(PERIOD_M1, 21, 1);
@@ -3673,9 +4436,9 @@ void ExecuteScalpEntry()
       bool   near21 = (atr1 <= 0.0 || MathAbs(c1 - e21) <= atr1 * SCALP_PULL_MAX_ATR);
 
       if(near21 && m5e9 > m5e21 && e9 > e21 && c1 > e9 && c1 > o1 && rsi >= 48.0 && rsi <= 68.0 && gMtfBullCount >= 6)
-      { dir = 1; tag = "TK_PULL"; }
+         EngVote(1, "TK_PULL", vB, vS, tB, tS);
       else if(near21 && m5e9 < m5e21 && e9 < e21 && c1 < e9 && c1 < o1 && rsi <= 52.0 && rsi >= 32.0 && gMtfBearCount >= 6)
-      { dir = -1; tag = "TK_PULL"; }
+         EngVote(-1, "TK_PULL", vB, vS, tB, tS);
    }
 
    // Priority 4 (v18.37): follow the strong swing runner / re-enter a trend after a profitable scalp
@@ -3688,26 +4451,44 @@ void ExecuteScalpEntry()
    }
    if(gScReDir != 0 && TimeCurrent() > gScReExp) gScReDir = 0;
    if(gMissDir != 0 && TimeCurrent() > gMissExp) gMissDir = 0;
-   if(dir == 0)
    {
       int pd = (runDir != 0) ? runDir : ((gScReDir != 0 && StrongTrendDir() == gScReDir) ? gScReDir : 0);
       if(pd != 0 && MtfInDir(pd) >= 6 && TrendPullbackOk(PERIOD_M1, pd))
-      {
-         dir = pd;
-         tag = (runDir != 0) ? "RUN_PULL" : "RE_TREND";
-      }
+         EngVote(pd, (runDir != 0) ? "RUN_PULL" : "RE_TREND", vB, vS, tB, tS);
       // v18.38: with the swing engine off, the missed-move catcher enters as a scalp
-      else if(!SwingOn() && gMissDir != 0 && gHmmState == HMM_TRENDING &&
-              MtfInDir(gMissDir) >= MISS_MIN_MTF && TrendPullbackOk(PERIOD_M1, gMissDir))
-      {
-         dir = gMissDir;
-         tag = "MISS_TR";
-      }
+      if(!SwingOn() && gMissDir != 0 && gHmmState == HMM_TRENDING &&
+         MtfInDir(gMissDir) >= MISS_MIN_MTF && TrendPullbackOk(PERIOD_M1, gMissDir))
+         EngVote(gMissDir, "MISS_TR", vB, vS, tB, tS);
    }
-   bool trendEntry = (tag == "RUN_PULL" || tag == "RE_TREND" || tag == "MISS_TR");
+   gScSigB = vB; gScSigS = vS; gScSigTime = TimeCurrent();
 
+   // v18.42 SMC pack votes (scan runs on each new M1 bar); swing-class setups join when the swing engine is off
+   vB += gSmcScB; vS += gSmcScS;
+   if(tB == "") tB = gSmcScTagB;
+   if(tS == "") tS = gSmcScTagS;
+   if(!SwingOn())
+   {
+      vB += gSmcSwB; vS += gSmcSwS;
+      if(tB == "") tB = gSmcSwTagB;
+      if(tS == "") tS = gSmcSwTagS;
+   }
+
+   int dir = 0;
+   if(vB > vS) dir = 1;
+   else if(vS > vB) dir = -1;
+   else if(vB > 0) { gScalp.statusText = "SETUPS CONFLICT " + IntegerToString(vB) + "/" + IntegerToString(vS); NoteBlock("SETUPS CONFLICT"); return; }
    if(dir == 0) return;
-   if(IsTagDisabled(tag)) { gScalp.statusText = "SETUP OFF: " + tag; NoteBlock("SETUP OFF " + tag); return; } // v18.39
+   string tag = (dir > 0) ? tB : tS;
+   if(tag == "") return;
+   bool bbEntry    = (tag == "BRK_BOOM");
+   bool trendEntry = (tag == "RUN_PULL" || tag == "RE_TREND" || tag == "MISS_TR");
+   bool smcEntry   = IsSmcTag(tag);
+   // High probability: many setups agree (classic + SMC both engines + Bayes)
+   int votesIn  = (dir > 0) ? vB : vS;
+   int votesOpp = (dir > 0) ? vS : vB;
+   int hpCount  = votesIn + (SwingOn() ? ((dir > 0) ? gSmcSwB : gSmcSwS) : 0) + (BayesAgrees(dir) ? 1 : 0);
+   int hpOpp    = votesOpp + (SwingOn() ? ((dir > 0) ? gSmcSwS : gSmcSwB) : 0);
+   bool hp = (InpHighProbLotMult > 1.0 && hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0));
    // v18.37: while a strong swing runner is open, no scalp against it
    if(runDir != 0 && dir == -runDir) { gScalp.statusText = "NO SCALP VS SWING RUNNER"; return; }
    // v18.30: never open a scalp when the 10-TF trend is already against it
@@ -3717,12 +4498,12 @@ void ExecuteScalpEntry()
    // Live Volume, VWAP, Tick Tape & L2 DOM Protection Filters
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   if(!bbEntry && InpVwapScalpFilter && gSessionVwap > 0.0)
+   if(!bbEntry && !smcEntry && InpVwapScalpFilter && gSessionVwap > 0.0)
    {
       if(dir > 0 && bid < gSessionVwap) { NoteBlock("SCALP VWAP"); return; }
       if(dir < 0 && ask > gSessionVwap) { NoteBlock("SCALP VWAP"); return; }
    }
-   if(!bbEntry && InpUseTickTapeFilter && gTickCount >= 20)
+   if(!bbEntry && !smcEntry && InpUseTickTapeFilter && gTickCount >= 20)
    {
       if(dir > 0 && gTapeBuyPct < 42.0) { NoteBlock("SCALP TAPE"); return; }
       if(dir < 0 && gTapeBuyPct > 58.0) { NoteBlock("SCALP TAPE"); return; }
@@ -3732,7 +4513,7 @@ void ExecuteScalpEntry()
       if(dir > 0 && gDomWallDir < 0) { NoteBlock("SCALP DOM WALL"); return; }
       if(dir < 0 && gDomWallDir > 0) { NoteBlock("SCALP DOM WALL"); return; }
    }
-   if(!bbEntry && !trendEntry && gCurrentRvol < gEffMinRvol * 0.85) { NoteBlock("SCALP LOW RVOL"); return; }
+   if(!bbEntry && !trendEntry && !smcEntry && gCurrentRvol < gEffMinRvol * 0.85) { NoteBlock("SCALP LOW RVOL"); return; }
 
    // v18.27 Order flow filters (only when REAL data is fresh)
    if(!bbEntry && gOfRealTime > 0 && TimeCurrent() - gOfRealTime < 30)
@@ -3747,9 +4528,10 @@ void ExecuteScalpEntry()
       if(dir < 0 && gOfBidWallPx > 0.0 && bid - gOfBidWallPx < atrOf * 0.30) { NoteBlock("SCALP BOOK WALL"); return; } // big buy wall just below
    }
 
-   double lot = CalcBaseLot(true);
+   double baseLot = CalcBaseLot(true);
+   double lot = ScaleLot(baseLot, LrnLotFactor(tag) * (hp ? InpHighProbLotMult : 1.0)); // v18.42
    // v18.29: skip the scalp when the spread alone would eat too much of the profit target
-   double spreadCost = (ask - bid) * MoneyPerPriceUnit(lot);
+   double spreadCost = (ask - bid) * MoneyPerPriceUnit(baseLot);
    if(spreadCost > InpScalpMinProfitUsd * SCALP_SPREAD_MAX_SHARE)
    {
       gScalp.statusText = "SPREAD WIDE $" + DoubleToString(spreadCost, 2);
@@ -3757,11 +4539,17 @@ void ExecuteScalpEntry()
       return;
    }
    ENUM_ORDER_TYPE oType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
-   if(!HasEnoughMargin(oType, lot) || !CanAddExposure(InpMagicScalp, lot)) { NoteBlock("SCALP LOT/MARGIN CAP"); return; }
+   if(!HasEnoughMargin(oType, lot) || !CanAddExposure(InpMagicScalp, lot))
+   {
+      // v18.42: high-probability lot does not fit the caps -> fall back to the base lot
+      if(lot > baseLot && HasEnoughMargin(oType, baseLot) && CanAddExposure(InpMagicScalp, baseLot)) { lot = baseLot; hp = false; }
+      else { NoteBlock("SCALP LOT/MARGIN CAP"); return; }
+   }
+   gHpText = (hp ? "HIGH PROB x" + DoubleToString(InpHighProbLotMult, 1) + " " : "") + tag + " " + IntegerToString(hpCount) + " setups";
 
    trade.SetExpertMagicNumber(InpMagicScalp);
    SetAutoFilling(_Symbol);
-   string cmt = "SCALP_" + tag + (dir > 0 ? "_B" : "_S");
+   string cmt = "SCALP_" + tag + (dir > 0 ? "_B" : "_S") + (hp ? "_HP" : "");
    bool ok = (dir > 0) ? trade.Buy(lot, _Symbol, 0.0, 0.0, 0.0, cmt)
                        : trade.Sell(lot, _Symbol, 0.0, 0.0, 0.0, cmt);
    if(ok && TradeRetcodeSuccessful())
@@ -3769,8 +4557,10 @@ void ExecuteScalpEntry()
       gBasketCacheValid    = false;
       gScalp.entryTag      = tag;
       MarkTagEntry(tag); // v18.39
+      LrnMarkEntry(true, tag); // v18.42
+      SmcOnEntry(tag);
       gScalp.lastEntryTime = TimeCurrent();
-      gScalp.statusText    = "OPEN " + tag;
+      gScalp.statusText    = (hp ? "OPEN HP " : "OPEN ") + tag + " (" + IntegerToString(hpCount) + ")";
       gScalpBrkLevel = bbEntry ? gBbLevel : 0.0; // v18.33
       gScalpBrkDir   = bbEntry ? gBbDir : 0;
       if(bbEntry) BbClear();
@@ -3799,31 +4589,62 @@ void ExecuteSwingEntry()
    if(gHmmState == HMM_PANIC) { NoteBlock("HMM PANIC"); return; }
    if(IsFridayGuardWindow()) { NoteBlock("FRIDAY GUARD"); return; } // v18.30
 
-   string tag = "";
-   int dir = 0;
+   if(gDayProfitLocked) { gSwing.statusText = "DAY PROFIT LOCK"; NoteBlock("DAY PROFIT LOCK"); return; } // v18.42
+
+   // v18.42: every swing setup votes (trend re-entry, catcher, Bayes, SMC swing-class)
+   int    vB = 0, vS = 0;
+   string tB = "", tS = "";
    // v18.37: trend re-entry after a profitable swing, then the missed-move catcher
    if(gSwReDir != 0 && TimeCurrent() > gSwReExp) gSwReDir = 0;
    if(gMissDir != 0 && TimeCurrent() > gMissExp) gMissDir = 0;
    if(gSwReDir != 0 && StrongTrendDir() == gSwReDir && TrendPullbackOk(PERIOD_M5, gSwReDir))
-   { dir = gSwReDir; tag = "RE_TREND"; }
-   else if(gMissDir != 0 && gHmmState == HMM_TRENDING && MtfInDir(gMissDir) >= MISS_MIN_MTF && TrendPullbackOk(PERIOD_M5, gMissDir))
-   { dir = gMissDir; tag = "MISS_TR"; }
-   if(dir == 0) dir = EvaluateBayesianSwing(tag);
+      EngVote(gSwReDir, "RE_TREND", vB, vS, tB, tS);
+   if(gMissDir != 0 && gHmmState == HMM_TRENDING && MtfInDir(gMissDir) >= MISS_MIN_MTF && TrendPullbackOk(PERIOD_M5, gMissDir))
+      EngVote(gMissDir, "MISS_TR", vB, vS, tB, tS);
+   string bTag = "";
+   int bDir = EvaluateBayesianSwing(bTag);
+   if(bDir != 0) EngVote(bDir, bTag, vB, vS, tB, tS);
+   vB += gSmcSwB; vS += gSmcSwS;
+   if(tB == "") tB = gSmcSwTagB;
+   if(tS == "") tS = gSmcSwTagS;
+   if(!ScalpOn())
+   {
+      vB += gSmcScB; vS += gSmcScS;
+      if(tB == "") tB = gSmcScTagB;
+      if(tS == "") tS = gSmcScTagS;
+   }
+   int dir = 0;
+   if(vB > vS) dir = 1;
+   else if(vS > vB) dir = -1;
+   else if(vB > 0) { gSwing.statusText = "SETUPS CONFLICT " + IntegerToString(vB) + "/" + IntegerToString(vS); NoteBlock("SETUPS CONFLICT"); return; }
    if(dir == 0)
    {
       if(MathMax(gLastBayesBuy, gLastBayesSell) >= InpSwingBayesThreshold - 0.10) NoteBlock("SWING SCORE LOW");
       return;
    }
-   if(IsTagDisabled(tag)) { gSwing.statusText = "SETUP OFF: " + tag; NoteBlock("SETUP OFF " + tag); return; } // v18.39
+   string tag = (dir > 0) ? tB : tS;
+   if(tag == "") return;
+   // High probability: swing votes + scalp-class SMC + fresh classic scalp signals (same direction)
+   bool scFresh = (TimeCurrent() - gScSigTime < 120);
+   int votesIn = (dir > 0) ? vB : vS;
+   int hpCount = votesIn + (ScalpOn() ? ((dir > 0) ? gSmcScB : gSmcScS) : 0) + (scFresh ? ((dir > 0) ? gScSigB : gScSigS) : 0);
+   int hpOpp   = ((dir > 0) ? vS : vB) + (ScalpOn() ? ((dir > 0) ? gSmcScS : gSmcScB) : 0) + (scFresh ? ((dir > 0) ? gScSigS : gScSigB) : 0);
+   bool hp = (InpHighProbLotMult > 1.0 && hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0));
    if(MxBlocksEntry(dir)) { gSwing.statusText = "NEWS/MACRO BLOCK"; NoteBlock("NEWS/MACRO"); return; } // v18.28
 
-   double lot = CalcBaseLot(false);
+   double baseLot = CalcBaseLot(false);
+   double lot = ScaleLot(baseLot, LrnLotFactor(tag) * (hp ? InpHighProbLotMult : 1.0)); // v18.42
    ENUM_ORDER_TYPE oType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
-   if(!HasEnoughMargin(oType, lot) || !CanAddExposure(InpMagicSwing, lot)) { NoteBlock("SWING LOT/MARGIN CAP"); return; }
+   if(!HasEnoughMargin(oType, lot) || !CanAddExposure(InpMagicSwing, lot))
+   {
+      if(lot > baseLot && HasEnoughMargin(oType, baseLot) && CanAddExposure(InpMagicSwing, baseLot)) { lot = baseLot; hp = false; }
+      else { NoteBlock("SWING LOT/MARGIN CAP"); return; }
+   }
+   gHpText = (hp ? "HIGH PROB x" + DoubleToString(InpHighProbLotMult, 1) + " " : "") + tag + " " + IntegerToString(hpCount) + " setups";
 
    trade.SetExpertMagicNumber(InpMagicSwing);
    SetAutoFilling(_Symbol);
-   string cmt = "SWING_" + tag + (dir > 0 ? "_B" : "_S");
+   string cmt = "SWING_" + tag + (dir > 0 ? "_B" : "_S") + (hp ? "_HP" : "");
    bool ok = (dir > 0) ? trade.Buy(lot, _Symbol, 0.0, 0.0, 0.0, cmt)
                        : trade.Sell(lot, _Symbol, 0.0, 0.0, 0.0, cmt);
    if(ok && TradeRetcodeSuccessful())
@@ -3831,11 +4652,13 @@ void ExecuteSwingEntry()
       gBasketCacheValid    = false;
       gSwing.entryTag      = tag;
       MarkTagEntry(tag); // v18.39
+      LrnMarkEntry(false, tag); // v18.42
+      SmcOnEntry(tag);
       gSwing.lastEntryTime = TimeCurrent();
       // v18.38: trend re-entry / catcher do not refresh the Bayes score -> judge them on HMM + MTF only
       double bScore = (tag == "RE_TREND" || tag == "MISS_TR") ? 0.0 : ((dir > 0) ? gLastBayesBuy : gLastBayesSell);
       int    mtfIn  = (dir > 0) ? gMtfBullCount : gMtfBearCount;
-      gSwingStrong  = (bScore >= SW_STRONG_BAYES) || (gHmmState == HMM_TRENDING && mtfIn >= SW_STRONG_MTF); // v18.34
+      gSwingStrong  = hp || (bScore >= SW_STRONG_BAYES) || (gHmmState == HMM_TRENDING && mtfIn >= SW_STRONG_MTF); // v18.34, v18.42: high prob = runner
       gSwingPeakPx  = 0.0;
       if(tag == "RE_TREND") gSwReDir = 0; // v18.37
       if(tag == "MISS_TR")  gMissDir = 0;
@@ -3873,6 +4696,7 @@ void ManageAccountGuards()
       gLastDayKey   = todayKey;
       gDayStartEquity = eq;
       gDailyHalted  = false;
+      gDayProfitLocked = false; // v18.42
       if(InpPeakDDResetDaily) gPeakEquity = eq; // v18.24 FIX4
       SaveCoreStateGV();
    }
@@ -3881,6 +4705,14 @@ void ManageAccountGuards()
 
    double dailyDD = (gDayStartEquity > 0.0) ? ((gDayStartEquity - eq) / gDayStartEquity) * 100.0 : 0.0;
    double peakDD  = (gPeakEquity > 0.0) ? ((gPeakEquity - eq) / gPeakEquity) * 100.0 : 0.0;
+   // v18.42 day profit lock: target reached -> no new entries today (open trades keep trailing, nothing is closed)
+   if(InpDailyProfitLockPct > 0.0 && !gDayProfitLocked && gDayStartEquity > 0.0 &&
+      (eq - gDayStartEquity) / gDayStartEquity * 100.0 >= InpDailyProfitLockPct)
+   {
+      gDayProfitLocked = true;
+      gStatusText = "DAY PROFIT LOCK: +" + DoubleToString(InpDailyProfitLockPct, 1) + "% reached, no new entries today";
+      SaveCoreStateGV();
+   }
    gEquityThrottled = (InpUseEquityThrottle && peakDD >= InpThrottleDDPct);
 
    if((InpMaxDailyDDPct > 0.0 && dailyDD >= InpMaxDailyDDPct) ||
@@ -3966,14 +4798,14 @@ void UpdatePanel(bool force = false)
    GetBasketInfo(InpMagicScalp, sc);
    GetBasketInfo(InpMagicSwing, sw);
 
-   int x = 12, y = 18, w = 445, h = 288;
+   int x = 12, y = 18, w = 445, h = 324;
    CreateRect(gPrefix + "BG", x, y, w, h, C'16,20,28', C'55,80,120');
 
    string advTag = (gSwingFreezeLocked || gScalpFreezeLocked)
                    ? " | [1:1 LOCKED]"
                    : (" | RBank:$" + DoubleToString(gScalpRescueBank, 1));
    CreateLabel(gPrefix + "HDR", x + 10, y + 8,
-               "DUAL QUANT v18.41 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
+               "DUAL QUANT v18.42 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
 
    string hmmStr = (gHmmState == HMM_TRENDING) ? "TREND" : (gHmmState == HMM_PANIC ? "PANIC" : "RANGE");
    CreateLabel(gPrefix + "L1", x + 10, y + 28,
@@ -4034,13 +4866,24 @@ void UpdatePanel(bool force = false)
    bool catchArmed = (gMissDir != 0 && TimeCurrent() < gMissExp); // v18.38: live, not stale
    CreateLabel(gPrefix + "L11", x + 10, y + 212, gMissText + (catchArmed ? " | CATCHER ON" : "") + reTxt, C'255,150,150', 8);
 
+   // v18.42 SMC pack + learning lines
+   string h1s = (gSmcH1Dir > 0) ? "BULL" : ((gSmcH1Dir < 0) ? "BEAR" : "FLAT");
+   string m15s = (gSmcM15Dir > 0) ? "BULL" : ((gSmcM15Dir < 0) ? "BEAR" : "FLAT");
+   CreateLabel(gPrefix + "L12", x + 10, y + 230,
+               "SMC H1:" + h1s + " M15:" + m15s + " | Rev B" + IntegerToString(gSmcScoreB) + "/4 S" + IntegerToString(gSmcScoreS) +
+               "/4 | B[" + gSmcListB + "] S[" + gSmcListS + "]", C'200,160,255', 8);
+   CreateLabel(gPrefix + "L13", x + 10, y + 248,
+               "HP>=" + IntegerToString(InpHighProbMinSetups) + " x" + DoubleToString(InpHighProbLotMult, 1) +
+               " | Trail " + DoubleToString(LrnTrailRetracePct(), 0) + "%" +
+               (gDayProfitLocked ? " | DAY LOCK" : "") + " | " + gHpText, C'180,230,200', 8);
+
    // One-Click Live Control Buttons
-   CreateButton(gPrefix + "BTN_PAUSE", x + 10,  y + 242, 135, 32,
+   CreateButton(gPrefix + "BTN_PAUSE", x + 10,  y + 278, 135, 32,
                 gTradingPaused ? "RESUME ENTRIES" : "PAUSE ENTRIES",
                 gTradingPaused ? C'40,140,70' : C'170,120,25', clrWhite);
-   CreateButton(gPrefix + "BTN_CLOSE", x + 155, y + 242, 135, 32,
+   CreateButton(gPrefix + "BTN_CLOSE", x + 155, y + 278, 135, 32,
                 "CLOSE ALL", C'185,45,45', clrWhite);
-   CreateButton(gPrefix + "BTN_RESET", x + 300, y + 242, 135, 32,
+   CreateButton(gPrefix + "BTN_RESET", x + 300, y + 278, 135, 32,
                 "RESET HALT", gDailyHalted ? C'60,90,170' : C'60,65,80', clrWhite);
 }
 
@@ -4956,6 +5799,7 @@ void MxUpdateCalendar()
          bool blocks = (c == 0 && (high || (isSpeech && mod))) || isRate;
          if(blocks)
          {
+            if(v[i].time <= now && v[i].time > gMxLastHiT) gMxLastHiT = v[i].time; // v18.42 NEWS_CONT
             if(now >= v[i].time - MX_NEWS_BEFORE_MIN * 60 && now <= v[i].time + MX_NEWS_AFTER_MIN * 60)
             {
                gMxNewsBlock = true;
@@ -5337,6 +6181,23 @@ int OnInit()
       Print("INIT FAILED: an advanced input (groups 8-15) is out of range. Check the journal values.");
       return INIT_PARAMETERS_INCORRECT;
    }
+   // v18.42 range check for the SMC pack / learning inputs
+   if(InpSmcMinScore < 0 || InpSmcMinScore > 4 || InpSmcFractal < 1 || InpSmcFractal > 5 || InpSmcPoiBars < 5 ||
+      InpSmcObMaxAge < 1 || InpSmcFvgMinAtr < 0.0 || InpSmcMaxPerSession < 0 || InpKillzoneMin < 15 ||
+      InpOrbWindowMin < 30 || InpOrbBodyAtr <= 0.0 || InpOteMinLegAtr <= 0.0 || InpEqTolAtr <= 0.0 ||
+      InpNewsContWinMin <= MX_NEWS_AFTER_MIN || InpNewsSpikeAtr <= 0.0 || InpHighProbMinSetups < 2 ||
+      InpHighProbLotMult < 1.0 || InpLrnMinTrades < 1 || InpTrailTuneMin <= 0.0 || InpTrailTuneMax >= 100.0 ||
+      InpTrailTuneMin >= InpTrailTuneMax || InpDailyProfitLockPct < 0.0)
+   {
+      Print("INIT FAILED: an SMC pack / learning input (groups 16-17) is out of range. Check the journal values.");
+      return INIT_PARAMETERS_INCORRECT;
+   }
+   ZeroMemory(gArmSes);
+   ZeroMemory(gArmSb);
+   ZeroMemory(gOrbNy);
+   ZeroMemory(gOrbLdn);
+   gOrbNy.day  = -1;
+   gOrbLdn.day = -1;
    InitBasketState(gScalp, InpMagicScalp, "SCALP", true);
    InitBasketState(gSwing, InpMagicSwing, "SWING", false);
    InitAdaptiveTagWeights();
@@ -5469,6 +6330,7 @@ void OnTick()
       UpdateMtfEma21Matrix();
       UpdateMtfWickTrendMatrix();
       DetectBreakoutBoom(); // v18.33
+      SmcScanAll();         // v18.42 SMC setup pack
    }
 
    datetime m5Time = iTime(_Symbol, PERIOD_M5, 0);
@@ -5479,6 +6341,7 @@ void OnTick()
       UpdateMonteCarloProb();
       UpdateInstitutionalVolumeSuite();
       DetectMissedTrend(); // v18.37
+      LrnTrailCheck();     // v18.42 trail self-tune
    }
 
    ManageAccountGuards();
