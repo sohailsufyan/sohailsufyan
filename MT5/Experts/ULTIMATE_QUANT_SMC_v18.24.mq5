@@ -404,6 +404,8 @@ input int    InpBiasMinAgree       = 2;     // Bias = this many of D1, 3D, W1 on
 input bool   InpBiasUseStructure   = true;  // D1 / W1 structure against its EMA21 side = that TF counts as neutral
 input bool   InpBiasNoDcaAgainst   = true;  // Basket against the bias: no DCA (hedge / lock only)
 input int    InpScalpWaitSec       = 0;     // Scalp wait after a close (sec, 0 = no wait)
+input int    InpSwingWaitSec       = 0;     // Swing wait after a close (sec, 0 = no wait; was 60)
+input bool   InpSwingOnePerM15     = false; // Only one swing entry per M15 candle (false = no limit)
 input int    InpBiasScalpCoolSec   = 0;     // Scalp wait after a close while a bias is set (sec, 0 = no wait)
 input double InpBiasReScalpMult    = 2.0;   // Scalp re-entry window x this after a profitable close with the bias
 input bool   InpSwingNeedH1H4      = true;  // Swing entry needs H1 and H4 (EMA21) in the trade direction
@@ -5141,8 +5143,8 @@ void ExecuteSwingEntry()
    BasketInfo b;
    GetBasketInfo(InpMagicSwing, b);
    if(b.totalCount > 0) return;
-   if((TimeCurrent() - gSwing.lastCloseTime) < 60) return;
-   if(gSwing.lastEntryTime >= iTime(_Symbol, PERIOD_M15, 0)) return; // v18.30: one swing per M15 bar
+   if(InpSwingWaitSec > 0 && (TimeCurrent() - gSwing.lastCloseTime) < InpSwingWaitSec) return; // v18.43: 0 = no wait
+   if(InpSwingOnePerM15 && gSwing.lastEntryTime >= iTime(_Symbol, PERIOD_M15, 0)) return;     // v18.30, now optional
    if(gHmmState == HMM_PANIC) { NoteBlock("HMM PANIC"); return; }
    if(IsFridayGuardWindow()) { NoteBlock("FRIDAY GUARD"); return; } // v18.30
 
@@ -6777,7 +6779,7 @@ int OnInit()
       return INIT_PARAMETERS_INCORRECT;
    }
    // v18.43 range check for group 18
-   if(InpMaxSpreadPts < 0 || InpBiasMinAgree < 1 || InpBiasMinAgree > 3 || InpBiasScalpCoolSec < 0 || InpScalpWaitSec < 0 || InpBiasReScalpMult < 1.0 ||
+   if(InpMaxSpreadPts < 0 || InpBiasMinAgree < 1 || InpBiasMinAgree > 3 || InpBiasScalpCoolSec < 0 || InpScalpWaitSec < 0 || InpSwingWaitSec < 0 || InpBiasReScalpMult < 1.0 ||
       InpPplMinNetUsd < 0.0 || InpPplCooldownSec < 0 || InpAdrDays < 3 || InpAdrDays > 60 || InpRoomNoEntryAdrPct < 0.0 ||
       InpRoomTightAtr < 0.0 || InpRoomWideAtr <= InpRoomTightAtr || InpRoomTrailStep < 0.0 || InpRoomTrailStep >= 50.0 ||
       InpLiqPartialPct <= 0.0 || InpLiqPartialPct > 90.0 || InpLiqTolAtr < 0.0 || InpSesPrimeLotMult <= 0.0 ||
