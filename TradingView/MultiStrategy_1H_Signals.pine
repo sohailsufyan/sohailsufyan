@@ -3,8 +3,8 @@
 //  Multi-Strategy 1H Signals  (educational tool, not financial advice)
 //  • Built for the 1H chart. Every strategy below is mapped to 1H.
 //  • Whichever strategy gives a setup first -> trade is taken immediately.
-//  • One trade at a time: same-direction signals are ignored while in a trade,
-//    an opposite signal closes the trade (EXIT) and reverses.
+//  • Every setup is taken (multiple trades can run together); an opposite
+//    signal closes the opposite trades (EXIT). Each trade has its own SL/TP/trail.
 //  • Chart shows ONLY small "BUY n" / "SELL n" (n = strategy number) and "EXIT".
 //  • Non-repainting: HTF data from closed bars only, logic on confirmed bars.
 //
@@ -19,7 +19,10 @@ grpE        = "0 · Trade engine (all strategies)"
 minRR       = input.float(1.5, "Minimum R:R", minval = 0.5, step = 0.1, group = grpE)
 fallbackRR  = input.float(3.0, "Target R when no liquidity found", minval = 1.0, step = 0.5, group = grpE)
 slBufATR    = input.float(0.2, "SL buffer (x ATR)", minval = 0.0, step = 0.05, group = grpE)
-maxSLATR    = input.float(4.0, "Max SL size (x ATR, 0 = off)", minval = 0.0, step = 0.5, group = grpE)
+maxSLATR    = input.float(0.0, "Max SL size (x ATR, 0 = off)", minval = 0.0, step = 0.5, group = grpE)
+allowMulti  = input.bool(true, "Take EVERY setup (multiple trades open together)", group = grpE)
+maxOpen     = input.int(0, "Max open trades (0 = unlimited)", minval = 0, group = grpE)
+oppClose    = input.bool(true, "Opposite signal closes opposite trades", group = grpE)
 trailStartR = input.float(1.0, "Start swing trailing / BE at (R)", minval = 0.0, step = 0.1, group = grpE)
 trailLen    = input.int(2, "Swing trailing pivot length", minval = 1, maxval = 10, group = grpE)
 tz          = input.string("UTC", "Session timezone", options = ["UTC", "GMT+1", "GMT+2", "GMT+3", "GMT+0530", "America/New_York", "Europe/London"], group = grpE)
@@ -81,15 +84,16 @@ s1UseA      = input.bool(true, "Model A · Sweep / CRT re-entry", group = grp1)
 s1UseB      = input.bool(true, "Model B · IFVG flip", group = grp1)
 s1UseC      = input.bool(true, "Model C · MSS + OB retrace", group = grp1)
 s1UseD      = input.bool(true, "Model D · 0.786 Fib + engulf", group = grp1)
-s1MinScore  = input.int(1, "Min confluence score (0-5)", minval = 0, maxval = 5, group = grp1)
-s1AlignMode = input.string("HTF2 only", "Trend alignment filter", options = ["HTF1 + HTF2", "HTF2 only", "Off"], group = grp1)
+s1MinScore  = input.int(0, "Min confluence score (0-5)", minval = 0, maxval = 5, group = grp1)
+s1AlignMode = input.string("Off", "Trend alignment filter", options = ["HTF1 + HTF2", "HTF2 only", "Off"], group = grp1)
+s1UseCtrl   = input.bool(false, "Use 'who is in control' filter", group = grp1)
 s1Htf1      = input.timeframe("D", "HTF1", group = grp1)
 s1Htf2      = input.timeframe("240", "HTF2", group = grp1)
 s1Swing     = input.int(3, "Swing length (structure)", minval = 1, maxval = 10, group = grp1)
 s1KZOnly    = input.bool(false, "Signals only in London / NY killzones", group = grp1)
 s1MidWeek   = input.bool(false, "Mid-week priority (Tue-Thu only)", group = grp1)
-s1MaxSess   = input.int(3, "Max signals per session (0 = off)", minval = 0, group = grp1)
-s1EOD       = input.bool(true, "No-overnight guard (exit + block after EOD hour)", group = grp1)
+s1MaxSess   = input.int(0, "Max signals per session (0 = off)", minval = 0, group = grp1)
+s1EOD       = input.bool(false, "No-overnight guard (exit + block after EOD hour)", group = grp1)
 s1EODHour   = input.int(21, "EOD hour (session timezone)", minval = 0, maxval = 23, group = grp1)
 s1Asia      = input.session("0000-0600", "Asian session", group = grp1)
 s1Lon       = input.session("0600-1000", "London KZ (incl. Frankfurt)", group = grp1)
@@ -480,8 +484,8 @@ if conf
     bool sessOK = (not s1KZOnly or inLon or inNY) and (not s1MidWeek or midWk) and (s1MaxSess == 0 or sessCnt < s1MaxSess) and not (s1EOD and hrNow >= s1EODHour)
     bool alL = s1AlignM == "Off" or (s1AlignM == "HTF2 only" ? h2Trend == 1 : h1Trend == 1 and h2Trend == 1)
     bool alS = s1AlignM == "Off" or (s1AlignM == "HTF2 only" ? h2Trend == -1 : h1Trend == -1 and h2Trend == -1)
-    bool okL = s1On and sessOK and alL and control != -1 and scoreL >= s1Min
-    bool okS = s1On and sessOK and alS and control != 1 and scoreS >= s1Min
+    bool okL = s1On and sessOK and alL and (not s1UseCtrl or control != -1) and scoreL >= s1Min
+    bool okS = s1On and sessOK and alS and (not s1UseCtrl or control != 1) and scoreS >= s1Min
 
     if okL and (mAL or mBL or mCL or mDL)
         float extra = not na(dTop) and (dTop - dBot) < s1SmallOB * atr ? 0.3 * atr : 0.0
@@ -497,15 +501,25 @@ if conf
 // ═════════════════════════════════════════════════════════════════════════════
 
 // ═════════════════════════ TRADE ENGINE ═════════════════════════
-var int   pDir    = 0
-var int   pStrat  = 0
-var float pEntry  = na
-var float pSL     = na
-var float pTP     = na
-var float pRisk   = na
-var float pBest   = na
-var int   pBar    = 0
-var bool  pTrail  = false
+type Pos
+    int   dir
+    int   strat
+    float entry
+    float sl
+    float tp
+    float risk
+    float best
+    int   bar
+    bool  trail = false
+
+var array<Pos> book = array.new<Pos>()
+
+f_cntDir(int d) =>
+    int c = 0
+    for q in book
+        if q.dir == d
+            c += 1
+    c
 
 bool exitLong  = false
 bool exitShort = false
@@ -513,31 +527,35 @@ bool buy1      = false
 bool sell1     = false
 
 if conf
-    // 1) manage open trade
-    if pDir != 0 and bar_index > pBar
-        bool hitSL = pDir == 1 ? low <= pSL : high >= pSL
-        bool hitTP = pDir == 1 ? high >= pTP : low <= pTP
-        bool eod   = pStrat == 1 and s1EOD and hrNow >= s1EODHour
-        if hitSL or hitTP or eod
-            exitLong  := pDir == 1
-            exitShort := pDir == -1
-            pDir      := 0
-        else
-            pBest := pDir == 1 ? math.max(pBest, high) : math.min(pBest, low)
-            if pDir == 1 ? pBest >= pEntry + trailStartR * pRisk : pBest <= pEntry - trailStartR * pRisk
-                pTrail := true
-            if pTrail
-                // step trailing behind each new confirmed swing (HL for longs, LH for shorts), never worse than BE
-                if pDir == 1
-                    pSL := math.max(pSL, pEntry)
-                    if not na(trPL) and trPL < close
-                        pSL := math.max(pSL, trPL)
+    // 1) manage every open trade: SL / target / BE + swing trailing
+    if array.size(book) > 0
+        for i = array.size(book) - 1 to 0
+            Pos p = array.get(book, i)
+            if bar_index > p.bar
+                bool hitSL = p.dir == 1 ? low <= p.sl : high >= p.sl
+                bool hitTP = p.dir == 1 ? high >= p.tp : low <= p.tp
+                bool eod   = p.strat == 1 and s1EOD and hrNow >= s1EODHour
+                if hitSL or hitTP or eod
+                    if p.dir == 1
+                        exitLong := true
+                    else
+                        exitShort := true
+                    array.remove(book, i)
                 else
-                    pSL := math.min(pSL, pEntry)
-                    if not na(trPH) and trPH > close
-                        pSL := math.min(pSL, trPH)
+                    p.best := p.dir == 1 ? math.max(p.best, high) : math.min(p.best, low)
+                    if p.dir == 1 ? p.best >= p.entry + trailStartR * p.risk : p.best <= p.entry - trailStartR * p.risk
+                        p.trail := true
+                    if p.trail
+                        if p.dir == 1
+                            p.sl := math.max(p.sl, p.entry)
+                            if not na(trPL) and trPL < close
+                                p.sl := math.max(p.sl, trPL)
+                        else
+                            p.sl := math.min(p.sl, p.entry)
+                            if not na(trPH) and trPH > close
+                                p.sl := math.min(p.sl, trPH)
 
-    // 2) pick the first strategy with a setup
+    // 2) collect setups (first strategy with a setup this bar)
     int   lStrat = 0
     float lSL    = na
     int   sStrat = 0
@@ -550,47 +568,39 @@ if conf
         sSL    := s1ShortSL
     // (S2..S15 appended here: if lStrat == 0 and sNLong ...)
 
-    // 3) open (or reverse into) the trade
-    if lStrat > 0 and pDir != 1
+    // 3) take the trade immediately
+    if lStrat > 0
         float risk = close - lSL
-        if risk > 0 and (maxSLATR == 0 or risk <= maxSLATR * atr)
+        bool  room = allowMulti ? (maxOpen == 0 or array.size(book) < maxOpen) : f_cntDir(1) == 0
+        if risk > 0 and (maxSLATR == 0 or risk <= maxSLATR * atr) and room
+            if (oppClose or not allowMulti) and array.size(book) > 0
+                for i = array.size(book) - 1 to 0
+                    Pos q = array.get(book, i)
+                    if q.dir == -1
+                        array.remove(book, i)
+                        exitShort := true
             float tgt = f_near(close + minRR * risk, true, asiaH, lonH, pdh, swH, dealHi)
             float tp  = na(tgt) ? close + fallbackRR * risk : tgt
-            if tp > close
-                if pDir == -1
-                    exitShort := true
-                pDir   := 1
-                pStrat := lStrat
-                pEntry := close
-                pSL    := lSL
-                pTP    := tp
-                pRisk  := risk
-                pBest  := close
-                pBar   := bar_index
-                pTrail := false
-                buy1   := lStrat == 1
-                if lStrat == 1
-                    sessCnt += 1
-    if sStrat > 0 and pDir != -1
+            array.push(book, Pos.new(1, lStrat, close, lSL, tp, risk, close, bar_index))
+            buy1 := lStrat == 1
+            if lStrat == 1
+                sessCnt += 1
+    if sStrat > 0
         float risk = sSL - close
-        if risk > 0 and (maxSLATR == 0 or risk <= maxSLATR * atr)
+        bool  room = allowMulti ? (maxOpen == 0 or array.size(book) < maxOpen) : f_cntDir(-1) == 0
+        if risk > 0 and (maxSLATR == 0 or risk <= maxSLATR * atr) and room
+            if (oppClose or not allowMulti) and array.size(book) > 0
+                for i = array.size(book) - 1 to 0
+                    Pos q = array.get(book, i)
+                    if q.dir == 1
+                        array.remove(book, i)
+                        exitLong := true
             float tgt = f_near(close - minRR * risk, false, asiaL, lonL, pdl, swL, dealLo)
             float tp  = na(tgt) ? close - fallbackRR * risk : tgt
-            if tp < close
-                if pDir == 1
-                    exitLong := true
-                pDir   := -1
-                pStrat := sStrat
-                pEntry := close
-                pSL    := sSL
-                pTP    := tp
-                pRisk  := risk
-                pBest  := close
-                pBar   := bar_index
-                pTrail := false
-                sell1  := sStrat == 1
-                if sStrat == 1
-                    sessCnt += 1
+            array.push(book, Pos.new(-1, sStrat, close, sSL, tp, risk, close, bar_index))
+            sell1 := sStrat == 1
+            if sStrat == 1
+                sessCnt += 1
 
 // ═════════════════════════ CHART: only BUY / SELL / EXIT (small) ═════════════════════════
 plotshape(buy1, "S1 Buy", shape.triangleup, location.belowbar, colB, text = "BUY 1", textcolor = colB, size = size.tiny)
