@@ -462,6 +462,7 @@ bool        gIsCrypto           = false;
 bool        gIsGold             = false;
 bool        gIsHedgingAccount   = true;
 bool        gTradingPaused      = false;
+int         gSideMode           = 0;     // v18.43 panel: 0 both, 1 buy only, -1 sell only (new trades)
 string      gAssetProfile       = "FOREX";
 int         gEffScalpStepPts    = 220;
 int         gEffSwingStepPts    = 450;
@@ -1395,6 +1396,7 @@ void SaveCoreStateGV()
 {
    if(!InpPersistStateGV) return;
    GlobalVariableSet(CoreGvKey("PAUSED"),      gTradingPaused ? 1.0 : 0.0);
+   GlobalVariableSet(CoreGvKey("SIDE"),        (double)gSideMode);
    GlobalVariableSet(CoreGvKey("PEAK_EQ"),     gPeakEquity);
    GlobalVariableSet(CoreGvKey("SC_ZUP"),      gScalp.zoneUpper);
    GlobalVariableSet(CoreGvKey("SC_ZDN"),      gScalp.zoneLower);
@@ -1437,6 +1439,8 @@ void LoadCoreStateGV()
 {
    if(!InpPersistStateGV) return;
    if(GlobalVariableCheck(CoreGvKey("PAUSED")))   gTradingPaused         = (GlobalVariableGet(CoreGvKey("PAUSED")) > 0.5);
+   if(GlobalVariableCheck(CoreGvKey("SIDE")))     gSideMode = (int)MathRound(GlobalVariableGet(CoreGvKey("SIDE")));
+   if(gSideMode > 1 || gSideMode < -1) gSideMode = 0;
    if(GlobalVariableCheck(CoreGvKey("PEAK_EQ")))  gPeakEquity            = MathMax(gPeakEquity, GlobalVariableGet(CoreGvKey("PEAK_EQ")));
    if(GlobalVariableCheck(CoreGvKey("SC_ZUP")))   gScalp.zoneUpper       = MathMax(0.0, GlobalVariableGet(CoreGvKey("SC_ZUP")));
    if(GlobalVariableCheck(CoreGvKey("SC_ZDN")))   gScalp.zoneLower       = MathMax(0.0, GlobalVariableGet(CoreGvKey("SC_ZDN")));
@@ -3356,6 +3360,9 @@ void UpdateHtfBias()
 
 int  ActiveBias()        { return InpUseHtfBias ? gHtfBias : 0; }
 bool BiasAllows(int dir) { int b = ActiveBias(); return (b == 0 || dir == b); }
+// v18.43 panel side switch: new entries / pyramids only on the allowed side (DCA, hedge, lock of open baskets still run)
+bool SideAllowed(int dir) { return (gSideMode == 0 || dir == gSideMode); }
+string SideName() { return (gSideMode > 0) ? "BUY ONLY" : ((gSideMode < 0) ? "SELL ONLY" : "BOTH"); }
 bool H1H4Ok(int dir)     { return (!InpSwingNeedH1H4 || (gMtfEmaDir[5] == dir && gMtfEmaDir[6] == dir)); }
 // Trend still running in 'dir': loose trail, no partial, no room tightening
 bool TrendRiding(int dir) { return (InpTrendLooseTrail && dir != 0 && gHmmState == HMM_TRENDING && MtfInDir(dir) >= InpTrendMinMtf); }
@@ -3686,7 +3693,7 @@ void TryOpenCompanionSwing(int dir, string tag)
 {
    if(!SwingOn() || !InpScalpPlusSwingDual || gTradingPaused || gDayProfitLocked || !IsTradeExecutionAllowed()) return;
    if(MxBlocksEntry(dir) || IsFridayGuardWindow()) return; // v18.28 / v18.30
-   if(!BiasAllows(dir) || !H1H4Ok(dir)) return;            // v18.43
+   if(!BiasAllows(dir) || !H1H4Ok(dir) || !SideAllowed(dir)) return; // v18.43
    BasketInfo sw;
    GetBasketInfo(InpMagicSwing, sw);
    if(sw.totalCount > 0) return;
@@ -3794,7 +3801,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
                        (stAtr > 0.0 && b.lastOpenPrice > 0.0 &&
                         ((domDir > 0 && stPx >= b.lastOpenPrice + InpPyrStepAtr * stAtr) ||
                          (domDir < 0 && stPx <= b.lastOpenPrice - InpPyrStepAtr * stAtr)));
-      if(strongDir && pyrStepOk && BiasAllows(domDir) && !RoomBlocksEntry(domDir) && !gTradingPaused && !gDayProfitLocked && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
+      if(strongDir && pyrStepOk && BiasAllows(domDir) && SideAllowed(domDir) && !RoomBlocksEntry(domDir) && !gTradingPaused && !gDayProfitLocked && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
       {
          double pyrLot = NormalizeLot(CalcBaseLot(st.isScalp) * 0.50, false);
          ENUM_ORDER_TYPE oType = (domDir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
@@ -3823,7 +3830,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
       bool stepOk = (atrP > 0.0 && b.lastOpenPrice > 0.0 &&
                      ((pd > 0 && pPx >= b.lastOpenPrice + SW_PYR_STEP_ATR * atrP) ||
                       (pd < 0 && pPx <= b.lastOpenPrice - SW_PYR_STEP_ATR * atrP)));
-      if(stepOk && StrongTrendDir() == pd && !MxBlocksEntry(pd) && BiasAllows(pd) && !RoomBlocksEntry(pd)) // v18.43
+      if(stepOk && StrongTrendDir() == pd && !MxBlocksEntry(pd) && BiasAllows(pd) && SideAllowed(pd) && !RoomBlocksEntry(pd)) // v18.43
       {
          double pyrLot  = NormalizeLot(CalcBaseLot(false) * SW_PYR_LOT_FRAC, false);
          double curLots = (pd > 0) ? b.buyLots : b.sellLots;
@@ -5105,6 +5112,7 @@ void ExecuteScalpEntry()
    }
    // v18.43: with a D1/3D/W1 bias, setups against it do not vote (they cannot block a with-bias trade)
    if(ActiveBias() > 0) { vS = 0; tS = ""; } else if(ActiveBias() < 0) { vB = 0; tB = ""; }
+   if(gSideMode > 0) { vS = 0; tS = ""; } else if(gSideMode < 0) { vB = 0; tB = ""; } // v18.43 panel side switch
 
    int dir = 0;
    if(vB > vS) dir = 1;
@@ -5122,6 +5130,7 @@ void ExecuteScalpEntry()
    int hpCount  = votesIn + (SwingOn() ? ((dir > 0) ? gSmcSwB : gSmcSwS) : 0) + (BayesAgrees(dir) ? 1 : 0);
    int hpOpp    = votesOpp + (SwingOn() ? ((dir > 0) ? gSmcSwS : gSmcSwB) : 0);
    if(ActiveBias() == dir) hpOpp = 0; // v18.43: against-bias setups are ignored
+   if(gSideMode == dir) hpOpp = 0;     // v18.43: switched-off side is ignored
    bool hp = (InpHighProbLotMult > 1.0 && hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0));
    // v18.37: while a strong swing runner is open, no scalp against it
    if(runDir != 0 && dir == -runDir) { gScalp.statusText = "NO SCALP VS SWING RUNNER"; return; }
@@ -5183,6 +5192,7 @@ void ExecuteScalpEntry()
    }
    gHpText = (hp ? "HIGH PROB x" + DoubleToString(InpHighProbLotMult, 1) + " " : "") + tag + " " + IntegerToString(hpCount) + " setups";
 
+   if(!SideAllowed(dir)) { NoteBlock("SIDE OFF (" + SideName() + ")"); return; } // v18.43 panel
    trade.SetExpertMagicNumber(InpMagicScalp);
    SetAutoFilling(_Symbol);
    string cmt = "SCALP_" + tag + (dir > 0 ? "_B" : "_S") + (hp ? "_HP" : "");
@@ -5252,6 +5262,7 @@ void ExecuteSwingEntry()
       if(tS == "") tS = gSmcScTagS;
    }
    if(ActiveBias() > 0) { vS = 0; tS = ""; } else if(ActiveBias() < 0) { vB = 0; tB = ""; } // v18.43
+   if(gSideMode > 0) { vS = 0; tS = ""; } else if(gSideMode < 0) { vB = 0; tB = ""; } // v18.43 panel side switch
 
    int dir = 0;
    if(vB > vS) dir = 1;
@@ -5270,6 +5281,7 @@ void ExecuteSwingEntry()
    int hpCount = votesIn + (ScalpOn() ? ((dir > 0) ? gSmcScB : gSmcScS) : 0) + (scFresh ? ((dir > 0) ? gScSigB : gScSigS) : 0);
    int hpOpp   = ((dir > 0) ? vS : vB) + (ScalpOn() ? ((dir > 0) ? gSmcScS : gSmcScB) : 0) + (scFresh ? ((dir > 0) ? gScSigS : gScSigB) : 0);
    if(ActiveBias() == dir) hpOpp = 0; // v18.43: against-bias setups are ignored
+   if(gSideMode == dir) hpOpp = 0;     // v18.43: switched-off side is ignored
    bool hp = (InpHighProbLotMult > 1.0 && hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0));
    if(!BiasAllows(dir)) { gSwing.statusText = "AGAINST HTF BIAS " + BiasName(ActiveBias()); NoteBlock("SWING AGAINST HTF BIAS"); return; } // v18.43
    if(!H1H4Ok(dir)) { gSwing.statusText = "WAIT H1+H4 " + (dir > 0 ? "BUY" : "SELL"); NoteBlock("SWING H1/H4 NOT ALIGNED"); return; }
@@ -5286,6 +5298,7 @@ void ExecuteSwingEntry()
    }
    gHpText = (hp ? "HIGH PROB x" + DoubleToString(InpHighProbLotMult, 1) + " " : "") + tag + " " + IntegerToString(hpCount) + " setups";
 
+   if(!SideAllowed(dir)) { NoteBlock("SIDE OFF (" + SideName() + ")"); return; } // v18.43 panel
    trade.SetExpertMagicNumber(InpMagicSwing);
    SetAutoFilling(_Symbol);
    string cmt = "SWING_" + tag + (dir > 0 ? "_B" : "_S") + (hp ? "_HP" : "");
@@ -5446,7 +5459,7 @@ void UpdatePanel(bool force = false)
    GetBasketInfo(InpMagicScalp, sc);
    GetBasketInfo(InpMagicSwing, sw);
 
-   int x = 12, y = 18, w = 445, h = 352;
+   int x = 12, y = 18, w = 445, h = 390;
    CreateRect(gPrefix + "BG", x, y, w, h, C'16,20,28', C'55,80,120');
 
    string advTag = (gSwingFreezeLocked || gScalpFreezeLocked)
@@ -5547,6 +5560,13 @@ void UpdatePanel(bool force = false)
                 "CLOSE ALL", C'185,45,45', clrWhite);
    CreateButton(gPrefix + "BTN_RESET", x + 300, y + 306, 135, 32,
                 "RESET HALT", gDailyHalted ? C'60,90,170' : C'60,65,80', clrWhite);
+   // v18.43 side switch: new trades only on the chosen side (open baskets keep DCA / hedge / lock)
+   CreateButton(gPrefix + "BTN_BUYONLY",  x + 10,  y + 346, 135, 32, (gSideMode > 0)  ? "[ON] BUY ONLY"  : "BUY ONLY",
+                (gSideMode > 0)  ? C'30,150,80' : C'60,65,80', clrWhite);
+   CreateButton(gPrefix + "BTN_SELLONLY", x + 155, y + 346, 135, 32, (gSideMode < 0)  ? "[ON] SELL ONLY" : "SELL ONLY",
+                (gSideMode < 0)  ? C'190,60,60' : C'60,65,80', clrWhite);
+   CreateButton(gPrefix + "BTN_BOTH",     x + 300, y + 346, 135, 32, (gSideMode == 0) ? "[ON] BOTH"      : "BOTH",
+                (gSideMode == 0) ? C'60,110,190' : C'60,65,80', clrWhite);
 }
 
 
@@ -6774,7 +6794,7 @@ void MxOnTimer(int sec)
 void MxDrawPanel()
 {
    if(!InpShowHUD || (!InpUseNewsFilter && !InpUseMacroBias)) return;
-   int x = 12, y = 298, w = 560, lh = 15;
+   int x = 12, y = 414, w = 560, lh = 15; // v18.43: below the taller main HUD (18 + 390 + gap)
    int lines = 6 + MathMin(gMxUpN, 4) + MathMin(gMxRelN, 3);
    CreateRect(gPrefix + "MX_BG", x, y, w, 14 + lines * lh, C'14,18,26', C'90,70,140');
    int k = 0;
@@ -6971,6 +6991,16 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
       CloseBasketSafe(gScalp, "MANUAL CLOSE ALL");
       CloseBasketSafe(gSwing, "MANUAL CLOSE ALL");
+      UpdatePanel(true);
+   }
+   else if(sparam == gPrefix + "BTN_BUYONLY" || sparam == gPrefix + "BTN_SELLONLY" || sparam == gPrefix + "BTN_BOTH")
+   {
+      // v18.43 side switch
+      ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
+      gSideMode = (sparam == gPrefix + "BTN_BUYONLY") ? 1 : ((sparam == gPrefix + "BTN_SELLONLY") ? -1 : 0);
+      SaveCoreStateGV();
+      gStatusText = "SIDE: " + SideName() + " (BY USER)";
+      Print("Side switch: ", SideName());
       UpdatePanel(true);
    }
    else if(sparam == gPrefix + "BTN_RESET")
