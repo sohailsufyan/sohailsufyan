@@ -43,6 +43,8 @@ colS        = input.color(color.red, "SELL text", group = grpE)
 colX        = input.color(color.orange, "EXIT text", group = grpE)
 pctMode     = input.string("Account % (R x risk)", "Exit % shows", options = ["Account % (R x risk)", "Price move %"], group = grpE)
 riskPct     = input.float(1.0, "Risk per trade (% of account)", minval = 0.01, step = 0.25, group = grpE)
+lblStep     = input.float(0.8, "Label stacking step (x ATR) for nearby signals", minval = 0.0, step = 0.1, group = grpE)
+lblGap      = input.int(4, "Stack labels if another label within N candles", minval = 0, group = grpE)
 lblDays     = input.int(120, "Price labels for last N days (older: short B1/S1/X marks)", minval = 1, group = grpE)
 
 // ═════════════════════════ COMMON SERIES ═════════════════════════
@@ -678,13 +680,28 @@ plotshape(anySell and not recent ? high : na, "Old Sell", shape.triangledown, lo
 plotshape(exitLong and not recent ? high : na, "Old Buy Exit", shape.xcross, location.absolute, colX, text = "X", textcolor = colX, size = size.tiny)
 plotshape(exitShort and not recent ? low : na, "Old Sell Exit", shape.xcross, location.absolute, colX, text = "X", textcolor = colX, size = size.tiny)
 
+var int topBar = -1000
+var int topLvl = 0
+var float topY = na
+var int botBar = -1000
+var int botLvl = 0
+var float botY = na
 if conf and recent
     string topTxt = sellTxt + (exitLong ? (sellTxt == "" ? "" : "\n") + "Buy Exit " + xLongTxt : "")
     string botTxt = (exitShort ? "Sell Exit " + xShortTxt + (buyTxt == "" ? "" : "\n") : "") + buyTxt
+    // A label within lblGap candles of the previous one is lifted above it (max 3 levels)
     if topTxt != ""
-        label.new(bar_index, high, topTxt, style = label.style_label_down, color = color(na), textcolor = anySell ? colS : colX, size = size.small)
+        bool  nearT = bar_index - topBar <= lblGap and topLvl < 2
+        topLvl  := nearT ? topLvl + 1 : 0
+        topY    := nearT ? math.max(high, topY + lblStep * atr) : high
+        topBar  := bar_index
+        label.new(bar_index, topY, topTxt, style = label.style_label_down, color = color(na), textcolor = anySell ? colS : colX, size = size.small)
     if botTxt != ""
-        label.new(bar_index, low, botTxt, style = label.style_label_up, color = color(na), textcolor = anyBuy ? colB : colX, size = size.small)
+        bool  nearB = bar_index - botBar <= lblGap and botLvl < 2
+        botLvl  := nearB ? botLvl + 1 : 0
+        botY    := nearB ? math.min(low, botY - lblStep * atr) : low
+        botBar  := bar_index
+        label.new(bar_index, botY, botTxt, style = label.style_label_up, color = color(na), textcolor = anyBuy ? colB : colX, size = size.small)
 
 // ═════════════════════════ ALERTS ═════════════════════════
 alertcondition(anyBuy, "BUY (any strategy)", "MS-1H BUY {{ticker}} @ {{close}}")
