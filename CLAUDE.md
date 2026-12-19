@@ -18,6 +18,7 @@ User will send 10-15 strategy prompts. Build ONE combined Pine v6 indicator:
 - User later asked for more signals: every setup is taken (`allowMulti` = true, several trades can be open); opposite signal closes the opposite trades. A BUY and a SELL setup on the same candle = conflict, take neither.
 - Chart visuals ONLY: small "BUY n @ price" / "SELL n @ price" and "Buy Exit / Sell Exit price reason ±R" text on the candle wick (sells/buy-exits above the high, buys/sell-exits below the low), plus tiny markers. No zones, boxes, lines, LIQ or dashboard. This overrides the trailing-line visual above.
 - Keep candles fully visible: small text, placed above/below bars.
+- Exit labels show R and % ("+1.9R +1.9%"): account % = R x `riskPct` (default 1%), or price-move % via `pctMode`.
 - Pine keeps max 500 labels: price labels only for the last `lblDays` (120) days; older signals use plotshape with short text (B1/S1/X) so full history shows.
 - Defaults are tuned by backtest on FX:XAGUSD and FX:XAUUSD 1H with spread cost (S1: Model D only, D + 4H trend filter, SL buffer 1.2 ATR, trailing OFF, liquidity target / 3R fallback). Before changing defaults, re-test on both symbols and report results honestly in R, including losing periods.
 - The user's chart feed is FX:XAGUSD (FXCM); times on their chart are IST.

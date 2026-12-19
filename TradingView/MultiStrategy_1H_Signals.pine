@@ -41,6 +41,8 @@ tz          = input.string("UTC", "Session timezone", options = ["UTC", "GMT+1",
 colB        = input.color(color.lime, "BUY text", group = grpE)
 colS        = input.color(color.red, "SELL text", group = grpE)
 colX        = input.color(color.orange, "EXIT text", group = grpE)
+pctMode     = input.string("Account % (R x risk)", "Exit % shows", options = ["Account % (R x risk)", "Price move %"], group = grpE)
+riskPct     = input.float(1.0, "Risk per trade (% of account)", minval = 0.01, step = 0.25, group = grpE)
 lblDays     = input.int(120, "Price labels for last N days (older: short B1/S1/X marks)", minval = 1, group = grpE)
 
 // ═════════════════════════ COMMON SERIES ═════════════════════════
@@ -539,6 +541,11 @@ type Pos
 
 var array<Pos> book = array.new<Pos>()
 
+// Result text for an exit: "+1.9R +1.9%" (account %) or price-move %
+f_res(float rr, float entry, float xp, int dir) =>
+    float pct = pctMode == "Price move %" ? (xp - entry) * dir / entry * 100.0 : rr * riskPct
+    (rr >= 0 ? "+" : "") + str.tostring(rr, "#.#") + "R " + (pct >= 0 ? "+" : "") + str.tostring(pct, "#.##") + "%"
+
 f_cntDir(int d) =>
     int c = 0
     for q in book
@@ -566,7 +573,7 @@ if conf
                     float  xp  = hitSL ? p.sl : hitTP ? p.tp : close
                     float  rr  = (xp - p.entry) * p.dir / p.risk
                     string why = hitSL ? (p.trail ? (rr > 0.05 ? "Trail" : "BE") : "SL") : hitTP ? "TP" : "EOD"
-                    string ln  = str.tostring(xp, format.mintick) + " " + why + " " + (rr >= 0 ? "+" : "") + str.tostring(rr, "#.#") + "R"
+                    string ln  = str.tostring(xp, format.mintick) + " " + why + " " + f_res(rr, p.entry, xp, p.dir)
                     if p.dir == 1
                         exitLong := true
                         xLongTxt := xLongTxt + (xLongTxt == "" ? "" : "\n") + ln
@@ -621,7 +628,7 @@ if conf
                     Pos q = array.get(book, i)
                     if q.dir == -1
                         float rr = (q.entry - close) / q.risk
-                        xShortTxt := xShortTxt + (xShortTxt == "" ? "" : "\n") + str.tostring(close, format.mintick) + " Rev " + (rr >= 0 ? "+" : "") + str.tostring(rr, "#.#") + "R"
+                        xShortTxt := xShortTxt + (xShortTxt == "" ? "" : "\n") + str.tostring(close, format.mintick) + " Rev " + f_res(rr, q.entry, close, q.dir)
                         array.remove(book, i)
                         exitShort := true
             float tgt = f_near(close + minRR * risk, true, asiaH, lonH, pdh, swH, dealHi)
@@ -639,7 +646,7 @@ if conf
                     Pos q = array.get(book, i)
                     if q.dir == 1
                         float rr = (close - q.entry) / q.risk
-                        xLongTxt := xLongTxt + (xLongTxt == "" ? "" : "\n") + str.tostring(close, format.mintick) + " Rev " + (rr >= 0 ? "+" : "") + str.tostring(rr, "#.#") + "R"
+                        xLongTxt := xLongTxt + (xLongTxt == "" ? "" : "\n") + str.tostring(close, format.mintick) + " Rev " + f_res(rr, q.entry, close, q.dir)
                         array.remove(book, i)
                         exitLong := true
             float tgt = f_near(close - minRR * risk, false, asiaL, lonL, pdl, swL, dealLo)
