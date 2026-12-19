@@ -16,7 +16,7 @@ indicator("Multi-Strategy 1H Signals", shorttitle = "MS-1H", overlay = true, max
 
 // ═════════════════════════ ENGINE INPUTS (all strategies) ═════════════════════════
 grpE        = "0 · Trade engine (all strategies)"
-minRR       = input.float(2.0, "Minimum R:R (room to next liquidity)", minval = 0.5, step = 0.1, group = grpE)
+minRR       = input.float(1.5, "Minimum R:R", minval = 0.5, step = 0.1, group = grpE)
 fallbackRR  = input.float(3.0, "Target R when no liquidity found", minval = 1.0, step = 0.5, group = grpE)
 slBufATR    = input.float(0.2, "SL buffer (x ATR)", minval = 0.0, step = 0.05, group = grpE)
 maxSLATR    = input.float(4.0, "Max SL size (x ATR, 0 = off)", minval = 0.0, step = 0.5, group = grpE)
@@ -81,22 +81,22 @@ s1UseA      = input.bool(true, "Model A · Sweep / CRT re-entry", group = grp1)
 s1UseB      = input.bool(true, "Model B · IFVG flip", group = grp1)
 s1UseC      = input.bool(true, "Model C · MSS + OB retrace", group = grp1)
 s1UseD      = input.bool(true, "Model D · 0.786 Fib + engulf", group = grp1)
-s1MinScore  = input.int(2, "Min confluence score (0-5)", minval = 0, maxval = 5, group = grp1)
-s1Align     = input.bool(true, "Require HTF1 + HTF2 trend alignment", group = grp1)
+s1MinScore  = input.int(1, "Min confluence score (0-5)", minval = 0, maxval = 5, group = grp1)
+s1AlignMode = input.string("HTF2 only", "Trend alignment filter", options = ["HTF1 + HTF2", "HTF2 only", "Off"], group = grp1)
 s1Htf1      = input.timeframe("D", "HTF1", group = grp1)
 s1Htf2      = input.timeframe("240", "HTF2", group = grp1)
 s1Swing     = input.int(3, "Swing length (structure)", minval = 1, maxval = 10, group = grp1)
-s1KZOnly    = input.bool(true, "Signals only in London / NY killzones", group = grp1)
+s1KZOnly    = input.bool(false, "Signals only in London / NY killzones", group = grp1)
 s1MidWeek   = input.bool(false, "Mid-week priority (Tue-Thu only)", group = grp1)
-s1MaxSess   = input.int(2, "Max signals per session (0 = off)", minval = 0, group = grp1)
+s1MaxSess   = input.int(3, "Max signals per session (0 = off)", minval = 0, group = grp1)
 s1EOD       = input.bool(true, "No-overnight guard (exit + block after EOD hour)", group = grp1)
 s1EODHour   = input.int(21, "EOD hour (session timezone)", minval = 0, maxval = 23, group = grp1)
 s1Asia      = input.session("0000-0600", "Asian session", group = grp1)
 s1Lon       = input.session("0600-1000", "London KZ (incl. Frankfurt)", group = grp1)
 s1NY        = input.session("1200-1600", "New York KZ", group = grp1)
-s1PushATR   = input.float(2.0, "OB pushed distance (x ATR)", minval = 0.5, step = 0.25, group = grp1)
+s1PushATR   = input.float(1.5, "OB pushed distance (x ATR)", minval = 0.5, step = 0.25, group = grp1)
 s1NeedBOS   = input.bool(false, "OB must also cause body-close BOS", group = grp1)
-s1Discount  = input.bool(true, "Longs in discount / shorts in premium only", group = grp1)
+s1Discount  = input.bool(false, "Longs in discount / shorts in premium only", group = grp1)
 s1MitPct    = input.float(30.0, "Zone penetration % to arm", minval = 0.0, maxval = 100.0, group = grp1)
 s1POIAge    = input.int(120, "POI max age (bars)", minval = 5, group = grp1)
 s1SmallOB   = input.float(0.5, "Small OB if size < x ATR (extra SL buffer)", minval = 0.0, step = 0.1, group = grp1)
@@ -112,7 +112,7 @@ bool s1B      = s1Custom ? s1UseB : s1Scalp
 bool s1C      = s1Custom ? s1UseC : not s1Scalp
 bool s1D      = s1Custom ? s1UseD : s1APlus
 int  s1Min    = s1Custom ? s1MinScore : s1Scalp ? 1 : s1APlus ? 3 : 4
-bool s1AlignE = s1Custom ? s1Align : not s1Scalp
+string s1AlignM = s1Custom ? s1AlignMode : s1Scalp ? "HTF2 only" : "HTF1 + HTF2"
 
 // ── Layer 1: sessions, killzones, CRT ranges ──
 bool inAsia = not na(time(timeframe.period, s1Asia, tz))
@@ -478,8 +478,10 @@ if conf
 
     // ─ Guardrails ─
     bool sessOK = (not s1KZOnly or inLon or inNY) and (not s1MidWeek or midWk) and (s1MaxSess == 0 or sessCnt < s1MaxSess) and not (s1EOD and hrNow >= s1EODHour)
-    bool okL = s1On and sessOK and (not s1AlignE or (h1Trend == 1 and h2Trend == 1)) and control != -1 and scoreL >= s1Min
-    bool okS = s1On and sessOK and (not s1AlignE or (h1Trend == -1 and h2Trend == -1)) and control != 1 and scoreS >= s1Min
+    bool alL = s1AlignM == "Off" or (s1AlignM == "HTF2 only" ? h2Trend == 1 : h1Trend == 1 and h2Trend == 1)
+    bool alS = s1AlignM == "Off" or (s1AlignM == "HTF2 only" ? h2Trend == -1 : h1Trend == -1 and h2Trend == -1)
+    bool okL = s1On and sessOK and alL and control != -1 and scoreL >= s1Min
+    bool okS = s1On and sessOK and alS and control != 1 and scoreS >= s1Min
 
     if okL and (mAL or mBL or mCL or mDL)
         float extra = not na(dTop) and (dTop - dBot) < s1SmallOB * atr ? 0.3 * atr : 0.0
@@ -552,9 +554,9 @@ if conf
     if lStrat > 0 and pDir != 1
         float risk = close - lSL
         if risk > 0 and (maxSLATR == 0 or risk <= maxSLATR * atr)
-            float tgt = f_near(close + 0.1 * atr, true, asiaH, lonH, pdh, swH, dealHi)
+            float tgt = f_near(close + minRR * risk, true, asiaH, lonH, pdh, swH, dealHi)
             float tp  = na(tgt) ? close + fallbackRR * risk : tgt
-            if (tp - close) / risk >= minRR
+            if tp > close
                 if pDir == -1
                     exitShort := true
                 pDir   := 1
@@ -572,9 +574,9 @@ if conf
     if sStrat > 0 and pDir != -1
         float risk = sSL - close
         if risk > 0 and (maxSLATR == 0 or risk <= maxSLATR * atr)
-            float tgt = f_near(close - 0.1 * atr, false, asiaL, lonL, pdl, swL, dealLo)
+            float tgt = f_near(close - minRR * risk, false, asiaL, lonL, pdl, swL, dealLo)
             float tp  = na(tgt) ? close - fallbackRR * risk : tgt
-            if (close - tp) / risk >= minRR
+            if tp < close
                 if pDir == 1
                     exitLong := true
                 pDir   := -1
