@@ -75,6 +75,7 @@ InpTrendLooseTrail=true
 InpTrendTrailPct=50.0
 InpTrendMinMtf=7
 InpTrendNoPartial=true
+InpTrendReleaseMin=15
 InpTrendConfirmFlip=true
 InpTrendTrailTune=true
 InpLrnBias=true

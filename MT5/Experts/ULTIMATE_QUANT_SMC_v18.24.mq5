@@ -414,6 +414,7 @@ input bool   InpTrendLooseTrail    = true;  // Trending market: loose trail, tig
 input double InpTrendTrailPct      = 50.0;  // Trending market: trail gives back at least this % of the peak profit
 input int    InpTrendMinMtf        = 7;     // Trending = HMM TREND and at least this many of 10 TFs on the trade side
 input bool   InpTrendNoPartial     = true;  // Trending market: no partial profit (whole runner rides)
+input int    InpTrendReleaseMin    = 15;    // Trend ride ends when the trend is gone this many minutes in a row (0 = only a confirmed flip ends it)
 input bool   InpTrendConfirmFlip   = true;  // Trending market: tighten only on a confirmed flip (Kalman flip + M15 close against EMA21)
 input bool   InpTrendTrailTune     = true;  // Trend trail learns its own give-back % from what price did after trend exits
 input bool   InpLrnBias            = true;  // Learn each setup's win rate with the bias / mixed bias / against the bias
@@ -702,6 +703,7 @@ double   gLiqB = 0.0, gLiqS = 0.0;                // next liquidity above / belo
 string   gLiqNameB = "", gLiqNameS = "";
 bool     gScLiqDone = false, gSwLiqDone = false;  // liquidity partial booked for the open basket
 int      gScRideDir = 0, gSwRideDir = 0;          // v18.43 trend ride latch: stays loose until a confirmed flip
+datetime gScRideOff = 0, gSwRideOff = 0;          // v18.43 since when the trend is gone while latched
 datetime gPplLastT[2];
 double   gPplBooked = 0.0;                        // $ net booked by profit-pays-loser
 long     gEqgBits = 0;                            // last closed trades, bit = 1 loss (newest = bit 0)
@@ -1253,7 +1255,7 @@ void ResetTrailPeaks(BasketState &st)
    if(!st.isScalp) gSwingPeakPx = 0.0; // v18.34
    if(st.isScalp) gScPartDone = false; else gSwPartDone = false; // v18.39
    if(st.isScalp) gScLiqDone = false; else gSwLiqDone = false;   // v18.43
-   if(st.isScalp) gScRideDir = 0; else gSwRideDir = 0;           // v18.43 trend ride latch
+   if(st.isScalp) { gScRideDir = 0; gScRideOff = 0; } else { gSwRideDir = 0; gSwRideOff = 0; } // v18.43 trend ride latch
    SaveTrailPeakGV(st);                 // v18.36
 }
 
@@ -3384,19 +3386,30 @@ bool H1H4Ok(int dir)     { return (!InpSwingNeedH1H4 || (gMtfEmaDir[5] == dir &&
 bool TrendRiding(int dir) { return (InpTrendLooseTrail && dir != 0 && gHmmState == HMM_TRENDING && MtfInDir(dir) >= InpTrendMinMtf); }
 // v18.43 latch: once a basket rides a trend it stays loose (HMM flicker / one TF less does not tighten it)
 // until a confirmed flip (RideClear) or the basket resets.
+void RideClear(const BasketState &st);
 bool BasketRiding(const BasketState &st, int dir)
 {
    if(!InpTrendLooseTrail || dir == 0) return false;
    int l = st.isScalp ? gScRideDir : gSwRideDir;
-   if(l == dir) return true;
-   if(!TrendRiding(dir)) return false;
-   if(st.isScalp) gScRideDir = dir; else gSwRideDir = dir;
+   bool on = TrendRiding(dir);
+   if(l == dir)
+   {
+      // latched: a short HMM / TF flicker keeps it; the trend gone InpTrendReleaseMin minutes in a row ends it
+      if(on) { if(st.isScalp) gScRideOff = 0; else gSwRideOff = 0; return true; }
+      datetime off = st.isScalp ? gScRideOff : gSwRideOff;
+      if(off == 0) { off = TimeCurrent(); if(st.isScalp) gScRideOff = off; else gSwRideOff = off; }
+      if(InpTrendReleaseMin > 0 && TimeCurrent() - off >= InpTrendReleaseMin * 60) { RideClear(st); return false; }
+      return true;
+   }
+   if(!on) return false;
+   if(st.isScalp) { gScRideDir = dir; gScRideOff = 0; } else { gSwRideDir = dir; gSwRideOff = 0; }
    SaveCoreStateGV();
    return true;
 }
 void RideClear(const BasketState &st)
 {
    int l = st.isScalp ? gScRideDir : gSwRideDir;
+   if(st.isScalp) gScRideOff = 0; else gSwRideOff = 0;
    if(l == 0) return;
    if(st.isScalp) gScRideDir = 0; else gSwRideDir = 0;
    SaveCoreStateGV();
@@ -6922,7 +6935,7 @@ int OnInit()
       return INIT_PARAMETERS_INCORRECT;
    }
    // v18.43 range check for group 18
-   if(InpMaxSpreadPts < 0 || InpBiasMinAgree < 1 || InpBiasMinAgree > 3 || InpBiasScalpCoolSec < 0 || InpScalpWaitSec < 0 || InpTrendTrailPct <= 0.0 || InpTrendTrailPct >= 95.0 || InpTrendMinMtf < 1 || InpTrendMinMtf > 10 || InpSwingWaitSec < 0 || InpPyrWaitSec < 0 || InpRunPyrWaitSec < 0 || InpPyrStepAtr < 0.0 || InpBiasReScalpMult < 1.0 ||
+   if(InpMaxSpreadPts < 0 || InpBiasMinAgree < 1 || InpBiasMinAgree > 3 || InpBiasScalpCoolSec < 0 || InpScalpWaitSec < 0 || InpTrendTrailPct <= 0.0 || InpTrendTrailPct >= 95.0 || InpTrendMinMtf < 1 || InpTrendMinMtf > 10 || InpTrendReleaseMin < 0 || InpSwingWaitSec < 0 || InpPyrWaitSec < 0 || InpRunPyrWaitSec < 0 || InpPyrStepAtr < 0.0 || InpBiasReScalpMult < 1.0 ||
       InpPplMinNetUsd < 0.0 || InpPplCooldownSec < 0 || InpAdrDays < 3 || InpAdrDays > 60 || InpRoomNoEntryAdrPct < 0.0 ||
       InpRoomTightAtr < 0.0 || InpRoomWideAtr <= InpRoomTightAtr || InpRoomTrailStep < 0.0 || InpRoomTrailStep >= 50.0 ||
       InpLiqPartialPct <= 0.0 || InpLiqPartialPct > 90.0 || InpLiqTolAtr < 0.0 || InpSesPrimeLotMult <= 0.0 ||
