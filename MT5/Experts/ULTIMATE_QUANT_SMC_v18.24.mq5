@@ -311,7 +311,7 @@ input bool               InpUsePartialPrune      = true  ; // Dynamic Partial DD
 input bool               InpUseHedgeHarvest      = true  ; // 1. Partial Liquidation / Hedge Harvesting
 input double             InpHarvestMinProfitUsd  = 6.0   ; // Min Winning Leg ($) to Trigger Harvest
 input double             InpHarvestKeepPct       = 25.0  ; // Guaranteed Net Profit % Kept per Harvest
-input int                InpHarvestCooldownSec   = 30    ; // Cooldown (Sec) Between Partial Harvests
+input int                InpHarvestCooldownSec   = 0     ; // Wait (sec) between partial harvests (0 = no wait)
 input bool               InpUseMathHedgeSize     = true  ; // 2. Exact Math-Based Hedge Sizing
 input double             InpMathTargetAtrMult    = 1.50  ; // Target Recovery Distance (x M15 ATR)
 input double             InpMathNetProfitUsd     = 5.0   ; // Target Net Profit ($) for Math Sizing
@@ -410,6 +410,12 @@ input bool   InpTrendLooseTrail    = true;  // Trending market: loose trail, tig
 input double InpTrendTrailPct      = 50.0;  // Trending market: trail gives back at least this % of the peak profit
 input int    InpTrendMinMtf        = 7;     // Trending = HMM TREND and at least this many of 10 TFs on the trade side
 input bool   InpTrendNoPartial     = true;  // Trending market: no partial profit (whole runner rides)
+input bool   InpTrendConfirmFlip   = true;  // Trending market: tighten only on a confirmed flip (Kalman flip + M15 close against EMA21)
+input bool   InpTrendTrailTune     = true;  // Trend trail learns its own give-back % from what price did after trend exits
+input bool   InpLrnBias            = true;  // Learn each setup's win rate with the bias / mixed bias / against the bias
+input bool   InpScalpOnePerM1      = false; // Only one scalp entry per M1 candle (false = no limit)
+input int    InpPyrWaitSec         = 0;     // Wait between two pyramid adds (sec, 0 = no wait; was 180)
+input int    InpRunPyrWaitSec      = 0;     // Wait between two strong-runner pyramid adds (sec, 0 = no wait; was 300)
 input int    InpBiasScalpCoolSec   = 0;     // Scalp wait after a close while a bias is set (sec, 0 = no wait)
 input double InpBiasReScalpMult    = 2.0;   // Scalp re-entry window x this after a profitable close with the bias
 input bool   InpSwingNeedH1H4      = true;  // Swing entry needs H1 and H4 (EMA21) in the trade direction
@@ -665,13 +671,18 @@ datetime gMxLastHiT = 0, gNewsUsedT = 0;          // last released high-impact e
 int      gScSigB = 0, gScSigS = 0;                 // classic scalp signals on the last scan
 datetime gScSigTime = 0;
 string   gHpText = "";                             // last high-probability decision (HUD)
-int      gCtxW[TAG_MAX][5], gCtxL[TAG_MAX][5];     // wins/losses per setup: 0 Asia 1 London 2 NY 3 trend 4 range
+int      gCtxW[TAG_MAX][8], gCtxL[TAG_MAX][8];     // wins/losses per setup: 0 Asia 1 London 2 NY 3 trend 4 range 5 with bias 6 mixed 7 against
 int      gSesCapKey[TAG_MAX], gSesCapCnt[TAG_MAX]; // trades per setup per session
 int      gScEntSes = -1, gScEntReg = -1, gSwEntSes = -1, gSwEntReg = -1;
 double   gTrailAdj = 0.0, gTrailAdjSc = 0.0;       // trail self-tune offset (% points): swing / scalp
-int      gTtDir[2];                                // pending after-exit checks: [0] scalp, [1] swing
-double   gTtPx[2], gTtAtr[2];
-datetime gTtT[2];
+int      gTtDir[3];                                // pending after-exit checks: [0] scalp, [1] swing, [2] trend ride
+double   gTtPx[3], gTtAtr[3];
+datetime gTtT[3];
+double   gTrailAdjTr = 0.0;                        // v18.43 trend trail self-tune offset (% points)
+int      gScEntBia = -1, gSwEntBia = -1;           // v18.43 bias context at entry (5 with, 6 mixed, 7 against)
+double   gEntRoom[2];                              // trend room at entry (journal)
+int      gEntSesStr[2];                            // session strength at entry (journal)
+double   gLastTrailPct[2];                         // last trail % used (journal)
 bool     gDayProfitLocked = false;
 bool     gScHp = false, gSwHp = false;             // basket opened with the high-probability lot
 datetime gLastBayesTime = 0;                       // last Bayes evaluation
@@ -697,6 +708,8 @@ datetime gNotifyLastT = 0;
 //--- Forward Declarations ---
 void   CloseBasketSafe(BasketState &st, string reason);
 void   EqgRecord(double netPL, bool wasLocked);   // v18.43
+int    SesStrength();
+string BiasName(int d);
 void   EaNotify(string msg);
 int    ActiveBias();
 void   SaveCoreStateGV();
@@ -1413,6 +1426,9 @@ void SaveCoreStateGV()
    GlobalVariableSet(CoreGvKey("EQG_B"),       (double)gEqgBits);
    GlobalVariableSet(CoreGvKey("EQG_N"),       (double)gEqgN);
    GlobalVariableSet(CoreGvKey("SC_WLK"),      gScWasLock ? 1.0 : 0.0);
+   GlobalVariableSet(CoreGvKey("TRL_ADJT"),    gTrailAdjTr);
+   GlobalVariableSet(CoreGvKey("SC_EBIA"),     (double)gScEntBia);
+   GlobalVariableSet(CoreGvKey("SW_EBIA"),     (double)gSwEntBia);
    GlobalVariableSet(CoreGvKey("SW_WLK"),      gSwWasLock ? 1.0 : 0.0);
 }
 
@@ -1452,6 +1468,9 @@ void LoadCoreStateGV()
    if(GlobalVariableCheck(CoreGvKey("EQG_B")))     gEqgBits = (long)MathRound(GlobalVariableGet(CoreGvKey("EQG_B")));
    if(GlobalVariableCheck(CoreGvKey("EQG_N")))     gEqgN = (int)MathRound(GlobalVariableGet(CoreGvKey("EQG_N")));
    if(GlobalVariableCheck(CoreGvKey("SC_WLK")))    gScWasLock = (GlobalVariableGet(CoreGvKey("SC_WLK")) > 0.5);
+   if(GlobalVariableCheck(CoreGvKey("TRL_ADJT")))  gTrailAdjTr = GlobalVariableGet(CoreGvKey("TRL_ADJT"));
+   if(GlobalVariableCheck(CoreGvKey("SC_EBIA")))   gScEntBia = (int)MathRound(GlobalVariableGet(CoreGvKey("SC_EBIA")));
+   if(GlobalVariableCheck(CoreGvKey("SW_EBIA")))   gSwEntBia = (int)MathRound(GlobalVariableGet(CoreGvKey("SW_EBIA")));
    if(GlobalVariableCheck(CoreGvKey("SW_WLK")))    gSwWasLock = (GlobalVariableGet(CoreGvKey("SW_WLK")) > 0.5);
    // v18.36: restore armed trail peaks (an empty basket is reset on the first tick)
    if(GlobalVariableCheck(CoreGvKey("SC_PKPL")) && GlobalVariableGet(CoreGvKey("SC_PKPL")) > 0.0)
@@ -1575,7 +1594,7 @@ void InitAdaptiveTagWeights()
       gTagProbeDay[i]     = -1;
       gSesCapKey[i]       = -1;
       gSesCapCnt[i]       = 0;
-      for(int c = 0; c < 5; c++)
+      for(int c = 0; c < 8; c++)
       {
          gCtxW[i][c] = 0;
          gCtxL[i][c] = 0;
@@ -1638,7 +1657,10 @@ string LrnCtxName(int c)
    if(c == 1) return "LDN";
    if(c == 2) return "NY";
    if(c == 3) return "TREND";
-   return "RANGE";
+   if(c == 4) return "RANGE";
+   if(c == 5) return "WITH-BIAS";
+   if(c == 6) return "MIXED-BIAS";
+   return "VS-BIAS";
 }
 
 bool LrnCtxBad(int i, int c, double limPct)
@@ -1648,32 +1670,40 @@ bool LrnCtxBad(int i, int c, double limPct)
    return (100.0 * (double)gCtxW[i][c] / (double)tot < limPct);
 }
 
-// true = this setup must not trade now (auto-off, bad in this session/regime, session cap)
-bool LrnBlocked(string tag, string &why)
+// v18.43 bias context of a trade in direction dir: 5 with the D1/3D/W1 bias, 6 bias mixed, 7 against it
+int LrnBiasIdx(int dir) { if(gHtfBias == 0 || dir == 0) return 6; return (dir == gHtfBias) ? 5 : 7; }
+
+// true = this setup must not trade now (auto-off, bad in this session/regime/bias, session cap)
+bool LrnBlocked(string tag, string &why, int dir = 0)
 {
    if(IsTagDisabled(tag)) { why = "SETUP OFF " + tag; return true; }
    int i = TagIndex(tag);
    if(i < 0) return false;
    if(InpLrnSession && LrnCtxBad(i, LrnSesIdx(), InpLrnOffWinPct)) { why = "LEARN OFF " + tag + " " + LrnCtxName(LrnSesIdx()); return true; }
    if(InpLrnRegime  && LrnCtxBad(i, LrnRegIdx(), InpLrnOffWinPct)) { why = "LEARN OFF " + tag + " " + LrnCtxName(LrnRegIdx()); return true; }
+   if(InpLrnBias && dir != 0 && LrnCtxBad(i, LrnBiasIdx(dir), InpLrnOffWinPct)) { why = "LEARN OFF " + tag + " " + LrnCtxName(LrnBiasIdx(dir)); return true; }
    if(InpSmcMaxPerSession > 0 && i >= 20 && gSesCapKey[i] == SmcSesKey() && gSesCapCnt[i] >= InpSmcMaxPerSession)
    { why = "SESSION CAP " + tag; return true; }
    return false;
 }
 
-double LrnLotFactor(string tag)
+double LrnLotFactor(string tag, int dir = 0)
 {
    int i = TagIndex(tag);
    if(i < 0) return 1.0;
    if(InpLrnSession && LrnCtxBad(i, LrnSesIdx(), InpLrnHalfLotWinPct)) return 0.5;
    if(InpLrnRegime  && LrnCtxBad(i, LrnRegIdx(), InpLrnHalfLotWinPct)) return 0.5;
+   if(InpLrnBias && dir != 0 && LrnCtxBad(i, LrnBiasIdx(dir), InpLrnHalfLotWinPct)) return 0.5;
    return 1.0;
 }
 
-void LrnMarkEntry(bool isScalp, string tag)
+void LrnMarkEntry(bool isScalp, string tag, int dir)
 {
-   if(isScalp) { gScEntSes = LrnSesIdx(); gScEntReg = LrnRegIdx(); }
-   else        { gSwEntSes = LrnSesIdx(); gSwEntReg = LrnRegIdx(); }
+   if(isScalp) { gScEntSes = LrnSesIdx(); gScEntReg = LrnRegIdx(); gScEntBia = LrnBiasIdx(dir); }
+   else        { gSwEntSes = LrnSesIdx(); gSwEntReg = LrnRegIdx(); gSwEntBia = LrnBiasIdx(dir); }
+   int jx = isScalp ? 0 : 1; // v18.43 journal snapshot
+   gEntRoom[jx]   = (dir != 0) ? ((dir > 0) ? gRoomB : gRoomS) : -1.0;
+   gEntSesStr[jx] = SesStrength();
    int i = TagIndex(tag);
    if(i >= 0)
    {
@@ -1686,7 +1716,7 @@ void LrnMarkEntry(bool isScalp, string tag)
 
 void LrnAddCtx(int i, int c, bool win)
 {
-   if(c < 0 || c > 4) return;
+   if(c < 0 || c > 7) return;
    if(win) gCtxW[i][c]++; else gCtxL[i][c]++;
    if(gCtxW[i][c] + gCtxL[i][c] > 100) { gCtxW[i][c] = (gCtxW[i][c] + 1) / 2; gCtxL[i][c] = (gCtxL[i][c] + 1) / 2; }
    if(InpPersistStateGV)
@@ -1700,12 +1730,14 @@ void LrnRecordCtx(bool isScalp, string tag, double netPL)
 {
    int ses = isScalp ? gScEntSes : gSwEntSes;
    int reg = isScalp ? gScEntReg : gSwEntReg;
-   if(isScalp) { gScEntSes = -1; gScEntReg = -1; } else { gSwEntSes = -1; gSwEntReg = -1; }
+   int bia = isScalp ? gScEntBia : gSwEntBia;
+   if(isScalp) { gScEntSes = -1; gScEntReg = -1; gScEntBia = -1; } else { gSwEntSes = -1; gSwEntReg = -1; gSwEntBia = -1; }
    SaveCoreStateGV();
    int i = TagIndex(tag);
    if(i < 0 || ses < 0) return;
    LrnAddCtx(i, ses, netPL >= 0.0);
    LrnAddCtx(i, reg, netPL >= 0.0);
+   if(bia >= 5) LrnAddCtx(i, bia, netPL >= 0.0); // v18.43
 }
 
 // Trail self-tune: after a normal trail exit, look 60 min later. Price ran on >= 1 ATR = trail was
@@ -1718,19 +1750,27 @@ double LrnTrailRetracePct(bool isScalp)
    return MathMax(InpTrailTuneMin, MathMin(InpTrailTuneMax, InpProfitRetracePct + adj));
 }
 
-void LrnTrailNote(bool isScalp, int dir)
+// v18.43 trend trail: InpTrendTrailPct tuned by its own after-exit checks (30..85%)
+double TrendTrailPct()
 {
-   if(!InpTrailSelfTune || dir == 0) return;
-   int k = isScalp ? 0 : 1;
+   if(!InpTrendTrailTune) return InpTrendTrailPct;
+   return MathMax(30.0, MathMin(85.0, InpTrendTrailPct + gTrailAdjTr));
+}
+
+void LrnTrailNote(bool isScalp, int dir, bool trendRide = false)
+{
+   if(dir == 0) return;
+   if(trendRide ? !InpTrendTrailTune : !InpTrailSelfTune) return;
+   int k = trendRide ? 2 : (isScalp ? 0 : 1);
    gTtDir[k] = dir;
    gTtPx[k]  = (dir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_BID) : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   gTtAtr[k] = isScalp ? CalcFastAtr(PERIOD_M5, 14) : GetAtrM15();
+   gTtAtr[k] = (k == 0) ? CalcFastAtr(PERIOD_M5, 14) : GetAtrM15();
    gTtT[k]   = TimeCurrent();
 }
 
 void LrnTrailCheck()
 {
-   for(int k = 0; k < 2; k++)
+   for(int k = 0; k < 3; k++)
    {
       int wait = (k == 0) ? 900 : 3600;
       if(gTtDir[k] == 0 || TimeCurrent() - gTtT[k] < wait) continue;
@@ -1738,16 +1778,18 @@ void LrnTrailCheck()
       if(gTtAtr[k] > 0.0 && px > 0.0 && gTtPx[k] > 0.0)
       {
          double mv  = (px - gTtPx[k]) * (double)gTtDir[k];
-         double cur = (k == 0) ? gTrailAdjSc : gTrailAdj;
+         double cur = (k == 0) ? gTrailAdjSc : ((k == 1) ? gTrailAdj : gTrailAdjTr);
          double nxt = cur;
          if(mv >= gTtAtr[k])       nxt += 1.0;   // price ran on: trail was too tight
          else if(mv <= -gTtAtr[k]) nxt -= 1.0;   // price came back: trail was right, tighten a little
-         nxt = MathMax(InpTrailTuneMin - InpProfitRetracePct, MathMin(InpTrailTuneMax - InpProfitRetracePct, nxt));
+         if(k < 2) nxt = MathMax(InpTrailTuneMin - InpProfitRetracePct, MathMin(InpTrailTuneMax - InpProfitRetracePct, nxt));
+         else      nxt = MathMax(30.0 - InpTrendTrailPct, MathMin(85.0 - InpTrendTrailPct, nxt));
          if(nxt != cur)
          {
-            if(k == 0) gTrailAdjSc = nxt; else gTrailAdj = nxt;
+            if(k == 0) gTrailAdjSc = nxt; else if(k == 1) gTrailAdj = nxt; else gTrailAdjTr = nxt;
             PrintFormat("TRAIL SELF-TUNE %s: trail now %.0f%% (after-exit move %.2f ATR)",
-                        (k == 0) ? "SCALP" : "SWING", LrnTrailRetracePct(k == 0), mv / gTtAtr[k]);
+                        (k == 0) ? "SCALP" : ((k == 1) ? "SWING" : "TREND"),
+                        (k < 2) ? LrnTrailRetracePct(k == 0) : TrendTrailPct(), mv / gTtAtr[k]);
             SaveCoreStateGV();
          }
       }
@@ -1825,18 +1867,26 @@ void UpdateTopSetupLabel()
 void LogTradeJournalCSV(const BasketState &st, string reason, double netPL)
 {
    if(!InpLogCsvJournal) return;
-   string fn = "UQ_Journal_" + _Symbol + ".csv";
+   string fn = "UQ_Journal2_" + _Symbol + ".csv"; // v18.43: more columns -> new file
    bool exists = FileIsExist(fn);
    int h = FileOpen(fn, FILE_CSV | FILE_READ | FILE_WRITE | FILE_ANSI, ',');
    if(h == INVALID_HANDLE) return;
 
    FileSeek(h, 0, SEEK_END);
    if(!exists)
-      FileWrite(h, "Time", "Symbol", "Engine", "EntryTag", "ExitReason", "NetPL", "Session", "HMM", "MTF_Bull", "MTF_Bear");
+      FileWrite(h, "Time", "Symbol", "Engine", "EntryTag", "ExitReason", "NetPL", "Session", "HMM", "MTF_Bull", "MTF_Bear",
+                "BiasAtEntry", "HtfBiasNow", "RoomAtEntryATR", "SessionStrength", "HighProb", "TrailPct", "AdrUsedPct", "WasLocked");
 
    string hmmStr = (gHmmState == HMM_TRENDING) ? "TREND" : (gHmmState == HMM_PANIC ? "PANIC" : "RANGE");
+   int jx  = st.isScalp ? 0 : 1;
+   int bia = st.isScalp ? gScEntBia : gSwEntBia;
+   string biaTxt = (bia == 5) ? "WITH" : ((bia == 6) ? "MIXED" : ((bia == 7) ? "AGAINST" : "-"));
+   int ss = gEntSesStr[jx];
    FileWrite(h, TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS), _Symbol, st.tag, st.entryTag,
-             reason, DoubleToString(netPL, 2), gCurrentSession, hmmStr, gMtfBullCount, gMtfBearCount);
+             reason, DoubleToString(netPL, 2), gCurrentSession, hmmStr, gMtfBullCount, gMtfBearCount,
+             biaTxt, BiasName(gHtfBias), DoubleToString(gEntRoom[jx], 2), (ss > 0) ? "PRIME" : ((ss < 0) ? "ASIA" : "NORM"),
+             (st.isScalp ? gScHp : gSwHp) ? "YES" : "NO", DoubleToString(gLastTrailPct[jx], 0),
+             DoubleToString(gAdrUsedPct, 0), (st.isScalp ? gScWasLock : gSwWasLock) ? "YES" : "NO");
    FileClose(h);
 }
 
@@ -2634,13 +2684,13 @@ void CloseBasketSafe(BasketState &st, string reason)
    }
    if(st.isScalp) gScCloseDir = 0; else gSwCloseDir = 0;
    SaveCoreStateGV();
+   LogTradeJournalCSV(st, reason, realizedPL); // v18.43: before the entry snapshot is cleared
    double partBk = st.isScalp ? gScPartBooked : gSwPartBooked; // v18.40: partial profit belongs to this trade
    RecordTagOutcome(st.entryTag, realizedPL + partBk);
    LrnRecordCtx(st.isScalp, st.entryTag, realizedPL + partBk); // v18.42
    EqgRecord(realizedPL + partBk, st.isScalp ? gScWasLock : gSwWasLock); // v18.43
    if(st.isScalp) gScWasLock = false; else gSwWasLock = false;
    if(st.isScalp) gScPartBooked = 0.0; else gSwPartBooked = 0.0;
-   LogTradeJournalCSV(st, reason, realizedPL);
 
    if(st.isScalp && realizedPL > 0.0 && InpUseCrossRescue && InpCrossRescuePct > 0.0)
    {
@@ -2750,7 +2800,7 @@ bool ManageHedgeHarvesting(BasketState &st, const BasketInfo &b)
    if(!InpUseHedgeHarvest || b.totalCount < 2 || b.buyLots <= 0.0 || b.sellLots <= 0.0) return false;
    if((TimeCurrent() - gLastOrderFailTime) < 10) return false;
    datetime lastH = st.isScalp ? gLastHarvestScalpTime : gLastHarvestSwingTime;
-   if((TimeCurrent() - lastH) < MathMax(5, InpHarvestCooldownSec)) return false;
+   if(InpHarvestCooldownSec > 0 && (TimeCurrent() - lastH) < InpHarvestCooldownSec) return false; // 0 = no wait
    if(!IsTradeExecutionAllowed() || !IsSpreadAcceptable()) return false;
 
    ulong  bestWinTk = 0, worstLoseTk = 0;
@@ -3731,7 +3781,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
    // Safe Trend Pyramiding on Strong Runners
    bool actAsSwing = (!st.isScalp || st.promotedToSwing);
    if(InpUseTrendPyramiding && actAsSwing && !(!st.isScalp && gSwingStrong) && b.totalCount <= InpMaxPyramidAdds &&
-      b.netPL >= (InpSwingMinProfitUsd * 1.8) && (TimeCurrent() - st.lastPyramidTime) >= 180)
+      b.netPL >= (InpSwingMinProfitUsd * 1.8) && (TimeCurrent() - st.lastPyramidTime) >= InpPyrWaitSec)
    {
       int domDir = (b.buyLots >= b.sellLots) ? 1 : -1;
       bool strongDir = (gHmmState == HMM_TRENDING && ((domDir > 0 && gMtfBullCount >= 7) || (domDir < 0 && gMtfBearCount >= 7)));
@@ -3753,7 +3803,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
 
    // v18.37 Strong runner pyramiding: add on a fresh extension, keep a 1 ATR profit cushion
    if(InpUseTrendPyramiding && !st.isScalp && gSwingStrong && (b.buyLots <= 0.0 || b.sellLots <= 0.0) &&
-      b.totalCount < 1 + SW_PYR_MAX && b.netPL > 0.0 && (TimeCurrent() - st.lastPyramidTime) >= 300 &&
+      b.totalCount < 1 + SW_PYR_MAX && b.netPL > 0.0 && (TimeCurrent() - st.lastPyramidTime) >= InpRunPyrWaitSec &&
       !gTradingPaused && !gDayProfitLocked && !IsFridayGuardWindow() && IsTradeExecutionAllowed() && IsSpreadAcceptable())
    {
       int pd = (b.buyLots > 0.0) ? 1 : -1;
@@ -3920,11 +3970,13 @@ void ManageUnlimitedTrendExit(BasketState &st)
             runStop = (domDir > 0) ? gSwingPeakPx - SW_RUN_ATR_MULT * rm * atr15 : gSwingPeakPx + SW_RUN_ATR_MULT * rm * atr15;
          bool atrHit  = (runStop > 0.0 && ((domDir > 0 && curPx <= runStop) || (domDir < 0 && curPx >= runStop)));
          bool htfFlip = (gMtfEmaDir[3] == -domDir && gMtfEmaDir[5] == -domDir); // M15 + H1 closed against EMA21
-         double give  = htfFlip ? SW_RUN_FLIP_GIVEBACK : (riding ? MathMax(SW_RUN_GIVEBACK, InpTrendTrailPct) : SW_RUN_GIVEBACK);
+         double give  = htfFlip ? SW_RUN_FLIP_GIVEBACK : (riding ? MathMax(SW_RUN_GIVEBACK, TrendTrailPct()) : SW_RUN_GIVEBACK);
+         gLastTrailPct[1] = give;
          double runFloor = st.peakProfit * (1.0 - give / 100.0);
          bool giveHit = (b.netPL <= runFloor);
          if(b.netPL > 0.50 && (atrHit || giveHit))
          {
+            if(riding && !htfFlip) LrnTrailNote(false, domDir, true); // v18.43: judge this trend exit later
             CloseBasketSafe(st, atrHit ? "RUNNER ATR TRAIL" : (htfFlip ? "RUNNER HTF FLIP" : "RUNNER GIVEBACK"));
             return;
          }
@@ -3949,19 +4001,22 @@ void ManageUnlimitedTrendExit(BasketState &st)
       bool kalmanFlip = (domDir > 0 && st.peakKalmanBuy  > 0.0 && gKalmanPrice < st.peakKalmanBuy  - rideBuf) ||
                         (domDir < 0 && st.peakKalmanSell > 0.0 && gKalmanPrice > st.peakKalmanSell + rideBuf);
       bool wickFlip   = (gWickConsensusDir != 0 && gWickConsensusDir != domDir);
-      bool trendFlipped = (kalmanFlip || wickFlip);
+      bool ridingNow  = TrendRiding(domDir);
+      // v18.43: while the trend runs, only a confirmed flip tightens (Kalman flip + M15 closed against EMA21)
+      bool trendFlipped = (ridingNow && InpTrendConfirmFlip) ? (kalmanFlip && gMtfEmaDir[3] == -domDir) : (kalmanFlip || wickFlip);
 
       double retracePct = trendFlipped ? InpTightFlipRetracePct
                           : MathMax(5.0, MathMin(80.0, LrnTrailRetracePct(!actAsSwing) + RoomTrailAdj(domDir))); // v18.42 self-tune, v18.43 trend room
       bool ridingT = (!trendFlipped && TrendRiding(domDir));
       if(ridingT) // v18.43: trend running -> loose trail; room / self-tune may loosen it, never tighten it
-         retracePct = MathMin(90.0, MathMax(InpTrendTrailPct, LrnTrailRetracePct(!actAsSwing) + MathMax(0.0, RoomTrailAdj(domDir))));
+         retracePct = MathMin(90.0, MathMax(TrendTrailPct(), LrnTrailRetracePct(!actAsSwing) + MathMax(0.0, RoomTrailAdj(domDir))));
+      gLastTrailPct[st.isScalp ? 0 : 1] = retracePct;
       double floorProfit = st.peakProfit * (1.0 - retracePct / 100.0);
       if(floorProfit < 0.50) floorProfit = 0.50;
 
       if(b.netPL <= floorProfit && b.netPL > 0.0)
       {
-         if(!trendFlipped) LrnTrailNote(!actAsSwing, domDir); // v18.42: judge this exit later
+         if(!trendFlipped) LrnTrailNote(!actAsSwing, domDir, ridingT); // v18.42: judge this exit later (v18.43: trend slot)
          CloseBasketSafe(st, trendFlipped ? "FLIP TIGHT PROFIT SL" : "RUNNER TRAIL PROFIT");
          return;
       }
@@ -4643,7 +4698,7 @@ void SmcVote(bool swingClass, int d, string t)
 {
    if(d == 0) return;
    string why = "";
-   if(LrnBlocked(t, why)) return; // v18.42: silent (EngVote reports blocks at entry time)
+   if(LrnBlocked(t, why, d)) return; // v18.42: silent (EngVote reports blocks at entry time)
    if(swingClass)
    {
       if(d > 0) { gSmcSwB++; if(gSmcSwTagB == "") gSmcSwTagB = t; }
@@ -4934,7 +4989,7 @@ void EngVote(int d, string t, int &vB, int &vS, string &tB, string &tS)
 {
    if(d == 0 || t == "") return;
    string why = "";
-   if(LrnBlocked(t, why)) { NoteBlock(why); return; }
+   if(LrnBlocked(t, why, d)) { NoteBlock(why); return; }
    if(d > 0) { vB++; if(tB == "") tB = t; }
    else      { vS++; if(tS == "") tS = t; }
 }
@@ -4957,7 +5012,7 @@ void ExecuteScalpEntry()
    GetBasketInfo(InpMagicScalp, b);
    if(b.totalCount > 0) return;
    if((TimeCurrent() - gScalp.lastCloseTime) < ScalpWaitSec()) return; // v18.43: bias / session wait
-   if(gScalp.lastEntryTime >= iTime(_Symbol, PERIOD_M1, 0)) return; // v18.30: one scalp per M1 bar
+   if(InpScalpOnePerM1 && gScalp.lastEntryTime >= iTime(_Symbol, PERIOD_M1, 0)) return; // v18.30, now optional
    if(gHmmState == HMM_PANIC) { NoteBlock("HMM PANIC"); return; }
    if(IsFridayGuardWindow()) { NoteBlock("FRIDAY GUARD"); return; } // v18.30
    if(gDayProfitLocked) { gScalp.statusText = "DAY PROFIT LOCK"; NoteBlock("DAY PROFIT LOCK"); return; } // v18.42
@@ -5100,7 +5155,7 @@ void ExecuteScalpEntry()
    }
 
    double baseLot = CalcBaseLot(true);
-   double lot = ScaleLot(baseLot, LrnLotFactor(tag) * (hp ? InpHighProbLotMult : 1.0) * SesLotMult() * EqgLotMult()); // v18.42, v18.43
+   double lot = ScaleLot(baseLot, LrnLotFactor(tag, dir) * (hp ? InpHighProbLotMult : 1.0) * SesLotMult() * EqgLotMult()); // v18.42, v18.43
    // v18.29: skip the scalp when the spread alone would eat too much of the profit target
    double spreadCost = (ask - bid) * MoneyPerPriceUnit(baseLot);
    if(SCALP_SPREAD_MAX_SHARE > 0.0 && spreadCost > InpScalpMinProfitUsd * SCALP_SPREAD_MAX_SHARE) // v18.43: 0 = off
@@ -5129,7 +5184,7 @@ void ExecuteScalpEntry()
       gScalp.entryTag      = tag;
       MarkTagEntry(tag); // v18.39
       gScHp = hp;
-      LrnMarkEntry(true, tag); // v18.42
+      LrnMarkEntry(true, tag, dir); // v18.42
       SmcOnEntry(tag);
       gScalp.lastEntryTime = TimeCurrent();
       gScalp.statusText    = (hp ? "OPEN HP " : "OPEN ") + tag + " (" + IntegerToString(hpCount) + ")";
@@ -5212,7 +5267,7 @@ void ExecuteSwingEntry()
    if(MxBlocksEntry(dir)) { gSwing.statusText = "NEWS/MACRO BLOCK"; NoteBlock("NEWS/MACRO"); return; } // v18.28
 
    double baseLot = CalcBaseLot(false);
-   double lot = ScaleLot(baseLot, LrnLotFactor(tag) * (hp ? InpHighProbLotMult : 1.0) * EqgLotMult()); // v18.42, v18.43
+   double lot = ScaleLot(baseLot, LrnLotFactor(tag, dir) * (hp ? InpHighProbLotMult : 1.0) * EqgLotMult()); // v18.42, v18.43
    ENUM_ORDER_TYPE oType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    if(!HasEnoughMargin(oType, lot) || !CanAddExposure(InpMagicSwing, lot))
    {
@@ -5232,7 +5287,7 @@ void ExecuteSwingEntry()
       gSwing.entryTag      = tag;
       MarkTagEntry(tag); // v18.39
       gSwHp = hp;
-      LrnMarkEntry(false, tag); // v18.42
+      LrnMarkEntry(false, tag, dir); // v18.42
       SmcOnEntry(tag);
       gSwing.lastEntryTime = TimeCurrent();
       // v18.38: trend re-entry / catcher do not refresh the Bayes score -> judge them on HMM + MTF only
@@ -5457,7 +5512,8 @@ void UpdatePanel(bool force = false)
                "/4 | B[" + gSmcListB + "] S[" + gSmcListS + "]", C'200,160,255', 8);
    CreateLabel(gPrefix + "L13", x + 10, y + 248,
                "HP>=" + IntegerToString(InpHighProbMinSetups) + " x" + DoubleToString(InpHighProbLotMult, 1) +
-               " | Trail SC " + DoubleToString(LrnTrailRetracePct(true), 0) + "% SW " + DoubleToString(LrnTrailRetracePct(false), 0) + "%" +
+               " | Trail SC " + DoubleToString(LrnTrailRetracePct(true), 0) + "% SW " + DoubleToString(LrnTrailRetracePct(false), 0) +
+               "% TR " + DoubleToString(TrendTrailPct(), 0) + "%" +
                (gDayProfitLocked ? " | DAY LOCK" : "") + " | " + gHpText, C'180,230,200', 8);
 
    // v18.43 bias / trend room / guards
@@ -6793,7 +6849,7 @@ int OnInit()
       return INIT_PARAMETERS_INCORRECT;
    }
    // v18.43 range check for group 18
-   if(InpMaxSpreadPts < 0 || InpBiasMinAgree < 1 || InpBiasMinAgree > 3 || InpBiasScalpCoolSec < 0 || InpScalpWaitSec < 0 || InpTrendTrailPct <= 0.0 || InpTrendTrailPct >= 95.0 || InpTrendMinMtf < 1 || InpTrendMinMtf > 10 || InpSwingWaitSec < 0 || InpBiasReScalpMult < 1.0 ||
+   if(InpMaxSpreadPts < 0 || InpBiasMinAgree < 1 || InpBiasMinAgree > 3 || InpBiasScalpCoolSec < 0 || InpScalpWaitSec < 0 || InpTrendTrailPct <= 0.0 || InpTrendTrailPct >= 95.0 || InpTrendMinMtf < 1 || InpTrendMinMtf > 10 || InpSwingWaitSec < 0 || InpPyrWaitSec < 0 || InpRunPyrWaitSec < 0 || InpBiasReScalpMult < 1.0 ||
       InpPplMinNetUsd < 0.0 || InpPplCooldownSec < 0 || InpAdrDays < 3 || InpAdrDays > 60 || InpRoomNoEntryAdrPct < 0.0 ||
       InpRoomTightAtr < 0.0 || InpRoomWideAtr <= InpRoomTightAtr || InpRoomTrailStep < 0.0 || InpRoomTrailStep >= 50.0 ||
       InpLiqPartialPct <= 0.0 || InpLiqPartialPct > 90.0 || InpLiqTolAtr < 0.0 || InpSesPrimeLotMult <= 0.0 ||
@@ -6804,6 +6860,9 @@ int OnInit()
       return INIT_PARAMETERS_INCORRECT;
    }
    ArrayInitialize(gPplLastT, 0);
+   ArrayInitialize(gEntRoom, -1.0);
+   ArrayInitialize(gEntSesStr, 0);
+   ArrayInitialize(gLastTrailPct, 0.0);
    ArrayInitialize(gPplDcaHold, 0);
    if(MQLInfoInteger(MQL_TESTER) != 0 && InpUseSmcPack && InpSmcNewsCont)
       Print("NOTE: NEWS_CONT needs the economic calendar, which the Strategy Tester does not provide. It works live only.");
