@@ -1,4 +1,4 @@
-; Dual Quant v18.42 (ULTIMATE_QUANT_SMC_v18.24.mq5) - BTCUSD - Safe: chhota martingale 1.0-1.3x, max 4 legs, freeze at 3, DD 3%/8%, compounding max 2x
+; Dual Quant v18.43 (ULTIMATE_QUANT_SMC_v18.24.mq5) - BTCUSD - Safe: chhota martingale 1.0-1.3x, max 4 legs, freeze at 3, DD 3%/8%, compounding max 2x
 ; Load on a BTCUSD chart. Base lot 0.01 fixed: change InpScalpBaseLot / InpSwingBaseLot for your size.
 InpTradeMode=0
 InpEnableScalpEngine=true
@@ -56,3 +56,13 @@ InpLrnSession=true
 InpLrnRegime=true
 InpTrailSelfTune=true
 InpDailyProfitLockPct=2.0
+InpMaxSpreadPts=0
+InpUseHtfBias=true
+InpBiasMinAgree=2
+InpSwingNeedH1H4=true
+InpUseProfitPaysLoser=true
+InpUseTrendRoom=true
+InpLiqPartial=true
+InpSessionScale=true
+InpUseEquityGuard=true
+InpMobileAlerts=true
