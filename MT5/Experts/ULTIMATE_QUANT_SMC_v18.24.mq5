@@ -389,6 +389,8 @@ input bool   InpTrailSelfTune      = true; // Trail self-tune: trail % adapts to
 input double InpTrailTuneMin       = 20.0; // Trail self-tune: min trail %
 input double InpTrailTuneMax       = 45.0; // Trail self-tune: max trail %
 input double InpDailyProfitLockPct = 2.0;  // Day profit lock: no new entries after +X% equity today (0 = off)
+input double InpTesterGmtOffsetH   = 2.0;  // Strategy Tester only: broker server GMT offset in winter (hours)
+input bool   InpTesterUsDstShift   = true; // Strategy Tester only: +1h while US summer time (NY-close brokers)
 
 // v18.38 Trading Mode switches
 bool ScalpOn()      { return InpEnableScalpEngine && InpTradeMode != TM_SWING_ONLY; }
@@ -605,7 +607,7 @@ int         gMxFng = 0;
 string      gMxFngTxt = "";
 
 //--- v18.42 SMC setup pack, learning & high probability state ---
-struct SmcArm { int dir; int stage; double lvl; datetime exp; };
+struct SmcArm { int dir; int stage; double lvl; datetime exp; datetime bar; };
 struct SmcOrb { int day; double hi; double lo; int brk; datetime brkTime; bool used; datetime openSrv; };
 int      gSmcH1Dir = 0, gSmcM15Dir = 0, gSmcScoreB = 0, gSmcScoreS = 0;
 int      gSmcScB = 0, gSmcScS = 0, gSmcSwB = 0, gSmcSwS = 0;
@@ -620,11 +622,13 @@ string   gHpText = "";                             // last high-probability deci
 int      gCtxW[TAG_MAX][5], gCtxL[TAG_MAX][5];     // wins/losses per setup: 0 Asia 1 London 2 NY 3 trend 4 range
 int      gSesCapKey[TAG_MAX], gSesCapCnt[TAG_MAX]; // trades per setup per session
 int      gScEntSes = -1, gScEntReg = -1, gSwEntSes = -1, gSwEntReg = -1;
-double   gTrailAdj = 0.0;                          // trail self-tune offset (% points)
-int      gTtDir = 0;
-double   gTtPx = 0.0, gTtAtr = 0.0;
-datetime gTtT = 0;
+double   gTrailAdj = 0.0, gTrailAdjSc = 0.0;       // trail self-tune offset (% points): swing / scalp
+int      gTtDir[2];                                // pending after-exit checks: [0] scalp, [1] swing
+double   gTtPx[2], gTtAtr[2];
+datetime gTtT[2];
 bool     gDayProfitLocked = false;
+bool     gScHp = false, gSwHp = false;             // basket opened with the high-probability lot
+datetime gLastBayesTime = 0;                       // last Bayes evaluation
 
 //--- Forward Declarations ---
 void   CloseBasketSafe(BasketState &st, string reason);
@@ -863,12 +867,50 @@ bool IsTradeExecutionAllowed()
    return true;
 }
 
+bool SmcUsDst(datetime utc)
+{
+   MqlDateTime d;
+   TimeToStruct(utc, d);
+   if(d.mon < 3 || d.mon > 11) return false;
+   if(d.mon > 3 && d.mon < 11) return true;
+   int dow1 = ((d.day_of_week - (d.day - 1)) % 7 + 7) % 7;   // weekday of the 1st
+   int firstSun = 1 + (7 - dow1) % 7;
+   if(d.mon == 3) { int st = firstSun + 7; return (d.day > st || (d.day == st && d.hour >= 7)); }
+   return (d.day < firstSun || (d.day == firstSun && d.hour < 6));
+}
+
+bool SmcUkDst(datetime utc)
+{
+   MqlDateTime d;
+   TimeToStruct(utc, d);
+   if(d.mon < 3 || d.mon > 10) return false;
+   if(d.mon > 3 && d.mon < 10) return true;
+   int dow31 = (d.day_of_week + (31 - d.day)) % 7;            // weekday of the 31st
+   int lastSun = 31 - dow31;
+   if(d.mon == 3) return (d.day > lastSun || (d.day == lastSun && d.hour >= 1));
+   return (d.day < lastSun || (d.day == lastSun && d.hour < 1));
+}
+
+// v18.42: broker server offset to UTC. Live: from TimeGMT(). Strategy Tester: TimeGMT() equals
+// server time there, so the offset comes from the inputs (else every UTC session is shifted).
+long SrvGmtOffsetSec()
+{
+   if(MQLInfoInteger(MQL_TESTER) != 0)
+   {
+      long off = (long)MathRound(InpTesterGmtOffsetH * 3600.0);
+      if(InpTesterUsDstShift && SmcUsDst(TimeCurrent() - (datetime)off)) off += 3600;
+      return off;
+   }
+   datetime sv = TimeCurrent(), gm = TimeGMT();
+   return (long)MathRound((double)(sv - gm) / 900.0) * 900;
+}
+
 // v18.30: Friday evening (gold/FX): no new entries and no DCA before the weekend gap.
 bool IsFridayGuardWindow()
 {
    if(!InpFridayCloseGuard || gIsCrypto) return false;
    MqlDateTime u;
-   TimeToStruct(TimeGMT(), u);
+   TimeToStruct(TimeCurrent() - (datetime)SrvGmtOffsetSec(), u); // v18.42: tester-safe UTC
    return (u.day_of_week == 5 && u.hour >= InpFridayGuardHourUTC);
 }
 
@@ -1289,6 +1331,9 @@ void SaveCoreStateGV()
    GlobalVariableSet(CoreGvKey("SW_PBK"),      gSwPartBooked);
    GlobalVariableSet(CoreGvKey("DAY_PLOCK"),   gDayProfitLocked ? 1.0 : 0.0); // v18.42
    GlobalVariableSet(CoreGvKey("TRL_ADJ"),     gTrailAdj);
+   GlobalVariableSet(CoreGvKey("TRL_ADJS"),    gTrailAdjSc);
+   GlobalVariableSet(CoreGvKey("SC_HP"),       gScHp ? 1.0 : 0.0);
+   GlobalVariableSet(CoreGvKey("SW_HP"),       gSwHp ? 1.0 : 0.0);
    GlobalVariableSet(CoreGvKey("SC_ESES"),     (double)gScEntSes);
    GlobalVariableSet(CoreGvKey("SC_EREG"),     (double)gScEntReg);
    GlobalVariableSet(CoreGvKey("SW_ESES"),     (double)gSwEntSes);
@@ -1318,6 +1363,9 @@ void LoadCoreStateGV()
    if(GlobalVariableCheck(CoreGvKey("SW_PBK")))  gSwPartBooked = GlobalVariableGet(CoreGvKey("SW_PBK"));
    if(GlobalVariableCheck(CoreGvKey("DAY_PLOCK"))) gDayProfitLocked = (GlobalVariableGet(CoreGvKey("DAY_PLOCK")) > 0.5); // v18.42
    if(GlobalVariableCheck(CoreGvKey("TRL_ADJ")))   gTrailAdj = GlobalVariableGet(CoreGvKey("TRL_ADJ"));
+   if(GlobalVariableCheck(CoreGvKey("TRL_ADJS")))  gTrailAdjSc = GlobalVariableGet(CoreGvKey("TRL_ADJS"));
+   if(GlobalVariableCheck(CoreGvKey("SC_HP")))     gScHp = (GlobalVariableGet(CoreGvKey("SC_HP")) > 0.5);
+   if(GlobalVariableCheck(CoreGvKey("SW_HP")))     gSwHp = (GlobalVariableGet(CoreGvKey("SW_HP")) > 0.5);
    if(GlobalVariableCheck(CoreGvKey("SC_ESES")))   gScEntSes = (int)MathRound(GlobalVariableGet(CoreGvKey("SC_ESES")));
    if(GlobalVariableCheck(CoreGvKey("SC_EREG")))   gScEntReg = (int)MathRound(GlobalVariableGet(CoreGvKey("SC_EREG")));
    if(GlobalVariableCheck(CoreGvKey("SW_ESES")))   gSwEntSes = (int)MathRound(GlobalVariableGet(CoreGvKey("SW_ESES")));
@@ -1578,39 +1626,49 @@ void LrnRecordCtx(bool isScalp, string tag, double netPL)
 
 // Trail self-tune: after a normal trail exit, look 60 min later. Price ran on >= 1 ATR = trail was
 // too tight (+2%); price came back >= 1 ATR = trail was right, tighten a little (-1%).
-double LrnTrailRetracePct()
+// Scalp: judged 15 min later against ATR(M5). Swing: 60 min later against ATR(M15). Steps are +/-1%.
+double LrnTrailRetracePct(bool isScalp)
 {
    if(!InpTrailSelfTune) return InpProfitRetracePct;
-   return MathMax(InpTrailTuneMin, MathMin(InpTrailTuneMax, InpProfitRetracePct + gTrailAdj));
+   double adj = isScalp ? gTrailAdjSc : gTrailAdj;
+   return MathMax(InpTrailTuneMin, MathMin(InpTrailTuneMax, InpProfitRetracePct + adj));
 }
 
-void LrnTrailNote(int dir)
+void LrnTrailNote(bool isScalp, int dir)
 {
    if(!InpTrailSelfTune || dir == 0) return;
-   gTtDir = dir;
-   gTtPx  = (dir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_BID) : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   gTtAtr = GetAtrM15();
-   gTtT   = TimeCurrent();
+   int k = isScalp ? 0 : 1;
+   gTtDir[k] = dir;
+   gTtPx[k]  = (dir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_BID) : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   gTtAtr[k] = isScalp ? CalcFastAtr(PERIOD_M5, 14) : GetAtrM15();
+   gTtT[k]   = TimeCurrent();
 }
 
 void LrnTrailCheck()
 {
-   if(gTtDir == 0 || TimeCurrent() - gTtT < 3600) return;
-   double px = (gTtDir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_BID) : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   if(gTtAtr > 0.0 && px > 0.0 && gTtPx > 0.0)
+   for(int k = 0; k < 2; k++)
    {
-      double mv = (px - gTtPx) * (double)gTtDir;
-      double old = gTrailAdj;
-      if(mv >= gTtAtr)       gTrailAdj += 2.0;
-      else if(mv <= -gTtAtr) gTrailAdj -= 1.0;
-      gTrailAdj = MathMax(InpTrailTuneMin - InpProfitRetracePct, MathMin(InpTrailTuneMax - InpProfitRetracePct, gTrailAdj));
-      if(gTrailAdj != old)
+      int wait = (k == 0) ? 900 : 3600;
+      if(gTtDir[k] == 0 || TimeCurrent() - gTtT[k] < wait) continue;
+      double px = (gTtDir[k] > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_BID) : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+      if(gTtAtr[k] > 0.0 && px > 0.0 && gTtPx[k] > 0.0)
       {
-         PrintFormat("TRAIL SELF-TUNE: trail now %.0f%% (after-exit move %.2f ATR)", LrnTrailRetracePct(), mv / gTtAtr);
-         SaveCoreStateGV();
+         double mv  = (px - gTtPx[k]) * (double)gTtDir[k];
+         double cur = (k == 0) ? gTrailAdjSc : gTrailAdj;
+         double nxt = cur;
+         if(mv >= gTtAtr[k])       nxt += 1.0;   // price ran on: trail was too tight
+         else if(mv <= -gTtAtr[k]) nxt -= 1.0;   // price came back: trail was right, tighten a little
+         nxt = MathMax(InpTrailTuneMin - InpProfitRetracePct, MathMin(InpTrailTuneMax - InpProfitRetracePct, nxt));
+         if(nxt != cur)
+         {
+            if(k == 0) gTrailAdjSc = nxt; else gTrailAdj = nxt;
+            PrintFormat("TRAIL SELF-TUNE %s: trail now %.0f%% (after-exit move %.2f ATR)",
+                        (k == 0) ? "SCALP" : "SWING", LrnTrailRetracePct(k == 0), mv / gTtAtr[k]);
+            SaveCoreStateGV();
+         }
       }
+      gTtDir[k] = 0;
    }
-   gTtDir = 0;
 }
 
 // Scales a normalized base lot without applying the DD throttle a second time.
@@ -1824,8 +1882,7 @@ void UpdateMonteCarloProb()
 void UpdateSessionsAndRanges()
 {
    datetime srvNow = TimeCurrent();
-   datetime gmtNow = TimeGMT();
-   long offsetSec = (long)MathRound((double)(srvNow - gmtNow) / 900.0) * 900;
+   long offsetSec = SrvGmtOffsetSec(); // v18.42: tester-safe
    datetime utcNow = srvNow - (datetime)offsetSec;
 
    MqlDateTime dt;
@@ -2367,6 +2424,7 @@ int EvaluateBayesianSwing(string &outTag)
 
    gLastBayesBuy  = (maxPts > 0.0) ? MathMin(1.0, bullPts / maxPts) : 0.0;
    gLastBayesSell = (maxPts > 0.0) ? MathMin(1.0, bearPts / maxPts) : 0.0;
+   gLastBayesTime = TimeCurrent(); // v18.42
 
    double reqScore = gEquityThrottled ? MathMin(0.85, InpSwingBayesThreshold + 0.10) : InpSwingBayesThreshold;
    // v18.37: in a strong trend the with-trend swing needs a slightly lower score (enter early)
@@ -2506,6 +2564,7 @@ void CloseBasketSafe(BasketState &st, string reason)
 
    SetBasketFreezeLock(st, false, 0.0, 0);
    if(!st.isScalp) gSwingStrong = false; // v18.34
+   if(st.isScalp) gScHp = false; else gSwHp = false; // v18.42
    st.lastCloseTime = TimeCurrent();
    st.statusText    = "CLOSED: " + reason;
    gStatusText      = "[" + st.tag + "] " + reason + " ($" + DoubleToString(realizedPL, 2) + ")";
@@ -3114,7 +3173,7 @@ void ManageDynamicPartialPruning(BasketState &st)
 //+------------------------------------------------------------------+
 void TryOpenCompanionSwing(int dir, string tag)
 {
-   if(!SwingOn() || !InpScalpPlusSwingDual || gTradingPaused || !IsTradeExecutionAllowed()) return;
+   if(!SwingOn() || !InpScalpPlusSwingDual || gTradingPaused || gDayProfitLocked || !IsTradeExecutionAllowed()) return;
    if(MxBlocksEntry(dir) || IsFridayGuardWindow()) return; // v18.28 / v18.30
    BasketInfo sw;
    GetBasketInfo(InpMagicSwing, sw);
@@ -3133,6 +3192,7 @@ void TryOpenCompanionSwing(int dir, string tag)
    {
       gBasketCacheValid = false;
       gSwing.entryTag      = "CO_" + tag;
+      gSwHp = false; // v18.42
       gSwing.lastEntryTime = TimeCurrent();
       gSwingStrong = (gHmmState == HMM_TRENDING && ((dir > 0) ? gMtfBullCount : gMtfBearCount) >= SW_STRONG_MTF); // v18.34
       gSwingPeakPx = 0.0;
@@ -3214,7 +3274,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
    {
       int domDir = (b.buyLots >= b.sellLots) ? 1 : -1;
       bool strongDir = (gHmmState == HMM_TRENDING && ((domDir > 0 && gMtfBullCount >= 7) || (domDir < 0 && gMtfBearCount >= 7)));
-      if(strongDir && !gTradingPaused && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
+      if(strongDir && !gTradingPaused && !gDayProfitLocked && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
       {
          double pyrLot = NormalizeLot(CalcBaseLot(st.isScalp) * 0.50, false);
          ENUM_ORDER_TYPE oType = (domDir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
@@ -3233,7 +3293,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
    // v18.37 Strong runner pyramiding: add on a fresh extension, keep a 1 ATR profit cushion
    if(InpUseTrendPyramiding && !st.isScalp && gSwingStrong && (b.buyLots <= 0.0 || b.sellLots <= 0.0) &&
       b.totalCount < 1 + SW_PYR_MAX && b.netPL > 0.0 && (TimeCurrent() - st.lastPyramidTime) >= 300 &&
-      !gTradingPaused && !IsFridayGuardWindow() && IsTradeExecutionAllowed() && IsSpreadAcceptable())
+      !gTradingPaused && !gDayProfitLocked && !IsFridayGuardWindow() && IsTradeExecutionAllowed() && IsSpreadAcceptable())
    {
       int pd = (b.buyLots > 0.0) ? 1 : -1;
       double atrP = GetAtrM15();
@@ -3382,13 +3442,13 @@ void ManageUnlimitedTrendExit(BasketState &st)
       bool wickFlip   = (gWickConsensusDir != 0 && gWickConsensusDir != domDir);
       bool trendFlipped = (kalmanFlip || wickFlip);
 
-      double retracePct = trendFlipped ? InpTightFlipRetracePct : LrnTrailRetracePct(); // v18.42 self-tune
+      double retracePct = trendFlipped ? InpTightFlipRetracePct : LrnTrailRetracePct(!actAsSwing); // v18.42 self-tune
       double floorProfit = st.peakProfit * (1.0 - retracePct / 100.0);
       if(floorProfit < 0.50) floorProfit = 0.50;
 
       if(b.netPL <= floorProfit && b.netPL > 0.0)
       {
-         if(!trendFlipped) LrnTrailNote(domDir); // v18.42: judge this exit 60 min later
+         if(!trendFlipped) LrnTrailNote(!actAsSwing, domDir); // v18.42: judge this exit later
          CloseBasketSafe(st, trendFlipped ? "FLIP TIGHT PROFIT SL" : "RUNNER TRAIL PROFIT");
          return;
       }
@@ -3612,7 +3672,10 @@ void ManageSmartRecovery(BasketState &st)
       double mult = InpDcaMultiplier;
       if(InpUseSmartMarti) mult = SmartMartiMult(st, b, wantDir, mStr); // v18.35
       martiTag = " x" + DoubleToString(mult, 2) + (InpUseSmartMarti ? " str " + DoubleToString(mStr, 2) : "");
-      nextLot = NormalizeLot(b.lastLot * mult, false);
+      double refLot = b.lastLot;
+      if((st.isScalp ? gScHp : gSwHp) && b.totalCount <= 1)       // v18.42: 5x first leg -> DCA from base lot
+         refLot = MathMin(b.lastLot, CalcBaseLot(st.isScalp));
+      nextLot = NormalizeLot(refLot * mult, false);
       if(InpUseSmartMarti && InpMartiMaxLegX > 0.0)
       {
          double legCap = NormalizeLot(CalcBaseLot(st.isScalp) * InpMartiMaxLegX, false);
@@ -3855,35 +3918,7 @@ void DetectBreakoutBoom()
 //|  NEWS_CONT high-impact news spike, first M1 pullback after it    |
 //| Reversal score X/4: V-recovery 80%, CISD, double sweep, volume   |
 //+------------------------------------------------------------------+
-long SmcOffset()
-{
-   datetime sv = TimeCurrent(), gm = TimeGMT();
-   return (long)MathRound((double)(sv - gm) / 900.0) * 900;
-}
-
-bool SmcUsDst(datetime utc)
-{
-   MqlDateTime d;
-   TimeToStruct(utc, d);
-   if(d.mon < 3 || d.mon > 11) return false;
-   if(d.mon > 3 && d.mon < 11) return true;
-   int dow1 = ((d.day_of_week - (d.day - 1)) % 7 + 7) % 7;   // weekday of the 1st
-   int firstSun = 1 + (7 - dow1) % 7;
-   if(d.mon == 3) { int st = firstSun + 7; return (d.day > st || (d.day == st && d.hour >= 7)); }
-   return (d.day < firstSun || (d.day == firstSun && d.hour < 6));
-}
-
-bool SmcUkDst(datetime utc)
-{
-   MqlDateTime d;
-   TimeToStruct(utc, d);
-   if(d.mon < 3 || d.mon > 10) return false;
-   if(d.mon > 3 && d.mon < 10) return true;
-   int dow31 = (d.day_of_week + (31 - d.day)) % 7;            // weekday of the 31st
-   int lastSun = 31 - dow31;
-   if(d.mon == 3) return (d.day > lastSun || (d.day == lastSun && d.hour >= 1));
-   return (d.day < lastSun || (d.day == lastSun && d.hour < 1));
-}
+long SmcOffset() { return SrvGmtOffsetSec(); }
 
 bool SmcIsSwing(ENUM_TIMEFRAMES tf, int i, int n, bool high)
 {
@@ -3935,7 +3970,7 @@ int SmcStructDir(ENUM_TIMEFRAMES tf)
 }
 
 // Newest 3-candle FVG in direction d that no close has run through.
-bool SmcFindFvg(ENUM_TIMEFRAMES tf, int d, int look, double &top, double &bot, int &idx)
+bool SmcFindFvg(ENUM_TIMEFRAMES tf, int d, int look, double &top, double &bot, int &idx, bool obEdge = false)
 {
    top = 0.0; bot = 0.0; idx = -1;
    double minGap = CalcFastAtr(tf, 14) * InpSmcFvgMinAtr;
@@ -3946,11 +3981,14 @@ bool SmcFindFvg(ENUM_TIMEFRAMES tf, int d, int look, double &top, double &bot, i
       if(d > 0) { b = iHigh(_Symbol, tf, i + 2); t = iLow(_Symbol, tf, i); }
       else      { b = iHigh(_Symbol, tf, i);     t = iLow(_Symbol, tf, i + 2); }
       if(b <= 0.0 || t - b <= minGap) continue;
+      // v18.42: with obEdge the zone dies only when a close goes beyond the order block candle
+      double lowEdge  = (obEdge && d > 0) ? MathMin(b, iLow(_Symbol, tf, i + 2))  : b;
+      double highEdge = (obEdge && d < 0) ? MathMax(t, iHigh(_Symbol, tf, i + 2)) : t;
       bool dead = false;
       for(int j = 1; j < i; j++)
       {
          double cj = iClose(_Symbol, tf, j);
-         if((d > 0 && cj < b) || (d < 0 && cj > t)) { dead = true; break; }
+         if((d > 0 && cj < lowEdge) || (d < 0 && cj > highEdge)) { dead = true; break; }
       }
       if(dead) continue;
       top = t; bot = b; idx = i;
@@ -3965,7 +4003,7 @@ bool SmcPoi(ENUM_TIMEFRAMES tf, int d, double &pTop, double &pBot, int &age)
    double ft, fb;
    int i;
    pTop = 0.0; pBot = 0.0; age = 0;
-   if(!SmcFindFvg(tf, d, InpSmcPoiBars, ft, fb, i)) return false;
+   if(!SmcFindFvg(tf, d, InpSmcPoiBars, ft, fb, i, true)) return false;
    if(d > 0) { pTop = ft; pBot = MathMin(fb, iLow(_Symbol, tf, i + 2)); }
    else      { pTop = MathMax(ft, iHigh(_Symbol, tf, i + 2)); pBot = fb; }
    for(int j = 1; j < i; j++)
@@ -4083,7 +4121,7 @@ void SmcVote(bool swingClass, int d, string t)
 {
    if(d == 0) return;
    string why = "";
-   if(LrnBlocked(t, why)) { NoteBlock(why); return; }
+   if(LrnBlocked(t, why)) return; // v18.42: silent (EngVote reports blocks at entry time)
    if(swingClass)
    {
       if(d > 0) { gSmcSwB++; if(gSmcSwTagB == "") gSmcSwTagB = t; }
@@ -4201,8 +4239,12 @@ void SmcScanAll()
       else if(inNyKz) SmcRangeHL(ldnOpen + (datetime)off, nyOpen - 3600 + (datetime)off, rh, rl);
       if(rh > rl && rl > 0.0)
       {
-         if(SmcSweptAt(PERIOD_M5, 1, -1, rh))     { gArmSes.dir = -1; gArmSes.lvl = rh; gArmSes.exp = TimeCurrent() + 45 * 60; }
-         else if(SmcSweptAt(PERIOD_M5, 1, 1, rl)) { gArmSes.dir = 1;  gArmSes.lvl = rl; gArmSes.exp = TimeCurrent() + 45 * 60; }
+         datetime sb = iTime(_Symbol, PERIOD_M5, 1);
+         if(sb != gArmSes.bar)   // v18.42: a sweep candle arms only once (no second trade from the same sweep)
+         {
+            if(SmcSweptAt(PERIOD_M5, 1, -1, rh))     { gArmSes.dir = -1; gArmSes.lvl = rh; gArmSes.exp = TimeCurrent() + 45 * 60; gArmSes.bar = sb; }
+            else if(SmcSweptAt(PERIOD_M5, 1, 1, rl)) { gArmSes.dir = 1;  gArmSes.lvl = rl; gArmSes.exp = TimeCurrent() + 45 * 60; gArmSes.bar = sb; }
+         }
       }
       if(gArmSes.dir != 0)
       {
@@ -4217,10 +4259,11 @@ void SmcScanAll()
    if(gArmSb.dir != 0 && TimeCurrent() > gArmSb.exp) gArmSb.dir = 0;
    if(InpSmcSilverBullet && gPrevDayHigh > gPrevDayLow && gPrevDayLow > 0.0)
    {
-      if(inLdnNy)
+      datetime sbb = iTime(_Symbol, PERIOD_M5, 1);
+      if(inLdnNy && sbb != gArmSb.bar)   // v18.42: a sweep candle arms only once
       {
-         if(gArmSb.dir != -1 && SmcSweptAt(PERIOD_M5, 1, -1, gPrevDayHigh))     { gArmSb.dir = -1; gArmSb.stage = 0; gArmSb.lvl = gPrevDayHigh; gArmSb.exp = TimeCurrent() + 60 * 60; }
-         else if(gArmSb.dir != 1 && SmcSweptAt(PERIOD_M5, 1, 1, gPrevDayLow))  { gArmSb.dir = 1;  gArmSb.stage = 0; gArmSb.lvl = gPrevDayLow;  gArmSb.exp = TimeCurrent() + 60 * 60; }
+         if(gArmSb.dir != -1 && SmcSweptAt(PERIOD_M5, 1, -1, gPrevDayHigh))     { gArmSb.dir = -1; gArmSb.stage = 0; gArmSb.lvl = gPrevDayHigh; gArmSb.exp = TimeCurrent() + 60 * 60; gArmSb.bar = sbb; }
+         else if(gArmSb.dir != 1 && SmcSweptAt(PERIOD_M5, 1, 1, gPrevDayLow))  { gArmSb.dir = 1;  gArmSb.stage = 0; gArmSb.lvl = gPrevDayLow;  gArmSb.exp = TimeCurrent() + 60 * 60; gArmSb.bar = sbb; }
       }
       if(gArmSb.dir != 0)
       {
@@ -4376,6 +4419,7 @@ void EngVote(int d, string t, int &vB, int &vS, string &tB, string &tS)
 
 bool BayesAgrees(int dir)
 {
+   if(TimeCurrent() - gLastBayesTime > 120) return false; // v18.42: stale score does not count
    return ((dir > 0) ? gLastBayesBuy : gLastBayesSell) >= InpSwingBayesThreshold;
 }
 
@@ -4557,6 +4601,7 @@ void ExecuteScalpEntry()
       gBasketCacheValid    = false;
       gScalp.entryTag      = tag;
       MarkTagEntry(tag); // v18.39
+      gScHp = hp;
       LrnMarkEntry(true, tag); // v18.42
       SmcOnEntry(tag);
       gScalp.lastEntryTime = TimeCurrent();
@@ -4652,6 +4697,7 @@ void ExecuteSwingEntry()
       gBasketCacheValid    = false;
       gSwing.entryTag      = tag;
       MarkTagEntry(tag); // v18.39
+      gSwHp = hp;
       LrnMarkEntry(false, tag); // v18.42
       SmcOnEntry(tag);
       gSwing.lastEntryTime = TimeCurrent();
@@ -4874,7 +4920,7 @@ void UpdatePanel(bool force = false)
                "/4 | B[" + gSmcListB + "] S[" + gSmcListS + "]", C'200,160,255', 8);
    CreateLabel(gPrefix + "L13", x + 10, y + 248,
                "HP>=" + IntegerToString(InpHighProbMinSetups) + " x" + DoubleToString(InpHighProbLotMult, 1) +
-               " | Trail " + DoubleToString(LrnTrailRetracePct(), 0) + "%" +
+               " | Trail SC " + DoubleToString(LrnTrailRetracePct(true), 0) + "% SW " + DoubleToString(LrnTrailRetracePct(false), 0) + "%" +
                (gDayProfitLocked ? " | DAY LOCK" : "") + " | " + gHpText, C'180,230,200', 8);
 
    // One-Click Live Control Buttons
@@ -6093,7 +6139,11 @@ bool MxBlocksEntry(int dir)
 void MxOnTimer(int sec)
 {
    if(MQLInfoInteger(MQL_TESTER) != 0) return;
-   if(!InpUseNewsFilter && !InpUseMacroBias) return;
+   if(!InpUseNewsFilter && !InpUseMacroBias)
+   {
+      if(InpUseSmcPack && InpSmcNewsCont && sec % 30 == 2) MxUpdateCalendar(); // v18.42: NEWS_CONT needs release times
+      return;
+   }
 
    if(sec % 30 == 2)  MxUpdateCalendar();
    if(sec % 600 == 3) MxUpdateFed();
@@ -6192,10 +6242,16 @@ int OnInit()
       Print("INIT FAILED: an SMC pack / learning input (groups 16-17) is out of range. Check the journal values.");
       return INIT_PARAMETERS_INCORRECT;
    }
+   if(MQLInfoInteger(MQL_TESTER) != 0 && InpUseSmcPack && InpSmcNewsCont)
+      Print("NOTE: NEWS_CONT needs the economic calendar, which the Strategy Tester does not provide. It works live only.");
    ZeroMemory(gArmSes);
    ZeroMemory(gArmSb);
    ZeroMemory(gOrbNy);
    ZeroMemory(gOrbLdn);
+   ArrayInitialize(gTtDir, 0);
+   ArrayInitialize(gTtPx, 0.0);
+   ArrayInitialize(gTtAtr, 0.0);
+   ArrayInitialize(gTtT, 0);
    gOrbNy.day  = -1;
    gOrbLdn.day = -1;
    InitBasketState(gScalp, InpMagicScalp, "SCALP", true);
