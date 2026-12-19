@@ -1,4 +1,4 @@
-; Dual Quant v18.43 (ULTIMATE_QUANT_SMC_v18.24.mq5) - XAUUSD - Aggressive: martingale 1.3-2.0x, 8 legs, freeze at 6, compounding 4x, DD 8%/18% - HIGH RISK
+; Dual Quant v18.43 (ULTIMATE_QUANT_SMC_v18.24.mq5) - XAUUSD - Aggressive: martingale 1.3-2.0x, freeze at 6, compounding 4x, DD 8%/18% - HIGH RISK - legs and lot caps unlimited (0), watch manually
 ; Load on a XAUUSD chart. Base lot 0.01 fixed: change InpScalpBaseLot / InpSwingBaseLot for your size.
 InpTradeMode=0
 InpEnableScalpEngine=true
@@ -9,8 +9,8 @@ InpScalpBaseLot=0.01
 InpSwingBaseLot=0.01
 InpAutoRiskPct=0.5
 InpMaxSingleLot=2.0
-InpMaxBasketLots=0.6
-InpMaxCombinedLots=1.2
+InpMaxBasketLots=0
+InpMaxCombinedLots=0
 InpCompoundLots=true
 InpCompoundMaxX=4.0
 InpCompoundStartBal=0.0
@@ -31,7 +31,7 @@ InpMartiMinMult=1.3
 InpMartiMaxMult=2.0
 InpMartiSlowAfterLegs=6
 InpMartiMaxLegX=12.0
-InpMaxDcaCount=8
+InpMaxDcaCount=0
 InpUseFreezeLock=true
 InpFreezeTriggerLegs=6
 InpMaxDailyDDPct=8.0

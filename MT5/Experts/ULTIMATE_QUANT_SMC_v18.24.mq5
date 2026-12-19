@@ -160,8 +160,8 @@ input double             InpScalpBaseLot         = 0.01  ; // Scalp Base Lot (0 
 input double             InpSwingBaseLot         = 0.01  ; // Swing Base Lot (0 = Auto Risk)
 input double             InpAutoRiskPct          = 0.50  ; // Auto Lot Risk % (when BaseLot = 0)
 input double             InpMaxSingleLot         = 2.00  ; // Hard Max Lot Per Order
-input double             InpMaxBasketLots        = 0.10  ; // Hard gross-lot cap per engine basket
-input double             InpMaxCombinedLots      = 0.20  ; // Hard gross-lot cap for both EA engines on this symbol
+input double             InpMaxBasketLots        = 0.0   ; // Gross-lot cap per engine basket (0 = unlimited)
+input double             InpMaxCombinedLots      = 0.0   ; // Gross-lot cap for both EA engines on this symbol (0 = unlimited)
 input bool               InpCompoundLots         = true  ; // Compounding: fixed base lot grows/shrinks with balance
 input double             InpCompoundMaxX         = 3.0   ; // Compounding: max lot multiple (min is 0.5x)
 input double             InpCompoundStartBal     = 0.0   ; // Compounding: start balance (0 = balance at first run)
@@ -186,7 +186,7 @@ input double             InpMartiMinMult         = 1.10  ; // Smart Martingale: 
 input double             InpMartiMaxMult         = 1.80  ; // Smart Martingale: multiplier on a strong setup
 input int                InpMartiSlowAfterLegs   = 4     ; // Smart Martingale: halve the extra size from this leg on
 input double             InpMartiMaxLegX         = 8.0   ; // Smart Martingale: max one DCA leg = base lot x this
-input int                InpMaxDcaCount          = 6     ; // Hard Max Legs per Basket
+input int                InpMaxDcaCount          = 0     ; // Max legs per basket (0 = unlimited)
 input bool               InpUseFreezeLock        = true  ; // Emergency 1:1 Freeze Lock + Unwind
 input int                InpFreezeTriggerLegs    = 4     ; // Trigger 1:1 Freeze at N Open Legs
 
@@ -859,7 +859,7 @@ double CalcBaseLot(bool isScalp)
    double raw = riskUsd / ((slDist / tickSize) * tickVal);
    // Leave room for recovery legs inside the basket gross-lot cap (else nothing could open).
    double room = InpMaxBasketLots * 0.25;
-   if(raw > room)
+   if(InpMaxBasketLots > 0.0 && raw > room) // 0 = unlimited basket lots
    {
       static datetime lastWarn = 0;
       if(TimeCurrent() - lastWarn > 3600)
@@ -1058,10 +1058,10 @@ double GetEAOpenLots()
 
 bool CanAddExposure(ulong magic, double lot)
 {
-   if(lot <= 0.0 || InpMaxBasketLots <= 0.0 || InpMaxCombinedLots <= 0.0) return false;
+   if(lot <= 0.0) return false;
    double eps = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP) * 0.1;
-   if(GetMagicOpenLots(magic) + lot > InpMaxBasketLots + eps) return false;
-   if(GetEAOpenLots() + lot > InpMaxCombinedLots + eps) return false;
+   if(InpMaxBasketLots > 0.0 && GetMagicOpenLots(magic) + lot > InpMaxBasketLots + eps) return false;   // 0 = unlimited
+   if(InpMaxCombinedLots > 0.0 && GetEAOpenLots() + lot > InpMaxCombinedLots + eps) return false;      // 0 = unlimited
    return true;
 }
 
@@ -4112,7 +4112,7 @@ void ManageSmartRecovery(BasketState &st)
 
    // Pause blocks strategy recovery/DCA orders, but not emergency freeze protection above.
    if(gTradingPaused) return;
-   if(b.totalCount >= InpMaxDcaCount) return;
+   if(InpMaxDcaCount > 0 && b.totalCount >= InpMaxDcaCount) return; // 0 = unlimited legs
    if((TimeCurrent() - gLastOrderFailTime) < 10) return;
    if((TimeCurrent() - st.lastRecoveryTime) < (st.isScalp ? 15 : 60)) return;
    if(!IsTradeExecutionAllowed() || !IsSpreadAcceptable()) return;
@@ -6828,9 +6828,9 @@ int OnInit()
    if(InpUseFreezeLock && !gIsHedgingAccount && InpRecMode != REC_DCA_ONLY)
       Print("WARNING: Netting account detected. Freeze-lock/independent hedge legs are unavailable; recovery must operate without position hedging.");
    if(InpMagicScalp == InpMagicSwing || InpMaxSingleLot <= 0.0 ||
-      InpMaxBasketLots <= 0.0 || InpMaxCombinedLots <= 0.0 ||
+      InpMaxBasketLots < 0.0 || InpMaxCombinedLots < 0.0 ||
       InpMaxDailyDDPct < 0.0 || InpMaxPeakDDPct < 0.0 ||
-      InpDcaMultiplier < 1.0 || InpHedgeMultiplier <= 0.0 || InpMaxDcaCount < 1)
+      InpDcaMultiplier < 1.0 || InpHedgeMultiplier <= 0.0 || InpMaxDcaCount < 0)
    {
       Print("INIT FAILED: Invalid magic numbers or risk/recovery inputs.");
       return INIT_PARAMETERS_INCORRECT;

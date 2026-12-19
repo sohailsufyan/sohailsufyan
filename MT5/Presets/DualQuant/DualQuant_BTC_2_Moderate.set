@@ -1,4 +1,4 @@
-; Dual Quant v18.43 (ULTIMATE_QUANT_SMC_v18.24.mq5) - BTCUSD - Moderate: EA defaults, martingale 1.1-1.8x, 6 legs, lot caps raised so all legs fit
+; Dual Quant v18.43 (ULTIMATE_QUANT_SMC_v18.24.mq5) - BTCUSD - Moderate: EA defaults, martingale 1.1-1.8x - legs and lot caps unlimited (0), watch manually
 ; Load on a BTCUSD chart. Base lot 0.01 fixed: change InpScalpBaseLot / InpSwingBaseLot for your size.
 InpTradeMode=0
 InpEnableScalpEngine=true
@@ -9,8 +9,8 @@ InpScalpBaseLot=0.01
 InpSwingBaseLot=0.01
 InpAutoRiskPct=0.5
 InpMaxSingleLot=2.0
-InpMaxBasketLots=0.3
-InpMaxCombinedLots=0.6
+InpMaxBasketLots=0
+InpMaxCombinedLots=0
 InpCompoundLots=true
 InpCompoundMaxX=3.0
 InpCompoundStartBal=0.0
@@ -31,7 +31,7 @@ InpMartiMinMult=1.1
 InpMartiMaxMult=1.8
 InpMartiSlowAfterLegs=4
 InpMartiMaxLegX=8.0
-InpMaxDcaCount=6
+InpMaxDcaCount=0
 InpUseFreezeLock=true
 InpFreezeTriggerLegs=4
 InpMaxDailyDDPct=5.0
