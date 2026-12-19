@@ -1,0 +1,696 @@
+//@version=6
+// ═══════════════════════════════════════════════════════════════════════════
+//  Gold Liquidity Sweep Scalper · 5-Step MTF  (educational tool, not advice)
+//  1) 1H + 15M structure (BOS / CHoCH) must agree
+//  2) 15M (opt. 1H) Order Blocks / FVGs  +  unswept liquidity lines (LIQ)
+//  3) POI mitigated while trends aligned
+//  4) Entry: Aggressive (sweep + reclaim) / Conservative (sweep → MSS → origin zone pullback)
+//  5) SL beyond protected swing + buffer, TP1 15M swing/POI, TP2 1H swing,
+//     BE + trailing stop, BUY EXIT / SELL EXIT symbols
+//  Non-repainting: HTF data = last CLOSED HTF bar only, all logic runs on
+//  confirmed chart bars (barstate.isconfirmed).
+// ═══════════════════════════════════════════════════════════════════════════
+indicator("Gold Liquidity Sweep Scalper · 5-Step MTF", shorttitle = "XAU LiqSweep", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500, max_bars_back = 500)
+
+// ───────────────────────────── Inputs ─────────────────────────────
+grpTF  = "1 · Multi-Timeframe Trend"
+tfHigh = input.timeframe("60", "Higher TF (trend + TP2)", group = grpTF)
+tfMid  = input.timeframe("15", "Mid TF (trend + POI + TP1)", group = grpTF)
+pivH   = input.int(5, "1H pivot length", minval = 1, maxval = 20, group = grpTF)
+pivM   = input.int(3, "15M pivot length", minval = 1, maxval = 20, group = grpTF)
+
+grpPOI      = "2 · POIs & Liquidity"
+dispMult    = input.float(1.2, "Displacement candle body (x ATR)", minval = 0.1, step = 0.1, group = grpPOI)
+useFVG      = input.bool(true, "Include Fair Value Gaps", group = grpPOI)
+useHighPOI  = input.bool(false, "Include 1H POIs", group = grpPOI)
+alignedOnly = input.bool(true, "Only trend-aligned zones", group = grpPOI)
+maxZones    = input.int(8, "Max zones per side", minval = 1, maxval = 40, group = grpPOI)
+poiLife     = input.int(120, "POI stays active after mitigation (bars)", minval = 5, group = grpPOI)
+liqLen      = input.int(3, "Liquidity swing length (chart TF)", minval = 1, maxval = 20, group = grpPOI)
+maxLiq      = input.int(10, "Max LIQ lines per side", minval = 1, maxval = 40, group = grpPOI)
+liqNearATR  = input.float(4.0, "Max distance POI ↔ liquidity (x ATR, 0 = off)", minval = 0.0, step = 0.5, group = grpPOI)
+
+grpEnt      = "3 · Entry Model"
+entryMode   = input.string("Both", "Entry model", options = ["Aggressive", "Conservative", "Both"], group = grpEnt)
+reqConfirm  = input.bool(false, "Require confirmation candle (Aggressive)", group = grpEnt)
+reclaimBars = input.int(2, "Bars allowed to reclaim after sweep", minval = 0, maxval = 10, group = grpEnt)
+intLen      = input.int(2, "Internal structure pivot length", minval = 1, maxval = 10, group = grpEnt)
+setupLife   = input.int(30, "Setup expiry (bars)", minval = 3, group = grpEnt)
+
+grpRisk     = "4 · SL / TP / Trailing"
+pipSize     = input.float(0.1, "Pip size (XAUUSD = 0.10)", minval = 0.00001, group = grpRisk)
+slBufPips   = input.float(3.0, "SL buffer (pips)", minval = 0.0, step = 0.5, group = grpRisk)
+minRR       = input.float(1.5, "Minimum R:R to TP1", minval = 0.1, step = 0.1, group = grpRisk)
+exitAtTP1   = input.bool(false, "Full exit at TP1 (off = BE + trail to TP2)", group = grpRisk)
+trailMode   = input.string("ATR", "Trailing mode", options = ["ATR", "Swing"], group = grpRisk)
+trailStartR = input.float(1.0, "Activate BE + trailing at (R)", minval = 0.0, step = 0.1, group = grpRisk)
+atrLen      = input.int(14, "ATR length", minval = 1, group = grpRisk)
+trailMult   = input.float(1.5, "ATR trailing multiplier", minval = 0.1, step = 0.1, group = grpRisk)
+maxTrades   = input.int(25, "Trades kept on chart", minval = 1, maxval = 60, group = grpRisk)
+
+grpVis    = "5 · Visuals"
+showTable = input.bool(true, "Show dashboard", group = grpVis)
+colDem    = input.color(color.new(color.teal, 80), "Demand zone", group = grpVis)
+colSup    = input.color(color.new(color.red, 80), "Supply zone", group = grpVis)
+colMit    = input.color(color.new(color.yellow, 78), "Mitigated (active) zone", group = grpVis)
+colLiq    = input.color(color.orange, "Liquidity (LIQ)", group = grpVis)
+colBuy    = input.color(color.lime, "Buy / long trail", group = grpVis)
+colSell   = input.color(color.red, "Sell / short trail", group = grpVis)
+colTP     = input.color(color.aqua, "Take profit", group = grpVis)
+
+// ───────────────────────────── Types ─────────────────────────────
+type Zone
+    int    id
+    box    bx
+    float  top
+    float  bot
+    int    dir
+    string src
+    bool   mitigated = false
+    int    mitBar    = 0
+
+type Liq
+    line  ln
+    label lb
+    float price
+    bool  isLow
+
+type Setup
+    bool   sweepPending = false
+    float  sweepLevel   = na
+    int    sweepStart   = 0
+    float  protect      = na
+    bool   aggWait      = false
+    int    aggStart     = 0
+    bool   mssWait      = false
+    float  mssLevel     = na
+    int    consStart    = 0
+    bool   odActive     = false
+    float  odTop        = na
+    float  odBot        = na
+    box    odBox        = na
+    int    actId        = -1
+    float  actTop       = na
+    float  actBot       = na
+    int    actBar       = 0
+    string actSrc       = ""
+    string status       = "Idle"
+
+type Trade
+    int   dir     = 0
+    float entry   = na
+    float sl      = na
+    float tp1     = na
+    float tp2     = na
+    float risk    = na
+    float trail   = na
+    float best    = na
+    bool  tp1Hit  = false
+    bool  trailOn = false
+    int   openBar = 0
+    line  lnE     = na
+    line  lnS     = na
+    line  lnT1    = na
+    line  lnT2    = na
+    box   bxR     = na
+    box   bxW     = na
+    label lbS     = na
+    label lbT1    = na
+    label lbX     = na
+
+// ───────────────────────────── Globals ─────────────────────────────
+var array<Zone>  demZ     = array.new<Zone>()
+var array<Zone>  supZ     = array.new<Zone>()
+var array<Liq>   liqLows  = array.new<Liq>()
+var array<Liq>   liqHighs = array.new<Liq>()
+var array<box>   odBoxes  = array.new<box>()
+var array<Trade> trades   = array.new<Trade>()
+var array<int>   lastZT   = array.new<int>(8, 0)
+var array<int>   zoneSeq  = array.new<int>(1, 0)
+var Setup        sBull    = Setup.new()
+var Setup        sBear    = Setup.new()
+var Trade        tr       = Trade.new()
+var string       lastRR   = "—"
+var float        lastIntH = na
+var float        lastIntL = na
+
+// ───────────────────── HTF structure + POI engine ─────────────────────
+// Runs inside request.security. Returns values shifted by idx (1 on realtime
+// bars) so only CLOSED HTF bars are ever used.
+f_tf(int pLen, float dMult, int idx) =>
+    var int   trend = 0
+    var int   evt   = 0
+    var float sh    = na
+    var float sl    = na
+    var bool  shBrk = false
+    var bool  slBrk = false
+    var float buT   = na
+    var float buB   = na
+    var int   buTm  = na
+    var float beT   = na
+    var float beB   = na
+    var int   beTm  = na
+    var float fuT   = na
+    var float fuB   = na
+    var int   fuTm  = na
+    var float fdT   = na
+    var float fdB   = na
+    var int   fdTm  = na
+    float ph  = ta.pivothigh(high, pLen, pLen)
+    float pl  = ta.pivotlow(low, pLen, pLen)
+    float atr = ta.atr(14)
+    if not na(ph)
+        sh    := ph
+        shBrk := false
+    if not na(pl)
+        sl    := pl
+        slBrk := false
+    // BOS / CHoCH on candle close
+    if not na(sh) and not shBrk and close > sh
+        evt   := trend == -1 ? 2 : 1
+        trend := 1
+        shBrk := true
+    if not na(sl) and not slBrk and close < sl
+        evt   := trend == 1 ? 2 : 1
+        trend := -1
+        slBrk := true
+    // Order block = last opposing candle before a displacement candle
+    float body = math.abs(close - open)
+    if close > open and body >= dMult * atr
+        for i = 1 to 5
+            if close[i] < open[i]
+                buT  := high[i]
+                buB  := low[i]
+                buTm := time[i]
+                break
+    if close < open and body >= dMult * atr
+        for i = 1 to 5
+            if close[i] > open[i]
+                beT  := high[i]
+                beB  := low[i]
+                beTm := time[i]
+                break
+    // Fair value gaps created by a displacement candle
+    if low > high[2] and close[1] > open[1] and math.abs(close[1] - open[1]) >= dMult * atr[1]
+        fuT  := low
+        fuB  := high[2]
+        fuTm := time[1]
+    if high < low[2] and close[1] < open[1] and math.abs(close[1] - open[1]) >= dMult * atr[1]
+        fdT  := low[2]
+        fdB  := high
+        fdTm := time[1]
+    [trend[idx], evt[idx], sh[idx], sl[idx], buT[idx], buB[idx], buTm[idx], beT[idx], beB[idx], beTm[idx], fuT[idx], fuB[idx], fuTm[idx], fdT[idx], fdB[idx], fdTm[idx]]
+
+int hIdx = barstate.isrealtime ? 1 : 0
+int cIdx = barstate.isrealtime ? 0 : 1
+
+[hT0, hE0, hSH0, hSL0, hBuT0, hBuB0, hBuTm0, hBeT0, hBeB0, hBeTm0, hFuT0, hFuB0, hFuTm0, hFdT0, hFdB0, hFdTm0] = request.security(syminfo.tickerid, tfHigh, f_tf(pivH, dispMult, hIdx), lookahead = barmerge.lookahead_off)
+[mT0, mE0, mSH0, mSL0, mBuT0, mBuB0, mBuTm0, mBeT0, mBeB0, mBeTm0, mFuT0, mFuB0, mFuTm0, mFdT0, mFdB0, mFdTm0] = request.security(syminfo.tickerid, tfMid, f_tf(pivM, dispMult, hIdx), lookahead = barmerge.lookahead_off)
+
+int   hTrend = nz(hT0[cIdx])
+int   hEvt   = nz(hE0[cIdx])
+float hSH    = hSH0[cIdx]
+float hSL    = hSL0[cIdx]
+float hBuT   = hBuT0[cIdx]
+float hBuB   = hBuB0[cIdx]
+int   hBuTm  = hBuTm0[cIdx]
+float hBeT   = hBeT0[cIdx]
+float hBeB   = hBeB0[cIdx]
+int   hBeTm  = hBeTm0[cIdx]
+float hFuT   = hFuT0[cIdx]
+float hFuB   = hFuB0[cIdx]
+int   hFuTm  = hFuTm0[cIdx]
+float hFdT   = hFdT0[cIdx]
+float hFdB   = hFdB0[cIdx]
+int   hFdTm  = hFdTm0[cIdx]
+
+int   mTrend = nz(mT0[cIdx])
+int   mEvt   = nz(mE0[cIdx])
+float mSH    = mSH0[cIdx]
+float mSL    = mSL0[cIdx]
+float mBuT   = mBuT0[cIdx]
+float mBuB   = mBuB0[cIdx]
+int   mBuTm  = mBuTm0[cIdx]
+float mBeT   = mBeT0[cIdx]
+float mBeB   = mBeB0[cIdx]
+int   mBeTm  = mBeTm0[cIdx]
+float mFuT   = mFuT0[cIdx]
+float mFuB   = mFuB0[cIdx]
+int   mFuTm  = mFuTm0[cIdx]
+float mFdT   = mFdT0[cIdx]
+float mFdB   = mFdB0[cIdx]
+int   mFdTm  = mFdTm0[cIdx]
+
+// ───────────────────────────── Chart-TF series ─────────────────────────────
+bool  conf      = barstate.isconfirmed
+float atr       = ta.atr(atrLen)
+float slBuf     = slBufPips * pipSize
+float liqPH     = ta.pivothigh(high, liqLen, liqLen)
+float liqPL     = ta.pivotlow(low, liqLen, liqLen)
+float intPH     = ta.pivothigh(high, intLen, intLen)
+float intPL     = ta.pivotlow(low, intLen, intLen)
+float hh10      = ta.highest(high, 10)
+float ll10      = ta.lowest(low, 10)
+bool  bullAlign = hTrend == 1 and mTrend == 1
+bool  bearAlign = hTrend == -1 and mTrend == -1
+bool  aggOn     = entryMode != "Conservative"
+bool  consOn    = entryMode != "Aggressive"
+
+// ───────────────────────────── Zone helpers ─────────────────────────────
+f_addZone(array<Zone> arr, float top, float bot, int t, int dir, string src, int nid) =>
+    box b = box.new(left = t, top = top, right = time, bottom = bot, xloc = xloc.bar_time, border_color = dir == 1 ? color.new(color.teal, 40) : color.new(color.red, 40), bgcolor = dir == 1 ? colDem : colSup, text = src, text_size = size.tiny, text_color = color.new(color.white, 30), text_halign = text.align_right, text_valign = text.align_top)
+    array.unshift(arr, Zone.new(nid, b, top, bot, dir, src))
+    if array.size(arr) > maxZones
+        Zone old = array.pop(arr)
+        box.delete(old.bx)
+    true
+
+f_tryZone(int slot, bool enabled, int t, float top, float bot, int dir, string src, int trend) =>
+    if enabled and not na(t) and not na(top) and not na(bot) and t != array.get(lastZT, slot)
+        array.set(lastZT, slot, t)
+        bool okTrend = not alignedOnly or trend == dir
+        bool alive   = dir == 1 ? close > bot : close < top
+        if okTrend and alive
+            int nid = array.get(zoneSeq, 0) + 1
+            array.set(zoneSeq, 0, nid)
+            f_addZone(dir == 1 ? demZ : supZ, top, bot, t, dir, src, nid)
+    true
+
+f_updZones(array<Zone> arr, int dir, bool aligned, Setup s) =>
+    if array.size(arr) > 0
+        for i = array.size(arr) - 1 to 0
+            Zone z = array.get(arr, i)
+            bool dead = dir == 1 ? close < z.bot : close > z.top
+            if dead
+                if s.actId == z.id
+                    s.actId := -1
+                box.delete(z.bx)
+                array.remove(arr, i)
+            else
+                box.set_right(z.bx, time)
+                bool touch = low <= z.top and high >= z.bot
+                if touch and aligned
+                    if not z.mitigated
+                        z.mitigated := true
+                        z.mitBar    := bar_index
+                        box.set_bgcolor(z.bx, colMit)
+                        box.set_text(z.bx, z.src + " · MITIGATED")
+                    s.actId  := z.id
+                    s.actTop := z.top
+                    s.actBot := z.bot
+                    s.actBar := bar_index
+                    s.actSrc := z.src
+    true
+
+// ───────────────────────────── Liquidity helpers ─────────────────────────────
+f_addLiq(array<Liq> arr, float price, bool isLow) =>
+    line  ln = line.new(bar_index - liqLen, price, bar_index, price, color = colLiq, style = line.style_dotted, width = 1)
+    label lb = label.new(bar_index, price, "LIQ", style = label.style_none, textcolor = colLiq, size = size.tiny)
+    array.unshift(arr, Liq.new(ln, lb, price, isLow))
+    if array.size(arr) > maxLiq
+        Liq o = array.pop(arr)
+        line.delete(o.ln)
+        label.delete(o.lb)
+    true
+
+// returns the swept level that counts for a setup (na if none)
+f_updLiq(array<Liq> arr, bool isLow, bool armed, Setup s, float atrV) =>
+    float swept = na
+    if array.size(arr) > 0
+        for i = array.size(arr) - 1 to 0
+            Liq q = array.get(arr, i)
+            bool hit = isLow ? low < q.price : high > q.price
+            if hit
+                float dist = isLow ? math.max(0.0, q.price - s.actTop) : math.max(0.0, s.actBot - q.price)
+                bool  near = liqNearATR <= 0 or (not na(dist) and dist <= liqNearATR * atrV)
+                if armed and near
+                    swept := na(swept) ? q.price : (isLow ? math.min(swept, q.price) : math.max(swept, q.price))
+                line.delete(q.ln)
+                label.delete(q.lb)
+                array.remove(arr, i)
+            else
+                line.set_x2(q.ln, bar_index)
+                label.set_x(q.lb, bar_index)
+    swept
+
+// ───────────────────────────── Setup state machine ─────────────────────────────
+f_process(Setup s, int dir, float swept, bool aligned, float intLvl, float extLvl, bool isConf) =>
+    bool aggSig   = false
+    bool consSig  = false
+    bool sweepEvt = false
+    if not isConf
+        sweepEvt := false
+    else if not aligned
+        if s.sweepPending or s.aggWait or s.mssWait or s.odActive
+            s.status := "Cancelled (TF misaligned)"
+        if s.odActive
+            box.set_bgcolor(s.odBox, color.new(color.gray, 85))
+        s.sweepPending := false
+        s.aggWait      := false
+        s.mssWait      := false
+        s.odActive     := false
+    else
+        // keep the protected extreme (lowest low / highest high of the sweep leg)
+        if s.sweepPending or s.aggWait or s.mssWait
+            s.protect := dir == 1 ? math.min(s.protect, low) : math.max(s.protect, high)
+        // A) new liquidity sweep after POI mitigation
+        if not na(swept)
+            if s.odActive
+                box.set_bgcolor(s.odBox, color.new(color.gray, 85))
+            s.sweepPending := true
+            s.sweepLevel   := swept
+            s.sweepStart   := bar_index
+            s.protect      := dir == 1 ? low : high
+            s.aggWait      := false
+            s.mssWait      := false
+            s.odActive     := false
+            sweepEvt       := true
+            s.status       := "Swept " + str.tostring(swept, format.mintick)
+        // B) reclaim (wick or brief break back through the level)
+        if s.sweepPending
+            bool back = dir == 1 ? close > s.sweepLevel : close < s.sweepLevel
+            if back
+                s.sweepPending := false
+                s.status       := "Sweep confirmed"
+                if aggOn
+                    if reqConfirm
+                        s.aggWait  := true
+                        s.aggStart := bar_index
+                        s.status   := "Waiting confirmation candle"
+                    else
+                        aggSig := true
+                if consOn
+                    s.mssWait   := true
+                    s.consStart := bar_index
+                    s.mssLevel  := dir == 1 ? (not na(intLvl) and intLvl > close ? intLvl : extLvl) : (not na(intLvl) and intLvl < close ? intLvl : extLvl)
+                    s.status    := "Waiting MSS @ " + str.tostring(s.mssLevel, format.mintick)
+            else if bar_index - s.sweepStart >= reclaimBars
+                s.sweepPending := false
+                s.status       := "Sweep not reclaimed"
+        // C) aggressive: optional confirmation candle
+        if s.aggWait and bar_index > s.aggStart
+            bool brokeA = dir == 1 ? close < s.protect : close > s.protect
+            bool good   = dir == 1 ? close > open : close < open
+            if brokeA
+                s.aggWait := false
+            else if good
+                aggSig    := true
+                s.aggWait := false
+            else if bar_index - s.aggStart >= 3
+                s.aggWait := false
+        // D) conservative: internal market shift, then mark origin zone
+        if s.mssWait and bar_index > s.consStart
+            bool shift  = dir == 1 ? close > s.mssLevel : close < s.mssLevel
+            bool brokeC = dir == 1 ? close < s.protect : close > s.protect
+            if shift
+                int n     = math.min(bar_index - s.sweepStart + 1, 30)
+                int found = -1
+                for i = 1 to n
+                    if dir == 1 ? close[i] < open[i] : close[i] > open[i]
+                        found := i
+                        break
+                int k = found >= 0 ? found : math.max(bar_index - s.sweepStart, 0)
+                s.odTop := high[k]
+                s.odBot := low[k]
+                color oc = dir == 1 ? colBuy : colSell
+                s.odBox := box.new(bar_index - k, s.odTop, bar_index, s.odBot, border_color = color.new(oc, 30), bgcolor = color.new(oc, 85), text = dir == 1 ? "Origin Demand" : "Origin Supply", text_size = size.tiny, text_color = color.new(color.white, 30), text_halign = text.align_right, text_valign = text.align_top)
+                array.push(odBoxes, s.odBox)
+                if array.size(odBoxes) > 20
+                    box.delete(array.shift(odBoxes))
+                s.odActive  := true
+                s.mssWait   := false
+                s.consStart := bar_index
+                s.status    := "MSS ✓ waiting pullback"
+            else if brokeC or bar_index - s.consStart > setupLife
+                s.mssWait := false
+                s.status  := "MSS expired"
+        // E) conservative: entry on pullback into origin zone
+        if s.odActive and bar_index > s.consStart
+            box.set_right(s.odBox, bar_index)
+            bool broken = dir == 1 ? close < s.odBot : close > s.odTop
+            bool tap    = dir == 1 ? low <= s.odTop : high >= s.odBot
+            if broken or bar_index - s.consStart > setupLife
+                s.odActive := false
+                box.set_bgcolor(s.odBox, color.new(color.gray, 85))
+                s.status   := "Origin zone failed"
+            else if tap
+                consSig    := true
+                s.odActive := false
+    [aggSig, consSig, sweepEvt]
+
+// ───────────────────────────── Trade helpers ─────────────────────────────
+f_tp1(int dir, float ePx, float swingLvl) =>
+    float best = na
+    if dir == 1
+        if not na(swingLvl) and swingLvl > ePx
+            best := swingLvl
+        for z in supZ
+            if z.bot > ePx and (na(best) or z.bot < best)
+                best := z.bot
+    else
+        if not na(swingLvl) and swingLvl < ePx
+            best := swingLvl
+        for z in demZ
+            if z.top < ePx and (na(best) or z.top > best)
+                best := z.top
+    best
+
+f_open(int dir, float ePx, float sPx, float t1, float t2, float rr, string kind) =>
+    Trade t = Trade.new(dir = dir, entry = ePx, sl = sPx, tp1 = t1, tp2 = t2, risk = math.abs(ePx - sPx), trail = sPx, best = ePx, openBar = bar_index)
+    t.lnE  := line.new(bar_index, ePx, bar_index + 1, ePx, color = color.silver, width = 1)
+    t.lnS  := line.new(bar_index, sPx, bar_index + 1, sPx, color = colSell, style = line.style_dashed, width = 1)
+    t.lnT1 := line.new(bar_index, t1, bar_index + 1, t1, color = colTP, style = line.style_dashed, width = 1)
+    if not na(t2)
+        t.lnT2 := line.new(bar_index, t2, bar_index + 1, t2, color = colTP, style = line.style_dotted, width = 1)
+    t.bxR := box.new(bar_index, math.max(ePx, sPx), bar_index + 1, math.min(ePx, sPx), border_width = 0, bgcolor = color.new(color.red, 88))
+    t.bxW := box.new(bar_index, math.max(ePx, t1), bar_index + 1, math.min(ePx, t1), border_width = 0, bgcolor = color.new(color.teal, 88))
+    string txt = (dir == 1 ? "▲ BUY" : "▼ SELL") + "  " + kind + "\nR:R 1:" + str.tostring(rr, "#.##") + "\nSL " + str.tostring(sPx, format.mintick) + "  TP1 " + str.tostring(t1, format.mintick) + (na(t2) ? "" : "  TP2 " + str.tostring(t2, format.mintick))
+    t.lbS := label.new(bar_index, dir == 1 ? low : high, txt, yloc = dir == 1 ? yloc.belowbar : yloc.abovebar, style = dir == 1 ? label.style_label_up : label.style_label_down, color = dir == 1 ? colBuy : colSell, textcolor = dir == 1 ? color.black : color.white, size = size.small)
+    t
+
+f_extend(Trade t) =>
+    line.set_x2(t.lnE, bar_index)
+    line.set_x2(t.lnS, bar_index)
+    line.set_x2(t.lnT1, bar_index)
+    line.set_x2(t.lnT2, bar_index)
+    box.set_right(t.bxR, bar_index)
+    box.set_right(t.bxW, bar_index)
+    true
+
+f_close(Trade t, float px, string why) =>
+    f_extend(t)
+    int   d    = t.dir
+    float rMul = t.risk > 0 ? (px - t.entry) * d / t.risk : 0.0
+    string txt = (d == 1 ? "✖ BUY EXIT" : "✖ SELL EXIT") + "\n" + why + "  " + (rMul >= 0 ? "+" : "") + str.tostring(rMul, "#.##") + "R"
+    t.lbX := label.new(bar_index, px, txt, yloc = d == 1 ? yloc.abovebar : yloc.belowbar, style = d == 1 ? label.style_label_down : label.style_label_up, color = rMul > 0 ? color.new(color.teal, 0) : color.new(color.maroon, 0), textcolor = color.white, size = size.small)
+    t.dir := 0
+    true
+
+f_delTrade(Trade t) =>
+    line.delete(t.lnE)
+    line.delete(t.lnS)
+    line.delete(t.lnT1)
+    line.delete(t.lnT2)
+    box.delete(t.bxR)
+    box.delete(t.bxW)
+    label.delete(t.lbS)
+    label.delete(t.lbT1)
+    label.delete(t.lbX)
+    true
+
+// ───────────────────────────── Main (confirmed bars only) ─────────────────────────────
+bool aggBuy       = false
+bool aggSell      = false
+bool consBuy      = false
+bool consSell     = false
+bool buyExit      = false
+bool sellExit     = false
+bool sweepBullEvt = false
+bool sweepBearEvt = false
+float sweptL      = na
+float sweptH      = na
+
+if conf
+    // internal structure (for MSS and swing trailing)
+    if not na(intPH)
+        lastIntH := intPH
+    if not na(intPL)
+        lastIntL := intPL
+
+    // 2) POIs from closed HTF bars
+    f_tryZone(0, true, mBuTm, mBuT, mBuB, 1, "15M OB", mTrend)
+    f_tryZone(1, true, mBeTm, mBeT, mBeB, -1, "15M OB", mTrend)
+    f_tryZone(2, useFVG, mFuTm, mFuT, mFuB, 1, "15M FVG", mTrend)
+    f_tryZone(3, useFVG, mFdTm, mFdT, mFdB, -1, "15M FVG", mTrend)
+    f_tryZone(4, useHighPOI, hBuTm, hBuT, hBuB, 1, "1H OB", hTrend)
+    f_tryZone(5, useHighPOI, hBeTm, hBeT, hBeB, -1, "1H OB", hTrend)
+    f_tryZone(6, useHighPOI and useFVG, hFuTm, hFuT, hFuB, 1, "1H FVG", hTrend)
+    f_tryZone(7, useHighPOI and useFVG, hFdTm, hFdT, hFdB, -1, "1H FVG", hTrend)
+
+    // 3) mitigation / invalidation
+    f_updZones(demZ, 1, bullAlign, sBull)
+    f_updZones(supZ, -1, bearAlign, sBear)
+    if sBull.actId >= 0 and bar_index - sBull.actBar > poiLife
+        sBull.actId := -1
+    if sBear.actId >= 0 and bar_index - sBear.actBar > poiLife
+        sBear.actId := -1
+
+    // liquidity pools
+    if not na(liqPL)
+        f_addLiq(liqLows, liqPL, true)
+    if not na(liqPH)
+        f_addLiq(liqHighs, liqPH, false)
+    sweptL := f_updLiq(liqLows, true, bullAlign and sBull.actId >= 0, sBull, atr)
+    sweptH := f_updLiq(liqHighs, false, bearAlign and sBear.actId >= 0, sBear, atr)
+
+// 4) entry models (called on every bar for consistency, acts only on confirmed bars)
+[aL, cL, swL] = f_process(sBull, 1, sweptL, bullAlign, lastIntH, hh10, conf)
+[aS, cS, swS] = f_process(sBear, -1, sweptH, bearAlign, lastIntL, ll10, conf)
+sweepBullEvt := swL
+sweepBearEvt := swS
+
+if conf
+    // 5a) manage open trade: SL / BE / trailing / TP
+    if tr.dir != 0 and bar_index > tr.openBar
+        int  d       = tr.dir
+        bool hitStop = d == 1 ? low <= tr.trail : high >= tr.trail
+        bool hitT1   = d == 1 ? high >= tr.tp1 : low <= tr.tp1
+        bool hitT2   = not na(tr.tp2) and (d == 1 ? high >= tr.tp2 : low <= tr.tp2)
+        float  xPx = na
+        string why = ""
+        if hitStop
+            xPx := tr.trail
+            why := tr.trailOn ? (tr.tp1Hit ? "Trailing stop" : "BE / Trail") : "Stop loss"
+        else if exitAtTP1 and hitT1
+            xPx := tr.tp1
+            why := "TP1"
+        else if not exitAtTP1 and hitT2
+            xPx := tr.tp2
+            why := "TP2"
+        if not na(xPx)
+            buyExit  := d == 1
+            sellExit := d == -1
+            f_close(tr, xPx, why)
+        else
+            if hitT1 and not tr.tp1Hit
+                tr.tp1Hit := true
+                tr.lbT1   := label.new(bar_index, tr.tp1, "TP1 ✓", style = label.style_label_left, color = colTP, textcolor = color.black, size = size.tiny)
+            tr.best := d == 1 ? math.max(tr.best, high) : math.min(tr.best, low)
+            bool reached = d == 1 ? tr.best >= tr.entry + trailStartR * tr.risk : tr.best <= tr.entry - trailStartR * tr.risk
+            if reached or tr.tp1Hit
+                tr.trailOn := true
+            if tr.trailOn
+                if d == 1
+                    float cand = trailMode == "ATR" ? close - trailMult * atr : lastIntL
+                    float base = na(cand) ? tr.entry : math.max(tr.entry, cand)
+                    tr.trail := math.max(tr.trail, base)
+                else
+                    float cand = trailMode == "ATR" ? close + trailMult * atr : lastIntH
+                    float base = na(cand) ? tr.entry : math.min(tr.entry, cand)
+                    tr.trail := math.min(tr.trail, base)
+            f_extend(tr)
+
+    // 5b) new signals (SL beyond protected swing, TP1 15M, TP2 1H, R:R filter)
+    if (aL or cL) and tr.dir != 1
+        float ePx = close
+        float sPx = sBull.protect - slBuf
+        float rsk = ePx - sPx
+        if rsk > 0
+            float t1 = f_tp1(1, ePx, mSH)
+            if na(t1)
+                t1 := ePx + 2.0 * rsk
+            float t2 = not na(hSH) and hSH > t1 ? hSH : na
+            float rr = (t1 - ePx) / rsk
+            if rr >= minRR
+                if tr.dir == -1
+                    sellExit := true
+                    f_close(tr, close, "Reverse")
+                string kind = aL and cL ? "Agg+Cons" : aL ? "Aggressive" : "Conservative"
+                tr := f_open(1, ePx, sPx, t1, t2, rr, kind)
+                array.unshift(trades, tr)
+                if array.size(trades) > maxTrades
+                    f_delTrade(array.pop(trades))
+                aggBuy  := aL
+                consBuy := cL
+                lastRR  := "1:" + str.tostring(rr, "#.##") + " BUY " + kind
+                sBull.aggWait  := false
+                sBull.mssWait  := false
+                sBull.odActive := false
+                sBull.status   := "Trade taken"
+            else
+                lastRR := "Filtered 1:" + str.tostring(rr, "#.##") + " (< " + str.tostring(minRR) + ")"
+
+    if (aS or cS) and tr.dir != -1
+        float ePx = close
+        float sPx = sBear.protect + slBuf
+        float rsk = sPx - ePx
+        if rsk > 0
+            float t1 = f_tp1(-1, ePx, mSL)
+            if na(t1)
+                t1 := ePx - 2.0 * rsk
+            float t2 = not na(hSL) and hSL < t1 ? hSL : na
+            float rr = (ePx - t1) / rsk
+            if rr >= minRR
+                if tr.dir == 1
+                    buyExit := true
+                    f_close(tr, close, "Reverse")
+                string kind = aS and cS ? "Agg+Cons" : aS ? "Aggressive" : "Conservative"
+                tr := f_open(-1, ePx, sPx, t1, t2, rr, kind)
+                array.unshift(trades, tr)
+                if array.size(trades) > maxTrades
+                    f_delTrade(array.pop(trades))
+                aggSell  := aS
+                consSell := cS
+                lastRR   := "1:" + str.tostring(rr, "#.##") + " SELL " + kind
+                sBear.aggWait  := false
+                sBear.mssWait  := false
+                sBear.odActive := false
+                sBear.status   := "Trade taken"
+            else
+                lastRR := "Filtered 1:" + str.tostring(rr, "#.##") + " (< " + str.tostring(minRR) + ")"
+
+// ───────────────────────────── Plots ─────────────────────────────
+plot(tr.dir == 1 ? tr.trail : na, "Long trailing stop", color = colBuy, linewidth = 2, style = plot.style_linebr)
+plot(tr.dir == -1 ? tr.trail : na, "Short trailing stop", color = colSell, linewidth = 2, style = plot.style_linebr)
+plotshape(sweepBullEvt, "Sell-side liquidity swept", shape.diamond, location.belowbar, color.new(color.orange, 0), size = size.tiny)
+plotshape(sweepBearEvt, "Buy-side liquidity swept", shape.diamond, location.abovebar, color.new(color.orange, 0), size = size.tiny)
+
+// ───────────────────────────── Dashboard ─────────────────────────────
+f_trTxt(int t, int e) =>
+    string ev = e == 2 ? " (CHoCH)" : e == 1 ? " (BOS)" : ""
+    t == 1 ? "BULLISH" + ev : t == -1 ? "BEARISH" + ev : "NEUTRAL"
+
+f_trCol(int t) =>
+    t == 1 ? color.lime : t == -1 ? color.red : color.gray
+
+f_cell(table tb, int r, string k, string v, color c) =>
+    table.cell(tb, 0, r, k, text_color = color.silver, text_size = size.small, text_halign = text.align_left)
+    table.cell(tb, 1, r, v, text_color = c, text_size = size.small, text_halign = text.align_left)
+    true
+
+var table dash = table.new(position.top_right, 2, 9, bgcolor = color.new(color.black, 25), frame_color = color.new(color.gray, 50), frame_width = 1, border_color = color.new(color.gray, 75), border_width = 1)
+
+if showTable and barstate.islast
+    string alignTxt = bullAlign ? "ALIGNED · LONGS ONLY" : bearAlign ? "ALIGNED · SHORTS ONLY" : "MISALIGNED · BLOCKED"
+    color  alignCol = bullAlign ? color.lime : bearAlign ? color.red : color.orange
+    string poiTxt   = bullAlign ? (sBull.actId >= 0 ? sBull.actSrc + " " + str.tostring(sBull.actBot, format.mintick) + "–" + str.tostring(sBull.actTop, format.mintick) : "None (wait for tap)") : bearAlign ? (sBear.actId >= 0 ? sBear.actSrc + " " + str.tostring(sBear.actBot, format.mintick) + "–" + str.tostring(sBear.actTop, format.mintick) : "None (wait for tap)") : "—"
+    string swTxt    = bullAlign ? sBull.status : bearAlign ? sBear.status : "—"
+    string posTxt   = tr.dir == 1 ? "LONG @" + str.tostring(tr.entry, format.mintick) + " | trail " + str.tostring(tr.trail, format.mintick) : tr.dir == -1 ? "SHORT @" + str.tostring(tr.entry, format.mintick) + " | trail " + str.tostring(tr.trail, format.mintick) : "Flat"
+    table.cell(dash, 0, 0, "XAU Liquidity Sweep", text_color = color.white, text_size = size.small, text_halign = text.align_left)
+    table.cell(dash, 1, 0, "Chart " + timeframe.period, text_color = color.gray, text_size = size.small, text_halign = text.align_left)
+    f_cell(dash, 1, "1H Trend", f_trTxt(hTrend, hEvt), f_trCol(hTrend))
+    f_cell(dash, 2, "15M Trend", f_trTxt(mTrend, mEvt), f_trCol(mTrend))
+    f_cell(dash, 3, "Alignment", alignTxt, alignCol)
+    f_cell(dash, 4, "Active POI", poiTxt, color.yellow)
+    f_cell(dash, 5, "Liquidity Sweep", swTxt, color.orange)
+    f_cell(dash, 6, "Entry Mode", entryMode + (reqConfirm ? " + confirm" : ""), color.white)
+    f_cell(dash, 7, "Last Setup R:R", lastRR, color.aqua)
+    f_cell(dash, 8, "Position", posTxt, tr.dir == 1 ? color.lime : tr.dir == -1 ? color.red : color.gray)
+
+// ───────────────────────────── Alerts ─────────────────────────────
+alertcondition(aggBuy, "Aggressive Buy", "XAU LiqSweep: Aggressive BUY on {{ticker}} @ {{close}}")
+alertcondition(aggSell, "Aggressive Sell", "XAU LiqSweep: Aggressive SELL on {{ticker}} @ {{close}}")
+alertcondition(consBuy, "Conservative Buy", "XAU LiqSweep: Conservative BUY on {{ticker}} @ {{close}}")
+alertcondition(consSell, "Conservative Sell", "XAU LiqSweep: Conservative SELL on {{ticker}} @ {{close}}")
+alertcondition(buyExit, "Buy Exit", "XAU LiqSweep: BUY EXIT on {{ticker}} @ {{close}}")
+alertcondition(sellExit, "Sell Exit", "XAU LiqSweep: SELL EXIT on {{ticker}} @ {{close}}")
