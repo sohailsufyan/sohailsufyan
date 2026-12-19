@@ -106,6 +106,10 @@ struct BasketInfo
    double   lastLot;
    int      lastDir;
    double   lastOpenPrice;
+   double   lastBuyPx;      // v18.43 open price of the newest buy leg
+   double   lastSellPx;     // v18.43 open price of the newest sell leg
+   datetime lastBuyTime;
+   datetime lastSellTime;
    datetime firstOpenTime;
    datetime lastOpenTime;
    double   avgBuyPrice;
@@ -1268,6 +1272,10 @@ void ZeroBasketInfo(BasketInfo &b)
    b.lastLot       = 0.0;
    b.lastDir       = 0;
    b.lastOpenPrice = 0.0;
+   b.lastBuyPx     = 0.0;
+   b.lastSellPx    = 0.0;
+   b.lastBuyTime   = 0;
+   b.lastSellTime  = 0;
    b.firstOpenTime = 0;
    b.lastOpenTime  = 0;
    b.avgBuyPrice   = 0.0;
@@ -1327,6 +1335,8 @@ void RefreshBasketCache()
          b.lastDir       = (pt == POSITION_TYPE_BUY) ? 1 : -1;
          b.lastOpenPrice = openP;
       }
+      if(pt == POSITION_TYPE_BUY  && oTime >= b.lastBuyTime)  { b.lastBuyTime  = oTime; b.lastBuyPx  = openP; }
+      if(pt == POSITION_TYPE_SELL && oTime >= b.lastSellTime) { b.lastSellTime = oTime; b.lastSellPx = openP; }
 
       if(isSc) gCacheScalpInfo = b; else gCacheSwingInfo = b;
    }
@@ -3797,10 +3807,11 @@ void ManageUnlimitedTrendExit(BasketState &st)
       // v18.43: add only on a fresh extension beyond the last open (no stacking at one price)
       double stAtr = GetAtrM15();
       double stPx  = (domDir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      double stRef = (domDir > 0) ? b.lastBuyPx : b.lastSellPx; // newest leg on the pyramid side (not a hedge leg)
       bool pyrStepOk = (InpPyrStepAtr <= 0.0) ||
-                       (stAtr > 0.0 && b.lastOpenPrice > 0.0 &&
-                        ((domDir > 0 && stPx >= b.lastOpenPrice + InpPyrStepAtr * stAtr) ||
-                         (domDir < 0 && stPx <= b.lastOpenPrice - InpPyrStepAtr * stAtr)));
+                       (stAtr > 0.0 && stRef > 0.0 &&
+                        ((domDir > 0 && stPx >= stRef + InpPyrStepAtr * stAtr) ||
+                         (domDir < 0 && stPx <= stRef - InpPyrStepAtr * stAtr)));
       if(strongDir && pyrStepOk && BiasAllows(domDir) && SideAllowed(domDir) && !RoomBlocksEntry(domDir) && !gTradingPaused && !gDayProfitLocked && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
       {
          double pyrLot = NormalizeLot(CalcBaseLot(st.isScalp) * 0.50, false);
@@ -5113,6 +5124,8 @@ void ExecuteScalpEntry()
    // v18.43: with a D1/3D/W1 bias, setups against it do not vote (they cannot block a with-bias trade)
    if(ActiveBias() > 0) { vS = 0; tS = ""; } else if(ActiveBias() < 0) { vB = 0; tB = ""; }
    if(gSideMode > 0) { vS = 0; tS = ""; } else if(gSideMode < 0) { vB = 0; tB = ""; } // v18.43 panel side switch
+   if(gSideMode != 0 && ActiveBias() == -gSideMode)
+   { gScalp.statusText = SideName() + " vs BIAS " + BiasName(ActiveBias()) + ": no entries"; NoteBlock("SIDE vs HTF BIAS"); return; }
 
    int dir = 0;
    if(vB > vS) dir = 1;
@@ -5263,6 +5276,8 @@ void ExecuteSwingEntry()
    }
    if(ActiveBias() > 0) { vS = 0; tS = ""; } else if(ActiveBias() < 0) { vB = 0; tB = ""; } // v18.43
    if(gSideMode > 0) { vS = 0; tS = ""; } else if(gSideMode < 0) { vB = 0; tB = ""; } // v18.43 panel side switch
+   if(gSideMode != 0 && ActiveBias() == -gSideMode)
+   { gSwing.statusText = SideName() + " vs BIAS " + BiasName(ActiveBias()) + ": no entries"; NoteBlock("SIDE vs HTF BIAS"); return; }
 
    int dir = 0;
    if(vB > vS) dir = 1;
