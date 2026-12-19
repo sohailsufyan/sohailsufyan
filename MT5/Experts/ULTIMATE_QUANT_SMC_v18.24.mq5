@@ -701,6 +701,7 @@ double   gRoomB = -1.0, gRoomS = -1.0;            // room left in ATR(M15) units
 double   gLiqB = 0.0, gLiqS = 0.0;                // next liquidity above / below price
 string   gLiqNameB = "", gLiqNameS = "";
 bool     gScLiqDone = false, gSwLiqDone = false;  // liquidity partial booked for the open basket
+int      gScRideDir = 0, gSwRideDir = 0;          // v18.43 trend ride latch: stays loose until a confirmed flip
 datetime gPplLastT[2];
 double   gPplBooked = 0.0;                        // $ net booked by profit-pays-loser
 long     gEqgBits = 0;                            // last closed trades, bit = 1 loss (newest = bit 0)
@@ -1252,6 +1253,7 @@ void ResetTrailPeaks(BasketState &st)
    if(!st.isScalp) gSwingPeakPx = 0.0; // v18.34
    if(st.isScalp) gScPartDone = false; else gSwPartDone = false; // v18.39
    if(st.isScalp) gScLiqDone = false; else gSwLiqDone = false;   // v18.43
+   if(st.isScalp) gScRideDir = 0; else gSwRideDir = 0;           // v18.43 trend ride latch
    SaveTrailPeakGV(st);                 // v18.36
 }
 
@@ -1434,6 +1436,8 @@ void SaveCoreStateGV()
    GlobalVariableSet(CoreGvKey("SW_ESES"),     (double)gSwEntSes);
    GlobalVariableSet(CoreGvKey("SW_EREG"),     (double)gSwEntReg);
    GlobalVariableSet(CoreGvKey("SC_LIQ"),      gScLiqDone ? 1.0 : 0.0); // v18.43
+   GlobalVariableSet(CoreGvKey("SC_RIDE"),     (double)gScRideDir);
+   GlobalVariableSet(CoreGvKey("SW_RIDE"),     (double)gSwRideDir);
    GlobalVariableSet(CoreGvKey("SW_LIQ"),      gSwLiqDone ? 1.0 : 0.0);
    GlobalVariableSet(CoreGvKey("PPL_BK"),      gPplBooked);
    GlobalVariableSet(CoreGvKey("EQG_B"),       (double)gEqgBits);
@@ -1478,6 +1482,8 @@ void LoadCoreStateGV()
    if(GlobalVariableCheck(CoreGvKey("SW_ESES")))   gSwEntSes = (int)MathRound(GlobalVariableGet(CoreGvKey("SW_ESES")));
    if(GlobalVariableCheck(CoreGvKey("SW_EREG")))   gSwEntReg = (int)MathRound(GlobalVariableGet(CoreGvKey("SW_EREG")));
    if(GlobalVariableCheck(CoreGvKey("SC_LIQ")))    gScLiqDone = (GlobalVariableGet(CoreGvKey("SC_LIQ")) > 0.5); // v18.43
+   if(GlobalVariableCheck(CoreGvKey("SC_RIDE")))   gScRideDir = (int)MathRound(GlobalVariableGet(CoreGvKey("SC_RIDE")));
+   if(GlobalVariableCheck(CoreGvKey("SW_RIDE")))   gSwRideDir = (int)MathRound(GlobalVariableGet(CoreGvKey("SW_RIDE")));
    if(GlobalVariableCheck(CoreGvKey("SW_LIQ")))    gSwLiqDone = (GlobalVariableGet(CoreGvKey("SW_LIQ")) > 0.5);
    if(GlobalVariableCheck(CoreGvKey("PPL_BK")))    gPplBooked = GlobalVariableGet(CoreGvKey("PPL_BK"));
    if(GlobalVariableCheck(CoreGvKey("EQG_B")))     gEqgBits = (long)MathRound(GlobalVariableGet(CoreGvKey("EQG_B")));
@@ -1712,14 +1718,14 @@ double LrnLotFactor(string tag, int dir = 0)
    return 1.0;
 }
 
-void LrnMarkEntry(bool isScalp, string tag, int dir)
+void LrnMarkEntry(bool isScalp, string tag, int dir, bool countCap = true)
 {
    if(isScalp) { gScEntSes = LrnSesIdx(); gScEntReg = LrnRegIdx(); gScEntBia = LrnBiasIdx(dir); }
    else        { gSwEntSes = LrnSesIdx(); gSwEntReg = LrnRegIdx(); gSwEntBia = LrnBiasIdx(dir); }
    int jx = isScalp ? 0 : 1; // v18.43 journal snapshot
    gEntRoom[jx]   = (dir != 0) ? ((dir > 0) ? gRoomB : gRoomS) : -1.0;
    gEntSesStr[jx] = SesStrength();
-   int i = TagIndex(tag);
+   int i = countCap ? TagIndex(tag) : -1; // companion swing: snapshot only, no session-cap count
    if(i >= 0)
    {
       int k = SmcSesKey();
@@ -1879,10 +1885,10 @@ void UpdateTopSetupLabel()
 //+------------------------------------------------------------------+
 //| CSV TRADE JOURNAL & CHART SIGNAL ARROWS                          |
 //+------------------------------------------------------------------+
-void LogTradeJournalCSV(const BasketState &st, string reason, double netPL)
+void LogTradeJournalCSV(const BasketState &st, string reason, double netPL, double partBooked = 0.0)
 {
    if(!InpLogCsvJournal) return;
-   string fn = "UQ_Journal2_" + _Symbol + ".csv"; // v18.43: more columns -> new file
+   string fn = "UQ_Journal3_" + _Symbol + ".csv"; // v18.43: NetPL incl. partial + PartialBooked column -> new file
    bool exists = FileIsExist(fn);
    int h = FileOpen(fn, FILE_CSV | FILE_READ | FILE_WRITE | FILE_ANSI, ',');
    if(h == INVALID_HANDLE) return;
@@ -1890,7 +1896,7 @@ void LogTradeJournalCSV(const BasketState &st, string reason, double netPL)
    FileSeek(h, 0, SEEK_END);
    if(!exists)
       FileWrite(h, "Time", "Symbol", "Engine", "EntryTag", "ExitReason", "NetPL", "Session", "HMM", "MTF_Bull", "MTF_Bear",
-                "BiasAtEntry", "HtfBiasNow", "RoomAtEntryATR", "SessionStrength", "HighProb", "TrailPct", "AdrUsedPct", "WasLocked");
+                "BiasAtEntry", "HtfBiasNow", "RoomAtEntryATR", "SessionStrength", "HighProb", "TrailPct", "AdrUsedPct", "WasLocked", "PartialBooked");
 
    string hmmStr = (gHmmState == HMM_TRENDING) ? "TREND" : (gHmmState == HMM_PANIC ? "PANIC" : "RANGE");
    int jx  = st.isScalp ? 0 : 1;
@@ -1901,7 +1907,7 @@ void LogTradeJournalCSV(const BasketState &st, string reason, double netPL)
              reason, DoubleToString(netPL, 2), gCurrentSession, hmmStr, gMtfBullCount, gMtfBearCount,
              biaTxt, BiasName(gHtfBias), DoubleToString(gEntRoom[jx], 2), (ss > 0) ? "PRIME" : ((ss < 0) ? "ASIA" : "NORM"),
              (st.isScalp ? gScHp : gSwHp) ? "YES" : "NO", DoubleToString(gLastTrailPct[jx], 0),
-             DoubleToString(gAdrUsedPct, 0), (st.isScalp ? gScWasLock : gSwWasLock) ? "YES" : "NO");
+             DoubleToString(gAdrUsedPct, 0), (st.isScalp ? gScWasLock : gSwWasLock) ? "YES" : "NO", DoubleToString(partBooked, 2));
    FileClose(h);
 }
 
@@ -2699,8 +2705,8 @@ void CloseBasketSafe(BasketState &st, string reason)
    }
    if(st.isScalp) gScCloseDir = 0; else gSwCloseDir = 0;
    SaveCoreStateGV();
-   LogTradeJournalCSV(st, reason, realizedPL); // v18.43: before the entry snapshot is cleared
    double partBk = st.isScalp ? gScPartBooked : gSwPartBooked; // v18.40: partial profit belongs to this trade
+   LogTradeJournalCSV(st, reason, realizedPL + partBk, partBk); // v18.43: before the entry snapshot is cleared; NetPL incl. partial
    RecordTagOutcome(st.entryTag, realizedPL + partBk);
    LrnRecordCtx(st.isScalp, st.entryTag, realizedPL + partBk); // v18.42
    EqgRecord(realizedPL + partBk, st.isScalp ? gScWasLock : gSwWasLock); // v18.43
@@ -3376,6 +3382,25 @@ string SideName() { return (gSideMode > 0) ? "BUY ONLY" : ((gSideMode < 0) ? "SE
 bool H1H4Ok(int dir)     { return (!InpSwingNeedH1H4 || (gMtfEmaDir[5] == dir && gMtfEmaDir[6] == dir)); }
 // Trend still running in 'dir': loose trail, no partial, no room tightening
 bool TrendRiding(int dir) { return (InpTrendLooseTrail && dir != 0 && gHmmState == HMM_TRENDING && MtfInDir(dir) >= InpTrendMinMtf); }
+// v18.43 latch: once a basket rides a trend it stays loose (HMM flicker / one TF less does not tighten it)
+// until a confirmed flip (RideClear) or the basket resets.
+bool BasketRiding(const BasketState &st, int dir)
+{
+   if(!InpTrendLooseTrail || dir == 0) return false;
+   int l = st.isScalp ? gScRideDir : gSwRideDir;
+   if(l == dir) return true;
+   if(!TrendRiding(dir)) return false;
+   if(st.isScalp) gScRideDir = dir; else gSwRideDir = dir;
+   SaveCoreStateGV();
+   return true;
+}
+void RideClear(const BasketState &st)
+{
+   int l = st.isScalp ? gScRideDir : gSwRideDir;
+   if(l == 0) return;
+   if(st.isScalp) gScRideDir = 0; else gSwRideDir = 0;
+   SaveCoreStateGV();
+}
 
 // 1 = first 2 hours of London / NY (8:00 New York), -1 = Asia, 0 = normal
 int SesStrength()
@@ -3722,6 +3747,7 @@ void TryOpenCompanionSwing(int dir, string tag)
       gBasketCacheValid = false;
       gSwing.entryTag      = "CO_" + tag;
       gSwHp = false; // v18.42
+      LrnMarkEntry(false, "CO_" + tag, dir, false); // v18.43: journal / learning snapshot for the companion swing
       gSwing.lastEntryTime = TimeCurrent();
       gSwingStrong = (gHmmState == HMM_TRENDING && ((dir > 0) ? gMtfBullCount : gMtfBearCount) >= SW_STRONG_MTF); // v18.34
       gSwingPeakPx = 0.0;
@@ -3892,7 +3918,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
    // (PDH/PDL, PWH/PWL, day high/low, Asia, H4/D1 swing). Profitable legs only.
    bool liqDone = st.isScalp ? gScLiqDone : gSwLiqDone;
    if(InpLiqPartial && InpUseTrendRoom && !liqDone && oneSided && b.netPL > 0.0 &&
-      !(InpTrendNoPartial && TrendRiding((b.buyLots > 0.0) ? 1 : -1))) // v18.43: trend running -> no partial
+      !(InpTrendNoPartial && BasketRiding(st, (b.buyLots > 0.0) ? 1 : -1))) // v18.43: trend running -> no partial
    {
       int    ld    = (b.buyLots > 0.0) ? 1 : -1;
       double lvl   = (ld > 0) ? gLiqB : gLiqS;
@@ -3946,7 +3972,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
       bool partDone = st.isScalp ? gScPartDone : gSwPartDone;
       if(InpRunnerPartialPct > 0.0 && !partDone && oneSided && b.netPL > 0.0 &&
          !(RoomAtr((b.buyLots > 0.0) ? 1 : -1) > InpRoomWideAtr) && // v18.43: wide room -> let it run to the target
-         !(InpTrendNoPartial && TrendRiding((b.buyLots > 0.0) ? 1 : -1)))  // v18.43: trend running -> no partial
+         !(InpTrendNoPartial && BasketRiding(st, (b.buyLots > 0.0) ? 1 : -1)))  // v18.43: trend running -> no partial
       {
          int    rd    = (b.buyLots > 0.0) ? 1 : -1;
          double rAtr  = actAsSwing ? GetAtrM15() : CalcFastAtr(PERIOD_M5, 14);
@@ -3992,12 +4018,13 @@ void ManageUnlimitedTrendExit(BasketState &st)
          double runStop = 0.0;
          double rr = RoomAtr(domDir), rm = 1.0; // v18.43: tight near a target, looser with room ahead
          if(rr >= 0.0) rm = (rr < InpRoomTightAtr) ? 0.6 : ((rr > InpRoomWideAtr) ? 1.2 : 1.0);
-         bool riding = TrendRiding(domDir);
+         bool htfFlip = (gMtfEmaDir[3] == -domDir && gMtfEmaDir[5] == -domDir); // M15 + H1 closed against EMA21
+         if(htfFlip) RideClear(st);              // v18.43: confirmed flip ends the trend ride
+         bool riding = (!htfFlip && BasketRiding(st, domDir));
          if(riding) rm = MathMax(1.0, rm);       // trend running: never tighter than normal
          if(atr15 > 0.0 && gSwingPeakPx > 0.0)
             runStop = (domDir > 0) ? gSwingPeakPx - SW_RUN_ATR_MULT * rm * atr15 : gSwingPeakPx + SW_RUN_ATR_MULT * rm * atr15;
          bool atrHit  = (runStop > 0.0 && ((domDir > 0 && curPx <= runStop) || (domDir < 0 && curPx >= runStop)));
-         bool htfFlip = (gMtfEmaDir[3] == -domDir && gMtfEmaDir[5] == -domDir); // M15 + H1 closed against EMA21
          double give  = htfFlip ? SW_RUN_FLIP_GIVEBACK : (riding ? MathMax(SW_RUN_GIVEBACK, TrendTrailPct()) : SW_RUN_GIVEBACK);
          gLastTrailPct[1] = give;
          double runFloor = st.peakProfit * (1.0 - give / 100.0);
@@ -4029,13 +4056,14 @@ void ManageUnlimitedTrendExit(BasketState &st)
       bool kalmanFlip = (domDir > 0 && st.peakKalmanBuy  > 0.0 && gKalmanPrice < st.peakKalmanBuy  - rideBuf) ||
                         (domDir < 0 && st.peakKalmanSell > 0.0 && gKalmanPrice > st.peakKalmanSell + rideBuf);
       bool wickFlip   = (gWickConsensusDir != 0 && gWickConsensusDir != domDir);
-      bool ridingNow  = TrendRiding(domDir);
+      bool ridingNow  = BasketRiding(st, domDir); // v18.43 latched
       // v18.43: while the trend runs, only a confirmed flip tightens (Kalman flip + M15 closed against EMA21)
       bool trendFlipped = (ridingNow && InpTrendConfirmFlip) ? (kalmanFlip && gMtfEmaDir[3] == -domDir) : (kalmanFlip || wickFlip);
+      if(trendFlipped) RideClear(st);
 
       double retracePct = trendFlipped ? InpTightFlipRetracePct
                           : MathMax(5.0, MathMin(80.0, LrnTrailRetracePct(!actAsSwing) + RoomTrailAdj(domDir))); // v18.42 self-tune, v18.43 trend room
-      bool ridingT = (!trendFlipped && TrendRiding(domDir));
+      bool ridingT = (!trendFlipped && ridingNow);
       if(ridingT) // v18.43: trend running -> loose trail; room / self-tune may loosen it, never tighten it
          retracePct = MathMin(90.0, MathMax(TrendTrailPct(), LrnTrailRetracePct(!actAsSwing) + MathMax(0.0, RoomTrailAdj(domDir))));
       gLastTrailPct[st.isScalp ? 0 : 1] = retracePct;
