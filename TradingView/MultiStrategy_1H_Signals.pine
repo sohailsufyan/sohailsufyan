@@ -41,6 +41,7 @@ tz          = input.string("UTC", "Session timezone", options = ["UTC", "GMT+1",
 colB        = input.color(color.lime, "BUY text", group = grpE)
 colS        = input.color(color.red, "SELL text", group = grpE)
 colX        = input.color(color.orange, "EXIT text", group = grpE)
+lblDays     = input.int(120, "Price labels for last N days (older: short B1/S1/X marks)", minval = 1, group = grpE)
 
 // ═════════════════════════ COMMON SERIES ═════════════════════════
 bool  conf = barstate.isconfirmed
@@ -657,12 +658,20 @@ string buyTxt  = buy1 ? "BUY 1 @ " + str.tostring(close, format.mintick) : ""
 string sellTxt = sell1 ? "SELL 1 @ " + str.tostring(close, format.mintick) : ""
 // (S2..S15: buyTxt += (buyTxt == "" ? "BUY " : ",") + "n")
 
-plotshape(anyBuy ? low : na, "Buy marker", shape.triangleup, location.absolute, colB, size = size.tiny)
-plotshape(anySell ? high : na, "Sell marker", shape.triangledown, location.absolute, colS, size = size.tiny)
-plotshape(exitLong ? high : na, "Buy Exit marker", shape.xcross, location.absolute, colX, size = size.tiny)
-plotshape(exitShort ? low : na, "Sell Exit marker", shape.xcross, location.absolute, colX, size = size.tiny)
+// TradingView keeps at most 500 labels, so price labels are drawn only for the
+// last `lblDays` days. Older signals keep a marker with short text (B1 / S1 / X)
+// so the whole history stays visible.
+bool recent = time >= last_bar_time - lblDays * 86400000
+plotshape(anyBuy and recent ? low : na, "Buy marker", shape.triangleup, location.absolute, colB, size = size.tiny)
+plotshape(anySell and recent ? high : na, "Sell marker", shape.triangledown, location.absolute, colS, size = size.tiny)
+plotshape(exitLong and recent ? high : na, "Buy Exit marker", shape.xcross, location.absolute, colX, size = size.tiny)
+plotshape(exitShort and recent ? low : na, "Sell Exit marker", shape.xcross, location.absolute, colX, size = size.tiny)
+plotshape(anyBuy and not recent ? low : na, "Old Buy", shape.triangleup, location.absolute, colB, text = "B1", textcolor = colB, size = size.tiny)
+plotshape(anySell and not recent ? high : na, "Old Sell", shape.triangledown, location.absolute, colS, text = "S1", textcolor = colS, size = size.tiny)
+plotshape(exitLong and not recent ? high : na, "Old Buy Exit", shape.xcross, location.absolute, colX, text = "X", textcolor = colX, size = size.tiny)
+plotshape(exitShort and not recent ? low : na, "Old Sell Exit", shape.xcross, location.absolute, colX, text = "X", textcolor = colX, size = size.tiny)
 
-if conf
+if conf and recent
     string topTxt = sellTxt + (exitLong ? (sellTxt == "" ? "" : "\n") + "Buy Exit " + xLongTxt : "")
     string botTxt = (exitShort ? "Sell Exit " + xShortTxt + (buyTxt == "" ? "" : "\n") : "") + buyTxt
     if topTxt != ""
