@@ -602,15 +602,29 @@ if conf
             if sStrat == 1
                 sessCnt += 1
 
-// ═════════════════════════ CHART: only BUY / SELL / EXIT (small) ═════════════════════════
-plotshape(buy1, "S1 Buy", shape.triangleup, location.belowbar, colB, text = "BUY 1", textcolor = colB, size = size.tiny)
-plotshape(sell1, "S1 Sell", shape.triangledown, location.abovebar, colS, text = "SELL 1", textcolor = colS, size = size.tiny)
-plotshape(exitLong, "Buy Exit", shape.xcross, location.abovebar, colX, text = "EXIT", textcolor = colX, size = size.tiny)
-plotshape(exitShort, "Sell Exit", shape.xcross, location.belowbar, colX, text = "EXIT", textcolor = colX, size = size.tiny)
-
-// ═════════════════════════ ALERTS ═════════════════════════
+// ═════════════════════════ CHART: BUY / SELL / EXIT on the candle wick ═════════════════════════
+// Top wick  : SELL n  and  Buy Exit   (combined in one label, never overlapping)
+// Bottom wick: BUY n  and  Sell Exit
 bool anyBuy  = buy1
 bool anySell = sell1
+string buyTxt  = buy1 ? "BUY 1" : ""
+string sellTxt = sell1 ? "SELL 1" : ""
+// (S2..S15: buyTxt += (buyTxt == "" ? "BUY " : ",") + "n")
+
+plotshape(anyBuy ? low : na, "Buy marker", shape.triangleup, location.absolute, colB, size = size.tiny)
+plotshape(anySell ? high : na, "Sell marker", shape.triangledown, location.absolute, colS, size = size.tiny)
+plotshape(exitLong ? high : na, "Buy Exit marker", shape.xcross, location.absolute, colX, size = size.tiny)
+plotshape(exitShort ? low : na, "Sell Exit marker", shape.xcross, location.absolute, colX, size = size.tiny)
+
+if conf
+    string topTxt = sellTxt + (exitLong ? (sellTxt == "" ? "" : "\n") + "Buy Exit" : "")
+    string botTxt = (exitShort ? "Sell Exit" + (buyTxt == "" ? "" : "\n") : "") + buyTxt
+    if topTxt != ""
+        label.new(bar_index, high, topTxt, style = label.style_label_down, color = color(na), textcolor = anySell ? colS : colX, size = size.small)
+    if botTxt != ""
+        label.new(bar_index, low, botTxt, style = label.style_label_up, color = color(na), textcolor = anyBuy ? colB : colX, size = size.small)
+
+// ═════════════════════════ ALERTS ═════════════════════════
 alertcondition(anyBuy, "BUY (any strategy)", "MS-1H BUY {{ticker}} @ {{close}}")
 alertcondition(anySell, "SELL (any strategy)", "MS-1H SELL {{ticker}} @ {{close}}")
 alertcondition(exitLong, "Buy Exit", "MS-1H BUY EXIT {{ticker}} @ {{close}}")
