@@ -468,6 +468,7 @@ bool        gIsGold             = false;
 bool        gIsHedgingAccount   = true;
 bool        gTradingPaused      = false;
 int         gSideMode           = 0;     // v18.43 panel: 0 both, 1 buy only, -1 sell only (new trades)
+datetime    gSideDay            = 0;     // v18.43 server day the side button was pressed (resets to BOTH at the daily close)
 string      gAssetProfile       = "FOREX";
 int         gEffScalpStepPts    = 220;
 int         gEffSwingStepPts    = 450;
@@ -1445,6 +1446,7 @@ void SaveCoreStateGV()
    if(!InpPersistStateGV) return;
    GlobalVariableSet(CoreGvKey("PAUSED"),      gTradingPaused ? 1.0 : 0.0);
    GlobalVariableSet(CoreGvKey("SIDE"),        (double)gSideMode);
+   GlobalVariableSet(CoreGvKey("SIDE_DAY"),    (double)gSideDay);
    GlobalVariableSet(CoreGvKey("PEAK_EQ"),     gPeakEquity);
    GlobalVariableSet(CoreGvKey("SC_ZUP"),      gScalp.zoneUpper);
    GlobalVariableSet(CoreGvKey("SC_ZDN"),      gScalp.zoneLower);
@@ -1491,6 +1493,7 @@ void LoadCoreStateGV()
    if(GlobalVariableCheck(CoreGvKey("PAUSED")))   gTradingPaused         = (GlobalVariableGet(CoreGvKey("PAUSED")) > 0.5);
    if(GlobalVariableCheck(CoreGvKey("SIDE")))     gSideMode = (int)MathRound(GlobalVariableGet(CoreGvKey("SIDE")));
    if(gSideMode > 1 || gSideMode < -1) gSideMode = 0;
+   if(GlobalVariableCheck(CoreGvKey("SIDE_DAY"))) gSideDay = (datetime)(long)MathRound(GlobalVariableGet(CoreGvKey("SIDE_DAY")));
    if(GlobalVariableCheck(CoreGvKey("PEAK_EQ")))  gPeakEquity            = MathMax(gPeakEquity, GlobalVariableGet(CoreGvKey("PEAK_EQ")));
    if(GlobalVariableCheck(CoreGvKey("SC_ZUP")))   gScalp.zoneUpper       = MathMax(0.0, GlobalVariableGet(CoreGvKey("SC_ZUP")));
    if(GlobalVariableCheck(CoreGvKey("SC_ZDN")))   gScalp.zoneLower       = MathMax(0.0, GlobalVariableGet(CoreGvKey("SC_ZDN")));
@@ -3427,6 +3430,22 @@ bool BiasAllows(int dir) { int b = ActiveBias(); return (b == 0 || dir == b); }
 // v18.43 panel side switch: new entries / pyramids only on the allowed side (DCA, hedge, lock of open baskets still run)
 bool SideAllowed(int dir) { return (gSideMode == 0 || dir == gSideMode); }
 string SideName() { return (gSideMode > 0) ? "BUY ONLY" : ((gSideMode < 0) ? "SELL ONLY" : "BOTH"); }
+// v18.43: the side button holds only for the current trading day. The broker server day changes at the
+// daily market close (17:00 New York = about 03:30 IST in winter, 02:30 IST in summer) -> back to BOTH.
+datetime SrvDayStart() { long t = (long)TimeCurrent(); return (datetime)(t - t % 86400); }
+void SideDailyReset()
+{
+   if(gSideMode == 0) return;
+   datetime today = SrvDayStart();
+   if(gSideDay == 0) { gSideDay = today; SaveCoreStateGV(); return; }
+   if(today <= gSideDay) return;
+   gSideMode = 0;
+   gSideDay  = 0;
+   SaveCoreStateGV();
+   gStatusText = "SIDE: BOTH (daily close reset)";
+   Print("Side switch reset to BOTH at the daily market close");
+   EaNotify("Side switch back to BOTH (daily close)");
+}
 bool H1H4Ok(int dir)     { return (!InpSwingNeedH1H4 || (gMtfEmaDir[5] == dir && gMtfEmaDir[6] == dir)); }
 // Trend still running in 'dir': loose trail, no partial, no room tightening
 bool TrendRiding(int dir) { return (InpTrendLooseTrail && dir != 0 && gHmmState == HMM_TRENDING && MtfInDir(dir) >= InpTrendMinMtf); }
@@ -7115,6 +7134,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       // v18.43 side switch
       ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
       gSideMode = (sparam == gPrefix + "BTN_BUYONLY") ? 1 : ((sparam == gPrefix + "BTN_SELLONLY") ? -1 : 0);
+      gSideDay  = (gSideMode != 0) ? SrvDayStart() : 0; // valid until today's market close
       SaveCoreStateGV();
       gStatusText = "SIDE: " + SideName() + " (BY USER)";
       Print("Side switch: ", SideName());
@@ -7182,6 +7202,7 @@ void OnTick()
    }
 
    ManageAccountGuards();
+   SideDailyReset(); // v18.43 side button back to BOTH after the daily close
 
    // 1) Manage Open Baskets (Cross-Rescue, Freeze Lock/Unwind, Harvest, Trail, Prune, Recovery)
    ManageUnlimitedTrendExit(gScalp);
