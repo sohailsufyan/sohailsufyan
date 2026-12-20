@@ -1093,7 +1093,7 @@ long SrvGmtOffsetSec()
       if(InpTesterUsDstShift && SmcUsDst(TimeCurrent() - (datetime)off)) off += 3600;
       return off;
    }
-   datetime sv = TimeCurrent(), gm = TimeGMT();
+   datetime sv = TimeTradeServer(), gm = TimeGMT();   // v18.43: TimeTradeServer runs on even without ticks
    return (long)MathRound((double)(sv - gm) / 900.0) * 900;
 }
 
@@ -3501,12 +3501,19 @@ string SideName() { return (gSideMode > 0) ? "BUY ONLY" : ((gSideMode < 0) ? "SE
 // market close, 17:00 New York (about 03:30 IST in winter, 02:30 IST in summer) -> back to BOTH.
 // Broker independent: server time -> UTC (SrvGmtOffsetSec) -> New York time (US DST via SmcUsDst),
 // so it works the same on any broker time zone, with no input.
+// Live uses the real clock (TimeGMT), so a press in the daily break or at the weekend counts for the
+// next trading day; a press on Saturday / Sunday holds until Monday's close.
 datetime SrvDayStart()
 {
-   datetime utc = TimeCurrent() - (datetime)SrvGmtOffsetSec();
+   datetime utc = (MQLInfoInteger(MQL_TESTER) != 0) ? TimeCurrent() - (datetime)SrvGmtOffsetSec() : TimeGMT();
    long ny = (long)utc - (SmcUsDst(utc) ? 4 : 5) * 3600;   // New York local time
    long k  = ny + 7 * 3600;                                 // 17:00 New York -> 00:00 of the next trading day
-   return (datetime)(k - k % 86400);
+   k -= k % 86400;
+   MqlDateTime d;
+   TimeToStruct((datetime)k, d);
+   if(d.day_of_week == 6) k += 2 * 86400;                   // Saturday key (after Friday close) -> Monday
+   else if(d.day_of_week == 0) k += 86400;                  // Sunday key -> Monday
+   return (datetime)k;
 }
 void SideDailyReset()
 {
