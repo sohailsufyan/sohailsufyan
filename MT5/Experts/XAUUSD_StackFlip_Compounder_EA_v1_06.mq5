@@ -41,6 +41,10 @@
 //| 17. Optional Friday-late lot factor (0.25-1, OFF = 1): smaller   |
 //|     lots before the weekend gap. Trades never stop.              |
 //| 18. Panel: guard level, legs of the next stack, stacks today.    |
+//| 19. Any symbol (XAUUSD, BTCUSD ...): money from tick value, lots |
+//|     from broker step, slippage at least 2x the live spread, no   |
+//|     Friday factor on symbols that trade at the weekend.          |
+//|     Use another Magic per symbol if you run several charts.      |
 //| Optional (OFF by default): rollover no-entry window, daily max   |
 //| loss (blocks new stacks for the rest of the server day).         |
 //|                                                                  |
@@ -149,7 +153,7 @@ input double           InpMinMarginLvlPct  = 150.0;               // Min Margin 
 input double           InpStopOutGuardAdd  = 50.0;                // Close own stack at broker Stop-Out level + this many % (0 = Off)
 input int              InpAsyncLockSec     = 5;                   // Async Fill Lock Window (Seconds)
 input int              InpCloseRetrySec    = 3;                   // Seconds before a close is sent again for the same ticket
-input int              InpSlippagePoints   = 30;                  // Max Slippage (Points)
+input int              InpSlippagePoints   = 30;                  // Max Slippage (Points; EA uses at least 2x the live spread)
 input bool             InpShowPanel        = true;                // Show On-Chart Control Panel
 
 //--- Global Variables
@@ -245,6 +249,20 @@ bool IsCloseAllowed()
 //|  "market closed" rejects)                                        |
 //+------------------------------------------------------------------+
 bool g_HasSessions = true;   // false if the broker lists no trade sessions at all (then never block)
+
+bool g_WeekendTrading = false; // symbol trades on Saturday/Sunday (crypto): no weekend gap
+
+// a real (from != to) trade session on this day?
+bool HasSessionOn(ENUM_DAY_OF_WEEK d)
+{
+   datetime f = 0, e = 0;
+   for(uint i = 0; i < 10; i++)
+   {
+      if(!SymbolInfoSessionTrade(_Symbol, d, i, f, e)) break;
+      if(f != e) return true;
+   }
+   return false;
+}
 
 bool BrokerListsSessions()
 {
@@ -351,6 +369,17 @@ double BufVal(int handle, int shift)
 }
 
 //+------------------------------------------------------------------+
+//| Slippage in points: the input, or 2x the live spread if wider    |
+//| (BTC and other wide-spread symbols would be requoted otherwise)  |
+//+------------------------------------------------------------------+
+ulong DevPoints()
+{
+   long spr = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
+   long dev = MathMax((long)MathMax(0, InpSlippagePoints), 2 * MathMax((long)0, spr));
+   return (ulong)dev;
+}
+
+//+------------------------------------------------------------------+
 //| Helper: money value of a price move for 1.0 lot                  |
 //+------------------------------------------------------------------+
 double MoneyPerLotForDist(double dist)
@@ -432,7 +461,7 @@ double MarginCapLot(ENUM_ORDER_TYPE orderType, bool useEquityEstimate)
 double FridayLotFactor()
 {
    double f = MathMin(1.0, MathMax(0.25, InpFridayLotFactor));
-   if(f >= 1.0 || InpFridayLateHours <= 0) return 1.0;
+   if(f >= 1.0 || InpFridayLateHours <= 0 || g_WeekendTrading) return 1.0;
    datetime srv = TimeTradeServer();
    if(srv <= 0) srv = TimeCurrent();
    MqlDateTime t;
@@ -812,6 +841,7 @@ bool OpenStack(int direction)
    }
    bool useAsync = InpUseAsyncBurst && !MQLInfoInteger(MQL_TESTER);
    g_Trade.SetAsyncMode(useAsync);
+   g_Trade.SetDeviationInPoints(DevPoints());
    ConfigureTradeFilling();
    double freeNow         = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
    double pctCap          = (InpLotMode == LOT_FIXED) ? 95.0 : MathMin(95.0, MathMax(5.0, InpMarginUsePct));
@@ -956,7 +986,7 @@ void CloseAllStackPositions(string reason)
       if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagicNumber) continue;
       if(CloseRecentlySent(ticket)) continue;
       MarkCloseSent(ticket);
-      if(!g_Trade.PositionClose(ticket, InpSlippagePoints))
+      if(!g_Trade.PositionClose(ticket, DevPoints()))
       {
          Print("Close failed for ticket ", ticket, " | Retcode: ", g_Trade.ResultRetcode(),
                " (", g_Trade.ResultRetcodeDescription(), ")");
@@ -1168,7 +1198,7 @@ void InitPanel()
 {
    if(!InpShowPanel || MQLInfoInteger(MQL_TESTER)) return;
    CreateRect("BG", 12, 22, 300, 290, C'18,22,30', C'60,72,92');
-   CreateLabel("TITLE", 22, 30, "STACK-FLIP COMPOUNDER v1.06 (MTF)", clrGold, 9, "Arial Bold");
+   CreateLabel("TITLE", 22, 30, "STACK-FLIP v1.06 (MTF) " + _Symbol, clrGold, 9, "Arial Bold");
    CreateLabel("L1",  22, 50,  "", clrWhite);
    CreateLabel("L2",  22, 66,  "", clrSilver);
    CreateLabel("L3",  22, 82,  "", clrSilver);
@@ -1305,6 +1335,9 @@ int OnInit()
    }
 
    g_HasSessions = BrokerListsSessions();
+   g_WeekendTrading = g_HasSessions && (HasSessionOn(SATURDAY) || HasSessionOn(SUNDAY));
+   if(g_WeekendTrading)
+      Print("StackFlip: ", _Symbol, " trades at the weekend - Friday lot factor not used.");
    if(!g_HasSessions)
       Print("StackFlip: broker lists no trade sessions for ", _Symbol, " - session check is off.");
 

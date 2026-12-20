@@ -446,5 +446,8 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 - **Panel:** guard level, legs of the next stack, stacks today.
 - **Presets:** `Presets/StackFlip/` Normal, Safe, SmallAccount, Aggressive (.set, load in the EA Inputs tab).
   Aggressive = 8 legs, stop 20% / target 40%, 50% margin: one losing stack can cost about 20% of balance.
+- **BTCUSD:** same EA on a BTCUSD chart. Presets `StackFlip_v106_BTC_*.set` (Normal, Safe, SmallAccount, Aggressive) use Magic 202656
+  so they never mix with the gold chart. Slippage is at least 2x the live spread. If the broker trades BTC at the weekend,
+  the Friday lot factor is skipped (no weekend gap).
 - **Optional (OFF):** rollover no-entry window, daily max loss %
 - **Risk:** each losing stack costs about 15% of balance by default. Test on demo first.
