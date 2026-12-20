@@ -33,6 +33,14 @@
 //| 13. Peak / trailing state saved in terminal global variables,   |
 //|     so a restart keeps the trail.                                |
 //| 14. Panel fixed: balance + equity, net P/L, today P/L.          |
+//| 15. Stack stop capped to the account as it is now, plus a       |
+//|     stop-out guard: the EA closes its own stack at the broker    |
+//|     stop-out level + 50% margin level, before the broker does.   |
+//| 16. Small account: only the min-lot legs that fit the risk open  |
+//|     (at least 1). Trades never stop because of this.             |
+//| 17. Optional Friday-late lot factor (0.25-1, OFF = 1): smaller   |
+//|     lots before the weekend gap. Trades never stop.              |
+//| 18. Panel: guard level, legs of the next stack, stacks today.    |
 //| Optional (OFF by default): rollover no-entry window, daily max   |
 //| loss (blocks new stacks for the rest of the server day).         |
 //|                                                                  |
@@ -124,6 +132,7 @@ input double           InpFlipMinR         = 0.0;                 // Flip: min s
 input int              InpCooldownSec      = 5;                   // Cooldown Seconds After Stack Close
 input int              InpCoolBarsWin      = 1;                   // Cooldown Candles After a Profit Close
 input int              InpCoolBarsLoss     = 3;                   // Cooldown Candles After a Loss Close
+input bool             InpFitLegsToRisk    = true;                // Small account: open only as many min-lot legs as the risk allows (min 1)
 
 input group "=== Optional Filters (OFF by default) ==="
 input bool             InpUseRollover      = false;               // Block new stacks in the rollover window (server time)
@@ -132,6 +141,8 @@ input int              InpRollStartMin     = 50;                  // Rollover wi
 input int              InpRollEndHour      = 1;                   // Rollover window end hour
 input int              InpRollEndMin       = 5;                   // Rollover window end minute
 input double           InpDailyMaxLossPct  = 0.0;                 // Daily max loss % of day-start balance (0 = Off)
+input double           InpFridayLotFactor  = 1.0;                 // Friday late: lot x this (0.25-1, 1 = Off; trades never stop)
+input int              InpFridayLateHours  = 3;                   // Friday late = last N hours of the server day
 
 input group "=== Safety Guards & UI ==="
 input double           InpMinMarginLvlPct  = 150.0;               // Min Margin Level % to Open New Stack (0 = Off)
@@ -167,6 +178,8 @@ datetime g_BurstLockUntil     = 0;
 datetime g_OpenRetryAt        = 0;      // after a failed stack open: wait before the next try
 double   g_RoundStartBal      = 0.0;
 double   g_StackDist          = 0.0;    // ATR stop distance (price) frozen at stack open
+double   g_StackLotFactor     = 1.0;    // Friday lot factor used at stack open (scales % / USD exits)
+double   g_SavedFac   = -1.0;
 datetime g_SigBar             = 0;      // open time of the closed candle the cached signal belongs to
 int      g_CachedSig          = 0;
 datetime g_LastEntryBar       = 0;      // signal candle already used for an entry
@@ -175,6 +188,7 @@ int      g_PendingFlip        = 0;
 datetime g_PendingFlipUntil   = 0;
 datetime g_DayStart           = 0;
 double   g_DayStartBal        = 0.0;
+int      g_StacksToday        = 0;
 bool     g_Netting            = false;
 ulong    g_CloseTk[];
 datetime g_CloseAt[];
@@ -411,7 +425,42 @@ double MarginCapLot(ENUM_ORDER_TYPE orderType, bool useEquityEstimate)
    return NormalizeLot(rawLot, true);
 }
 
-double CalculateStackLot(ENUM_ORDER_TYPE orderType, bool useEquityEstimate = false)
+//+------------------------------------------------------------------+
+//| Friday late: lot multiplier (weekend gap risk). Trades go on,    |
+//| only the lot is smaller. Never below 0.25x.                      |
+//+------------------------------------------------------------------+
+double FridayLotFactor()
+{
+   double f = MathMin(1.0, MathMax(0.25, InpFridayLotFactor));
+   if(f >= 1.0 || InpFridayLateHours <= 0) return 1.0;
+   datetime srv = TimeTradeServer();
+   if(srv <= 0) srv = TimeCurrent();
+   MqlDateTime t;
+   TimeToStruct(srv, t);
+   if(t.day_of_week == 5 && t.hour >= 24 - MathMin(24, InpFridayLateHours))
+      return f;
+   return 1.0;
+}
+
+//+------------------------------------------------------------------+
+//| Legs for this stack. Risk-ATR mode on a small account: if the    |
+//| minimum lot x all legs is more than the planned risk, open only  |
+//| the legs that fit (at least 1), so the stack stop is not hit at  |
+//| once. Every other case: the full Stack Count.                    |
+//+------------------------------------------------------------------+
+int PlannedLegs(double lotPerPos)
+{
+   int n = MathMax(1, InpStackCount);
+   if(!InpFitLegsToRisk || InpLotMode != LOT_RISK_ATR || lotPerPos <= 0.0) return n;
+   double risk   = PlannedRiskUSD();
+   double perLot = MoneyPerLotForDist(CurrentStopDist());
+   if(risk <= 0.0 || perLot <= 0.0) return n;
+   double fit = risk / (perLot * lotPerPos);
+   if(fit >= (double)n) return n;
+   return MathMax(1, (int)MathFloor(fit + 1e-9));
+}
+
+double CalculateStackLotRaw(ENUM_ORDER_TYPE orderType, bool useEquityEstimate)
 {
    if(InpLotMode == LOT_FIXED)
       return NormalizeLot(InpFixedLot, false);
@@ -433,6 +482,16 @@ double CalculateStackLot(ENUM_ORDER_TYPE orderType, bool useEquityEstimate = fal
    if(lot < minLot) lot = minLot;          // smallest tradable lot; basket stop still caps the loss in money
    if(capLot <= 0.0) return 0.0;           // margin budget cannot even hold the minimum lot
    return MathMin(lot, capLot);
+}
+
+double CalculateStackLot(ENUM_ORDER_TYPE orderType, bool useEquityEstimate = false)
+{
+   double lot = CalculateStackLotRaw(orderType, useEquityEstimate);
+   double f   = FridayLotFactor();
+   if(lot <= 0.0 || f >= 1.0) return lot;
+   double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double small  = NormalizeLot(lot * f, true);
+   return (small < minLot) ? minLot : small;
 }
 
 //+------------------------------------------------------------------+
@@ -501,6 +560,9 @@ void GetExitLevels(double totalLots, double &slUSD, double &tpUSD, double &trail
       slUSD    = (InpStopLossValue > 0.0) ? InpStopLossValue : 0.0;
       trailUSD = InpTrailStartValue;
    }
+   // Friday-late stack: lots were x factor, so the money levels are too (same price distance)
+   double fac = MathMin(1.0, MathMax(0.25, g_StackLotFactor));
+   tpUSD *= fac; slUSD *= fac; trailUSD *= fac;
 }
 
 //+------------------------------------------------------------------+
@@ -520,7 +582,7 @@ double CapStopUSD(double slUSD, double stackPnL)
    if(eqOut < base) base = eqOut;
    if(g_RoundStartBal > 0.0 && g_RoundStartBal < base) base = g_RoundStartBal;
    if(base <= 0.0) return 0.01;            // nothing left outside the stack: close on any loss
-   return MathMin(slUSD, base * (InpStopLossValue / 100.0));
+   return MathMin(slUSD, base * (InpStopLossValue / 100.0) * MathMin(1.0, MathMax(0.25, g_StackLotFactor)));
 }
 
 //+------------------------------------------------------------------+
@@ -562,6 +624,7 @@ void SaveState()
    if(armed           != g_SavedArmed) { GlobalVariableSet(GVKey("armed"), armed);           g_SavedArmed = armed; }
    if(g_RoundStartBal != g_SavedBal)   { GlobalVariableSet(GVKey("bal"),   g_RoundStartBal); g_SavedBal   = g_RoundStartBal; }
    if(g_StackDist     != g_SavedDist)  { GlobalVariableSet(GVKey("dist"),  g_StackDist);     g_SavedDist  = g_StackDist; }
+   if(g_StackLotFactor != g_SavedFac)  { GlobalVariableSet(GVKey("fac"),   g_StackLotFactor); g_SavedFac  = g_StackLotFactor; }
    if((double)g_LastDir != g_SavedDir) { GlobalVariableSet(GVKey("dir"),   (double)g_LastDir); g_SavedDir = (double)g_LastDir; }
 }
 
@@ -571,6 +634,9 @@ void ClearState()
    GlobalVariableDel(GVKey("armed"));
    GlobalVariableDel(GVKey("bal"));
    GlobalVariableDel(GVKey("dist"));
+   GlobalVariableDel(GVKey("fac"));
+   g_StackLotFactor = 1.0;
+   g_SavedFac   = -1.0;
    g_SavedPeak  = -1.0e300;
    g_SavedArmed = -1.0;
    g_SavedBal   = -1.0;
@@ -592,6 +658,7 @@ void LoadState(int count, double netPnL)
       g_PeakBasketPnL = GlobalVariableCheck(GVKey("peak"))  ? GlobalVariableGet(GVKey("peak")) : 0.0;
       g_TrailArmed    = GlobalVariableCheck(GVKey("armed")) ? (GlobalVariableGet(GVKey("armed")) > 0.5) : false;
       g_StackDist     = GlobalVariableCheck(GVKey("dist"))  ? GlobalVariableGet(GVKey("dist")) : 0.0;
+      g_StackLotFactor = GlobalVariableCheck(GVKey("fac"))  ? GlobalVariableGet(GVKey("fac"))  : 1.0;
       Print("StackFlip: restored stack state. Peak ", DoubleToString(g_PeakBasketPnL, 2),
             " trail ", (g_TrailArmed ? "armed" : "not armed"));
    }
@@ -601,7 +668,9 @@ void LoadState(int count, double netPnL)
       g_PeakBasketPnL = MathMax(0.0, netPnL);
       g_TrailArmed    = false;
       g_StackDist     = 0.0;
+      g_StackLotFactor = 1.0;
    }
+   g_StackLotFactor = MathMin(1.0, MathMax(0.25, g_StackLotFactor));
    if(g_StackDist <= 0.0)
       g_StackDist = CurrentStopDist();
    if(g_RoundStartBal <= 0.0)
@@ -747,7 +816,9 @@ bool OpenStack(int direction)
    double freeNow         = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
    double pctCap          = (InpLotMode == LOT_FIXED) ? 95.0 : MathMin(95.0, MathMax(5.0, InpMarginUsePct));
    double remainingBudget = freeNow * (pctCap / 100.0);
-   int stackCount = MathMax(1, InpStackCount);
+   int stackCount = PlannedLegs(lotPerPos);
+   if(stackCount < MathMax(1, InpStackCount))
+      Print("Small account: ", stackCount, " of ", InpStackCount, " legs fit the planned risk.");
    int opened     = 0;
    for(int i = 0; i < stackCount; i++)
    {
@@ -793,10 +864,12 @@ bool OpenStack(int direction)
    {
       g_RoundStartBal      = AccountInfoDouble(ACCOUNT_BALANCE);
       g_StackDist          = dist;
+      g_StackLotFactor     = FridayLotFactor();
       g_PeakBasketPnL      = 0.0;
       g_TrailArmed         = false;
       g_LastDir            = direction;
       g_ExpectedStackCount = opened;
+      g_StacksToday++;
       g_BurstLockUntil     = TimeCurrent() + MathMax(2, InpAsyncLockSec);
       g_StatusMsg          = (direction == 1 ? "BUY STACK x" : "SELL STACK x") + IntegerToString(opened);
       SaveState();
@@ -1015,6 +1088,7 @@ void DayRoll()
    {
       g_DayStart    = d;
       g_DayStartBal = AccountInfoDouble(ACCOUNT_BALANCE);
+      g_StacksToday = 0;
    }
 }
 
@@ -1119,11 +1193,14 @@ void UpdatePanel(int count, int dir, double totalLots, double netPnL)
    double marginLvl = AccountInfoDouble(ACCOUNT_MARGIN_LEVEL);
    double nextLot   = CalculateStackLot(ORDER_TYPE_BUY, count > 0);
    double slUSD = 0.0, tpUSD = 0.0, trUSD = 0.0;
-   double lotsForLevels = (count > 0) ? totalLots : nextLot * (double)MathMax(1, InpStackCount);
+   int    nextLegs      = PlannedLegs(nextLot);
+   double lotsForLevels = (count > 0) ? totalLots : nextLot * (double)nextLegs;
    double distKeep = g_StackDist;
-   if(count == 0) g_StackDist = CurrentStopDist();   // preview only, restored below
+   double facKeep  = g_StackLotFactor;
+   if(count == 0) { g_StackDist = CurrentStopDist(); g_StackLotFactor = FridayLotFactor(); }   // preview only, restored below
    GetExitLevels(lotsForLevels, slUSD, tpUSD, trUSD);
    g_StackDist = distKeep;
+   g_StackLotFactor = facKeep;
    if(count > 0) slUSD = CapStopUSD(slUSD, netPnL);
    string dirStr = (dir == 1) ? "BUY" : (dir == -1 ? "SELL" : "FLAT");
    string slStr  = (slUSD > 0.0) ? StringFormat("-$%.1f", slUSD) : "OFF";
@@ -1146,11 +1223,14 @@ void UpdatePanel(int count, int dir, double totalLots, double netPnL)
    ObjectSetString(0, UI_PREFIX + "L1", OBJPROP_TEXT,
                    StringFormat("Bal: $%.2f | Eq: $%.2f", bal, eq));
    ObjectSetString(0, UI_PREFIX + "L2", OBJPROP_TEXT,
-                   StringFormat("Margin Lvl: %.1f%% | Spread: %d", marginLvl, (int)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD)));
+                   StringFormat("Margin: %.0f%% | Guard: %s | Spr: %d", marginLvl,
+                                (GuardMarginLevel() > 0.0 ? StringFormat("%.0f%%", GuardMarginLevel()) : "OFF"),
+                                (int)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD)));
    ObjectSetString(0, UI_PREFIX + "L3", OBJPROP_TEXT,
                    StringFormat("Stack: %d (%s) | Lots: %.2f", count, dirStr, totalLots));
    ObjectSetString(0, UI_PREFIX + "L4", OBJPROP_TEXT,
-                   StringFormat("Est Next Lot: %.2f x %d", nextLot, InpStackCount));
+                   StringFormat("Next: %.2f x %d legs%s", nextLot, nextLegs,
+                                (FridayLotFactor() < 1.0 ? StringFormat(" (Fri x%.2f)", FridayLotFactor()) : "")));
    ObjectSetString(0, UI_PREFIX + "L5", OBJPROP_TEXT,
                    StringFormat("Net PnL: $%.2f (Peak: $%.2f)", netPnL, g_PeakBasketPnL));
    ObjectSetInteger(0, UI_PREFIX + "L5", OBJPROP_COLOR, (netPnL >= 0.0 ? clrLime : clrTomato));
@@ -1159,7 +1239,7 @@ void UpdatePanel(int count, int dir, double totalLots, double netPnL)
    ObjectSetString(0, UI_PREFIX + "L7", OBJPROP_TEXT, htfText);
    ObjectSetInteger(0, UI_PREFIX + "L7", OBJPROP_COLOR, htfClr);
    ObjectSetString(0, UI_PREFIX + "L8", OBJPROP_TEXT,
-                   StringFormat("Today P/L: $%.2f", todayPL));
+                   StringFormat("Today P/L: $%.2f | Stacks: %d", todayPL, g_StacksToday));
    ObjectSetInteger(0, UI_PREFIX + "L8", OBJPROP_COLOR, (todayPL >= 0.0 ? clrLime : clrTomato));
    ObjectSetString(0, UI_PREFIX + "L9", OBJPROP_TEXT, "Status: " + g_StatusMsg);
    ObjectSetString(0, UI_PREFIX + "L10", OBJPROP_TEXT,

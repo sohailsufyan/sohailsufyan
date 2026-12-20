@@ -439,5 +439,11 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 - **Stop-out guard (`InpStopOutGuardAdd` = 50):** when the account margin level falls below the broker stop-out level + 50%
   (for example 30% + 50 = 80%), the EA closes its own stack itself, so the broker stop-out never closes EA positions.
   No new stack opens below 1.5x that level. 0 = off.
+- **Small account (`InpFitLegsToRisk` = on):** in risk-ATR lot mode, when minimum lot x all legs is more than the planned risk,
+  only the legs that fit open (at least 1). Trades never stop.
+- **Friday late lots (`InpFridayLotFactor`, 1 = off):** last `InpFridayLateHours` hours of Friday (server time) lots are x factor
+  (0.25-1). Target, stop and trail money scale the same way, so the price distances stay the same. Trades never stop.
+- **Panel:** guard level, legs of the next stack, stacks today.
+- **Presets:** `Presets/StackFlip/` Normal, Safe, SmallAccount (.set, load in the EA Inputs tab).
 - **Optional (OFF):** rollover no-entry window, daily max loss %
 - **Risk:** each losing stack costs about 15% of balance by default. Test on demo first.
