@@ -403,7 +403,7 @@ input bool   InpTesterUsDstShift   = true; // Strategy Tester only: +1h while US
 
 input group "=== 18. HTF BIAS / SWING H1+H4 / TREND ROOM / PROFIT PAYS LOSER ==="
 input int    InpMaxSpreadPts       = 0;     // Emergency spread cap in points (0 = off: no spread condition)
-input bool   InpUseHtfBias         = true;  // D1 / 3D / W1 bias: scalp and swing trade only with the bias
+input bool   InpUseHtfBias         = false;  // D1/3D/W1 bias filter (default off: the panel BUY ONLY / SELL ONLY / BOTH buttons decide)
 input int    InpBiasMinAgree       = 2;     // Bias = this many of D1, 3D, W1 on one side (2 or 3)
 input bool   InpBiasUseStructure   = true;  // D1 / W1 structure against its EMA21 side = that TF counts as neutral
 input bool   InpBiasNoDcaAgainst   = true;  // Basket against the bias: no DCA (hedge / lock only)
@@ -4292,6 +4292,12 @@ void ManageSmartRecovery(BasketState &st)
    {
       if(InpRecMode != REC_DCA_ONLY && gIsHedgingAccount) { wantDir = -wantDir; isHedge = true; }
       else { st.statusText = "DCA OFF: AGAINST HTF BIAS"; return; }
+   }
+   // v18.43 panel side switch: a basket on the switched-off side gets no DCA; hedge / lock instead
+   if(!isHedge && gSideMode != 0 && wantDir == -gSideMode)
+   {
+      if(InpRecMode != REC_DCA_ONLY && gIsHedgingAccount) { wantDir = -wantDir; isHedge = true; }
+      else { st.statusText = "DCA OFF: " + SideName(); return; }
    }
    if(!isHedge && TimeCurrent() < gPplDcaHold[st.isScalp ? 0 : 1]) { st.statusText = "DCA WAIT: AFTER PROFIT PAYS LOSER"; return; } // v18.43
    if(!isHedge && gMxBlock) { st.statusText = "DCA PAUSED: NEWS"; return; } // v18.28: hedges/locks still allowed
