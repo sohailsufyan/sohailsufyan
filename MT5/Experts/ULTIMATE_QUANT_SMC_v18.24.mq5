@@ -975,6 +975,15 @@ double MoneyPerPriceUnit(double lots)
    return (tickVal / tickSize) * lots;
 }
 
+// v18.43: auto slippage cushion for profit closes = one spread move on the lots being closed.
+// Grows with lot size (10-50 lots), so a "profit" close does not end in minus after slippage.
+double SlipCushionUsd(double lots)
+{
+   double sp = SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   if(sp <= 0.0 || lots <= 0.0) return 0.0;
+   return sp * MoneyPerPriceUnit(lots);
+}
+
 // Broker/terminal allow trading (ignores the EA's own DD halt).
 bool IsTerminalTradeAllowed()
 {
@@ -1062,7 +1071,7 @@ void TstAutoGmt()
    gTstDetectTry = now;
    int sh = -1;
    string used = _Symbol;
-   bool ok = TstBreakShift(_Symbol, sh);
+   bool ok = !gIsCrypto && TstBreakShift(_Symbol, sh); // v18.43: BTC trades 24/7, its own break is not 17:00 NY; use gold's
    if(!ok)
    {
       int tot = SymbolsTotal(false);
@@ -2923,6 +2932,8 @@ double CalcMathHedgeLot(const BasketInfo &b, int wantDir, double stepDist, doubl
 }
 
 //--- Upgrade 1: Partial Liquidation / Hedge Harvesting (DD Chipping) ---
+double SelLegPL(); // v18.43: defined further down
+
 bool ManageHedgeHarvesting(BasketState &st, const BasketInfo &b)
 {
    if(!InpUseHedgeHarvest || b.totalCount < 2 || b.buyLots <= 0.0 || b.sellLots <= 0.0) return false;
@@ -2932,7 +2943,7 @@ bool ManageHedgeHarvesting(BasketState &st, const BasketInfo &b)
    if(!IsTradeExecutionAllowed() || !IsSpreadAcceptable()) return false;
 
    ulong  bestWinTk = 0, worstLoseTk = 0;
-   double bestWinPL = 0.0, worstLosePL = 0.0, worstLoseVol = 0.0;
+   double bestWinPL = 0.0, worstLosePL = 0.0, worstLoseVol = 0.0, bestWinVol = 0.0;
 
    for(int i = PositionsTotal() - 1; i >= 0; i--)
    {
@@ -2947,7 +2958,7 @@ bool ManageHedgeHarvesting(BasketState &st, const BasketInfo &b)
                      GetPositionEntryCommission(posId);
       double vol   = PositionGetDouble(POSITION_VOLUME);
 
-      if(pl > bestWinPL)   { bestWinPL = pl; bestWinTk = tk; }
+      if(pl > bestWinPL)   { bestWinPL = pl; bestWinTk = tk; bestWinVol = vol; }
       if(pl < worstLosePL) { worstLosePL = pl; worstLoseTk = tk; worstLoseVol = vol; }
    }
 
@@ -2961,7 +2972,7 @@ bool ManageHedgeHarvesting(BasketState &st, const BasketInfo &b)
 
    double plannedTrim = MathMin(worstLoseVol, FloorLotToStep(usableUsd / lossPerLot));
    if(plannedTrim < SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN)) return false;
-   if(bestWinPL - (plannedTrim * lossPerLot) <= 0.25) return false;
+   if(bestWinPL - (plannedTrim * lossPerLot) <= 0.25 + SlipCushionUsd(bestWinVol + plannedTrim)) return false; // v18.43
 
    trade.SetExpertMagicNumber(st.magic);
    SetAutoFilling(_Symbol);
@@ -2972,9 +2983,25 @@ bool ManageHedgeHarvesting(BasketState &st, const BasketInfo &b)
    { gLastOrderFailTime = TimeCurrent(); return false; }
    double actualWinPL = GetPositionHistoryNetPL(bestWinPosId) - winHistoryBefore;
 
-   double actualTrim = plannedTrim;
+   // v18.43: size the loser trim from the REAL booked win (deal history), not the estimate,
+   // at the loser's current loss per lot, with the slippage cushion kept back.
+   double actualTrim = 0.0;
    double realizedTrimPL = 0.0;
-   bool trimOk = SafeTrimPositionLot(st.magic, worstLoseTk, worstLoseVol, actualTrim, realizedTrimPL);
+   bool trimOk = false;
+   if(actualWinPL > 0.0 && PositionSelectByTicket(worstLoseTk))
+   {
+      double curVol = PositionGetDouble(POSITION_VOLUME);
+      double curPL  = SelLegPL();
+      double curLpl = (curVol > 0.0 && curPL < 0.0) ? -curPL / curVol : 0.0;
+      double lplUse = MathMax(lossPerLot, curLpl);
+      double budget = MathMin(actualWinPL * (1.0 - keepFrac), actualWinPL - 0.25 - SlipCushionUsd(plannedTrim));
+      if(curVol > 0.0 && lplUse > 0.0 && budget > 0.0)
+      {
+         actualTrim = MathMin(MathMin(plannedTrim, curVol), FloorLotToStep(budget / lplUse));
+         if(actualTrim >= SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN))
+            trimOk = SafeTrimPositionLot(st.magic, worstLoseTk, curVol, actualTrim, realizedTrimPL);
+      }
+   }
 
    gBasketCacheValid = false;
    if(st.isScalp) gLastHarvestScalpTime = TimeCurrent();
@@ -3378,7 +3405,7 @@ void ManageDynamicPartialPruning(BasketState &st)
    if(b.totalCount < 3 || b.netPL >= 0.0) { ResetPruneState(st); return; }
 
    ulong  worstTk = 0;
-   double worstPL = 0.0;
+   double worstPL = 0.0, worstVol = 0.0, winLots = 0.0;
    ulong  winTickets[];
    int    winCount = 0;
    double winSum   = 0.0;
@@ -3395,17 +3422,19 @@ void ManageDynamicPartialPruning(BasketState &st)
                      (InpSwapFreeMode ? 0.0 : PositionGetDouble(POSITION_SWAP)) +
                      GetPositionEntryCommission(posId);
 
-      if(pl < worstPL) { worstPL = pl; worstTk = tk; }
+      if(pl < worstPL) { worstPL = pl; worstTk = tk; worstVol = PositionGetDouble(POSITION_VOLUME); }
       else if(pl > 0.0)
       {
          if(ArrayResize(winTickets, winCount + 1) != winCount + 1) continue;
          winTickets[winCount++] = tk;
          winSum += pl;
+         winLots += PositionGetDouble(POSITION_VOLUME);
       }
    }
 
    double pairNet = winSum + worstPL;
-   if(worstTk > 0 && winCount > 0 && pairNet >= 1.50)
+   double pruneNeed = 1.50 + SlipCushionUsd(winLots + worstVol); // v18.43: cushion grows with the lots closed
+   if(worstTk > 0 && winCount > 0 && pairNet >= pruneNeed)
    {
       if(!st.pruneArmed) { st.pruneArmed = true; st.prunePeakNet = pairNet; }
       if(pairNet > st.prunePeakNet) st.prunePeakNet = pairNet;
@@ -3826,26 +3855,27 @@ bool ManageProfitPaysLoser(BasketState &st)
    ulong lTk = PplOldestLoser(st.magic, lPl, lVol, lDir);
    if(lTk == 0 || lPl > -1.0) return false;
    double minNet = MathMax(0.0, InpPplMinNetUsd);
+   double cush   = SlipCushionUsd(lVol);          // v18.43: slippage cushion on the loser lots closed
    double net = b.buyLots - b.sellLots;
 
    double booked = 0.0, paid = 0.0;
    string how = "";
    // FULL: loser closed completely; winners only up to the lots that keep the net direction
    double projF = net - lDir * lVol;
-   double availF = (b.totalCount >= 2) ? PplWinners(st.magic, lTk, 0, -lPl + minNet, projF, false) : 0.0;
+   double availF = (b.totalCount >= 2) ? PplWinners(st.magic, lTk, 0, -lPl + minNet + cush, projF, false) : 0.0;
    // PART: same-side winners trim the loser; not right after a DCA leg (no open/close churn)
    double projP = net;
    bool   partOk = (b.totalCount >= 2 && (InpPplPartHoldSec <= 0 || TimeCurrent() - st.lastRecoveryTime >= InpPplPartHoldSec));
    double availP = partOk ? PplWinners(st.magic, lTk, lDir, 1e12, projP, false) : 0.0;
 
-   if(availF + lPl >= minNet)
+   if(availF + lPl >= minNet + cush)
    {
       gPplLastT[ix] = TimeCurrent();                                       // cooldown even if an order fails
       double pj = net - lDir * lVol;
-      booked = PplWinners(st.magic, lTk, 0, -lPl + minNet, pj, true);
+      booked = PplWinners(st.magic, lTk, 0, -lPl + minNet + cush, pj, true);
       how = "FULL";
    }
-   else if(availP >= minNet * 3.0)
+   else if(availP >= minNet * 3.0 + cush)
    {
       gPplLastT[ix] = TimeCurrent();
       double pj = net;
@@ -3859,7 +3889,7 @@ bool ManageProfitPaysLoser(BasketState &st)
       GetBasketInfo(InpMagicScalp, sc);
       int scDir = (sc.buyLots > 0.0) ? 1 : -1;
       bool oneSide = (sc.buyLots <= 0.0 || sc.sellLots <= 0.0);
-      if(sc.totalCount > 0 && oneSide && sc.netPL >= minNet * 3.0 && RoomAtr(scDir) <= InpRoomWideAtr &&
+      if(sc.totalCount > 0 && oneSide && sc.netPL >= minNet * 3.0 + cush + SlipCushionUsd(sc.buyLots + sc.sellLots) && RoomAtr(scDir) <= InpRoomWideAtr &&
          PplLoserCap(st.magic, lDir, lVol) > 0.0)
       {
          gPplLastT[ix] = TimeCurrent();
@@ -3868,13 +3898,13 @@ bool ManageProfitPaysLoser(BasketState &st)
          GetBasketInfo(InpMagicScalp, sc);
          if(sc.totalCount > 0) return true;                                // close retrying, pay later
          booked = gLastCloseRealized;                                      // v18.43: real booked $ from deal history (slippage included)
-         if(booked <= minNet) { st.statusText = "PROFIT PAYS LOSER: SCALP BOOKED $" + DoubleToString(booked, 2) + ", TOO LITTLE"; return true; }
+         if(booked <= minNet + cush) { st.statusText = "PROFIT PAYS LOSER: SCALP BOOKED $" + DoubleToString(booked, 2) + ", TOO LITTLE"; return true; }
          how = "CROSS";
       }
    }
    if(how == "") return false;
    if(booked <= 0.0) { gLastOrderFailTime = TimeCurrent(); st.statusText = "PROFIT PAYS LOSER: ORDER FAILED"; return true; }
-   if(booked > minNet) PplPayLoser(st.magic, lTk, booked - minNet, PplLoserCap(st.magic, lDir, lVol), paid);
+   if(booked > minNet + cush) PplPayLoser(st.magic, lTk, booked - minNet - cush, PplLoserCap(st.magic, lDir, lVol), paid);
    gPplBooked += booked + paid;
    gBasketCacheValid = false;
    SaveCoreStateGV();
