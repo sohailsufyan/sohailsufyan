@@ -444,6 +444,7 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 - **Friday late lots (`InpFridayLotFactor`, 1 = off):** last `InpFridayLateHours` hours of Friday (server time) lots are x factor
   (0.25-1). Target, stop and trail money scale the same way, so the price distances stay the same. Trades never stop.
 - **Panel:** guard level, legs of the next stack, stacks today.
-- **Presets:** `Presets/StackFlip/` Normal, Safe, SmallAccount (.set, load in the EA Inputs tab).
+- **Presets:** `Presets/StackFlip/` Normal, Safe, SmallAccount, Aggressive (.set, load in the EA Inputs tab).
+  Aggressive = 8 legs, stop 20% / target 40%, 50% margin: one losing stack can cost about 20% of balance.
 - **Optional (OFF):** rollover no-entry window, daily max loss %
 - **Risk:** each losing stack costs about 15% of balance by default. Test on demo first.
