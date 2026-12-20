@@ -565,6 +565,7 @@ int         gSwingUnwindStage      = 0;
 double      gScalpRescueBank       = 0.0;
 double      gHarvestNetBank        = 0.0;
 double      gPendingClosePLScalp   = 0.0;
+double      gLastCloseRealized     = 0.0;   // v18.43: realized $ of the last fully closed basket (from deal history)
 double      gPendingClosePLSwing   = 0.0;
 datetime    gLastHarvestScalpTime  = 0;
 datetime    gLastHarvestSwingTime  = 0;
@@ -2800,6 +2801,7 @@ void CloseBasketSafe(BasketState &st, string reason)
    }
 
    double realizedPL = pendingPL;
+   gLastCloseRealized = realizedPL; // v18.43: real booked $ (profit pays loser uses it, no estimate)
    if(st.isScalp) gPendingClosePLScalp = 0.0;
    else           gPendingClosePLSwing = 0.0;
    // v18.37: profitable close while the trend is still strong -> re-enter on the next pullback
@@ -3861,11 +3863,12 @@ bool ManageProfitPaysLoser(BasketState &st)
          PplLoserCap(st.magic, lDir, lVol) > 0.0)
       {
          gPplLastT[ix] = TimeCurrent();
-         double scNet = sc.netPL;
+         gLastCloseRealized = 0.0;
          CloseBasketSafe(gScalp, "PROFIT PAYS SWING LOSER");
          GetBasketInfo(InpMagicScalp, sc);
          if(sc.totalCount > 0) return true;                                // close retrying, pay later
-         booked = scNet * 0.90;                                           // conservative (slippage)
+         booked = gLastCloseRealized;                                      // v18.43: real booked $ from deal history (slippage included)
+         if(booked <= minNet) { st.statusText = "PROFIT PAYS LOSER: SCALP BOOKED $" + DoubleToString(booked, 2) + ", TOO LITTLE"; return true; }
          how = "CROSS";
       }
    }
@@ -3998,7 +4001,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
                        (stAtr > 0.0 && stRef > 0.0 &&
                         ((domDir > 0 && stPx >= stRef + InpPyrStepAtr * stAtr) ||
                          (domDir < 0 && stPx <= stRef - InpPyrStepAtr * stAtr)));
-      if(strongDir && pyrStepOk && BiasAllows(domDir) && SideAllowed(domDir) && !RoomBlocksEntry(domDir) && !gTradingPaused && !gDayProfitLocked && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
+      if(strongDir && pyrStepOk && BiasAllows(domDir) && SideAllowed(domDir) && !RoomBlocksEntry(domDir) && !gTradingPaused && !gDayProfitLocked && !IsFridayGuardWindow() && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
       {
          double pyrLot = NormalizeLot(CalcBaseLot(st.isScalp) * 0.50, false);
          ENUM_ORDER_TYPE oType = (domDir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
