@@ -398,8 +398,8 @@ input bool   InpTrailSelfTune      = true; // Trail self-tune: trail % adapts to
 input double InpTrailTuneMin       = 20.0; // Trail self-tune: min trail %
 input double InpTrailTuneMax       = 45.0; // Trail self-tune: max trail %
 input double InpDailyProfitLockPct = 2.0;  // Day profit lock: no new entries after +X% equity today (0 = off)
-input double InpTesterGmtOffsetH   = 2.0;  // Strategy Tester only: broker server GMT offset in winter (hours)
-input bool   InpTesterUsDstShift   = true; // Strategy Tester only: +1h while US summer time (NY-close brokers)
+input double InpTesterGmtOffsetH   = 2.0;  // Strategy Tester only, FALLBACK: used only if auto-detect fails (winter GMT offset, hours)
+input bool   InpTesterUsDstShift   = true; // Strategy Tester only, FALLBACK: +1h while US summer time
 
 input group "=== 18. HTF BIAS / SWING H1+H4 / TREND ROOM / PROFIT PAYS LOSER ==="
 input int    InpMaxSpreadPts       = 0;     // Emergency spread cap in points (0 = off: no spread condition)
@@ -1018,10 +1018,77 @@ bool SmcUkDst(datetime utc)
 
 // v18.42: broker server offset to UTC. Live: from TimeGMT(). Strategy Tester: TimeGMT() equals
 // server time there, so the offset comes from the inputs (else every UTC session is shifted).
+// v18.43: Strategy Tester auto-detect. Gold stops every day 17:00-18:00 New York, so the H1 bar of
+// that hour is missing on Tue-Thu. That server hour tells how far the server clock is from New York
+// (Vantage: hour 0 -> server = NY + 7 = GMT+2 winter / GMT+3 summer). Works for any broker time zone.
+// BTC trades 24/7 -> it reads the gold symbol of the same broker. Not found -> the fallback inputs.
+int      gTstNyShift   = -1;   // server = New York local + this many hours (-1 = not detected yet)
+datetime gTstDetectTry = 0;
+
+bool TstBreakShift(string sym, int &shift)
+{
+   MqlRates r[];
+   int n = CopyRates(sym, PERIOD_H1, 0, 1500, r);
+   if(n < 300) return false;
+   int cnt[24]; ArrayInitialize(cnt, 0);
+   MqlDateTime d;
+   for(int i = 0; i < n; i++)
+   {
+      TimeToStruct(r[i].time, d);
+      if(d.day_of_week >= 2 && d.day_of_week <= 4) cnt[d.hour]++;   // Tue-Thu only (no week open/close)
+   }
+   int mx = 0;
+   for(int h = 0; h < 24; h++) if(cnt[h] > mx) mx = cnt[h];
+   if(mx < 8) return false;
+   int lowN = 0, first = -1, runs = 0;
+   for(int h = 0; h < 24; h++)
+   {
+      if(cnt[h] > mx * 0.3) continue;
+      lowN++;
+      int prev = (h + 23) % 24;
+      if(cnt[prev] > mx * 0.3) { first = h; runs++; }   // start of a low run
+   }
+   if(lowN < 1 || lowN > 2 || runs != 1) return false;  // no clear single daily break
+   shift = (first - 17 + 24) % 24;
+   return true;
+}
+
+void TstAutoGmt()
+{
+   if(MQLInfoInteger(MQL_TESTER) == 0 || gTstNyShift >= 0) return;
+   datetime now = TimeCurrent();
+   if(gTstDetectTry != 0 && now - gTstDetectTry < 3600) return;
+   gTstDetectTry = now;
+   int sh = -1;
+   string used = _Symbol;
+   bool ok = TstBreakShift(_Symbol, sh);
+   if(!ok)
+   {
+      int tot = SymbolsTotal(false);
+      for(int i = 0; i < tot && !ok; i++)
+      {
+         string nm = SymbolName(i, false), up = nm;
+         StringToUpper(up);
+         if(StringFind(up, "XAUUSD") < 0 || nm == _Symbol) continue;
+         SymbolSelect(nm, true);
+         if(TstBreakShift(nm, sh)) { ok = true; used = nm; }
+      }
+   }
+   if(!ok) return;
+   gTstNyShift = sh;
+   PrintFormat("Tester GMT auto-detect (%s): server = New York + %d h -> GMT%+d winter / GMT%+d summer",
+               used, sh, sh - 5, sh - 4);
+}
+
 long SrvGmtOffsetSec()
 {
    if(MQLInfoInteger(MQL_TESTER) != 0)
    {
+      if(gTstNyShift >= 0)
+      {
+         long off0 = (long)(gTstNyShift - 5) * 3600;                       // winter offset
+         return SmcUsDst(TimeCurrent() - (datetime)off0) ? off0 + 3600 : off0;
+      }
       long off = (long)MathRound(InpTesterGmtOffsetH * 3600.0);
       if(InpTesterUsDstShift && SmcUsDst(TimeCurrent() - (datetime)off)) off += 3600;
       return off;
@@ -7183,6 +7250,7 @@ void OnTimer()
 void OnTick()
 {
    gBasketCacheValid = false;
+   TstAutoGmt();   // Strategy Tester only: broker GMT offset auto-detect (no-op live)
    UpdateKalmanFilter();
    UpdateTickTapePressure();
 
