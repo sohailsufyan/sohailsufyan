@@ -8,6 +8,7 @@
 // - Hard SL (wick) + Dynamic Trailing & Structure-Based Exit (No Fixed TP)
 // - Clean Chart: ONLY "BUY", "SELL", "BUY EXIT", "SELL EXIT" (Anti-Overlap)
 // - Labels show entry / exit price, SL, trade result % and % of max move captured
+// - Label background / text colors selectable in Settings
 // ============================================================================
 indicator(title = "Master Swing Sniper [Clean] SL", shorttitle = "Swing Sniper", overlay = true, max_labels_count = 500)
 
@@ -37,6 +38,15 @@ labelAtrOffset  = input.float(1.0, "Label Vertical ATR Padding", minval = 0.2, m
 labelStackGap   = input.float(3.0, "Label Stack Gap (x ATR)",    minval = 0.5, maxval = 8.0, step = 0.1, group = grpVisual)
 labelStackBars  = input.int(8,     "Label Overlap Check (bars)", minval = 1,   maxval = 30,  group = grpVisual)
 labelSizeOpt    = input.string("Small", "Label Text Size", options = ["Tiny", "Small", "Normal"], group = grpVisual)
+grpColor = "Label Colors (Background / Text)"
+colBuyBg        = input.color(#00C853,     "BUY",       inline = "cBuy",  group = grpColor)
+colBuyTx        = input.color(color.white, "",          inline = "cBuy",  group = grpColor)
+colSellBg       = input.color(#FF1744,     "SELL",      inline = "cSell", group = grpColor)
+colSellTx       = input.color(color.white, "",          inline = "cSell", group = grpColor)
+colBuyExBg      = input.color(#FFB300,     "BUY EXIT",  inline = "cBEx",  group = grpColor)
+colBuyExTx      = input.color(color.black, "",          inline = "cBEx",  group = grpColor)
+colSellExBg     = input.color(#00B0FF,     "SELL EXIT", inline = "cSEx",  group = grpColor)
+colSellExTx     = input.color(color.black, "",          inline = "cSEx",  group = grpColor)
 // Resolve sensitivity thresholds
 float minEntryScore = switch sensitivityMode
     "Active (More Signals)"     => 48.0
@@ -446,13 +456,13 @@ if sigBuy or sigSellExit
     lastDnY   := yDn
     lastDnBar := bar_index
 if sigBuy
-    label.new(x = bar_index, y = yDn, text = "BUY\nEntry " + str.tostring(close, format.mintick) + (useHardSL ? "\nSL " + str.tostring(hardSL, format.mintick) : ""), xloc = xloc.bar_index, yloc = yloc.price, color = color.new(#00C853, 0), style = label.style_label_up, textcolor = color.white, size = lblSize)
+    label.new(x = bar_index, y = yDn, text = "BUY\nEntry " + str.tostring(close, format.mintick) + (useHardSL ? "\nSL " + str.tostring(hardSL, format.mintick) : ""), xloc = xloc.bar_index, yloc = yloc.price, color = colBuyBg, style = label.style_label_up, textcolor = colBuyTx, size = lblSize)
 if sigSell
-    label.new(x = bar_index, y = yUp, text = "SELL\nEntry " + str.tostring(close, format.mintick) + (useHardSL ? "\nSL " + str.tostring(hardSL, format.mintick) : ""), xloc = xloc.bar_index, yloc = yloc.price, color = color.new(#FF1744, 0), style = label.style_label_down, textcolor = color.white, size = lblSize)
+    label.new(x = bar_index, y = yUp, text = "SELL\nEntry " + str.tostring(close, format.mintick) + (useHardSL ? "\nSL " + str.tostring(hardSL, format.mintick) : ""), xloc = xloc.bar_index, yloc = yloc.price, color = colSellBg, style = label.style_label_down, textcolor = colSellTx, size = lblSize)
 if sigBuyExit
-    label.new(x = bar_index, y = yUp, text = (slExit ? "BUY EXIT (SL)" : "BUY EXIT") + resTxt, xloc = xloc.bar_index, yloc = yloc.price, color = color.new(#FFB300, 0), style = label.style_label_down, textcolor = color.black, size = lblSize)
+    label.new(x = bar_index, y = yUp, text = (slExit ? "BUY EXIT (SL)" : "BUY EXIT") + resTxt, xloc = xloc.bar_index, yloc = yloc.price, color = colBuyExBg, style = label.style_label_down, textcolor = colBuyExTx, size = lblSize)
 if sigSellExit
-    label.new(x = bar_index, y = yDn, text = (slExit ? "SELL EXIT (SL)" : "SELL EXIT") + resTxt, xloc = xloc.bar_index, yloc = yloc.price, color = color.new(#00B0FF, 0), style = label.style_label_up, textcolor = color.black, size = lblSize)
+    label.new(x = bar_index, y = yDn, text = (slExit ? "SELL EXIT (SL)" : "SELL EXIT") + resTxt, xloc = xloc.bar_index, yloc = yloc.price, color = colSellExBg, style = label.style_label_up, textcolor = colSellExTx, size = lblSize)
 
 // ============================================================================
 // 10. ALERTS
