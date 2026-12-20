@@ -8,9 +8,10 @@
 // - Hard SL (wick) + Dynamic Trailing & Structure-Based Exit (No Fixed TP)
 // - Clean Chart: ONLY "BUY", "SELL", "BUY EXIT", "SELL EXIT" (Anti-Overlap)
 // - Labels show entry / exit price, SL, trade result % and % of max move captured
-// - Label background / text colors selectable in Settings
+// - Label background / text colors and font size selectable in Settings
+// - Labels never overlap: each new label is pushed clear of recent labels
 // ============================================================================
-indicator(title = "Master Swing Sniper [Clean] SL", shorttitle = "Swing Sniper", overlay = true, max_labels_count = 500)
+indicator(title = "Master Swing Sniper [Clean] SL 20 Dec 2026", shorttitle = "Swing Sniper 20 Dec 2026", overlay = true, max_labels_count = 500)
 
 // ============================================================================
 // 1. USER INPUTS
@@ -35,9 +36,9 @@ grpVisual = "Clean Chart & Anti-Overlap"
 minSameSideGap  = input.int(3,    "Min Bars Gap (Same Side)",     minval = 1,   maxval = 15,  group = grpVisual)
 minAnyBarGap    = input.int(2,    "Min Bars Gap (Re-Entry)",      minval = 1,   maxval = 10,  group = grpVisual)
 labelAtrOffset  = input.float(1.0, "Label Vertical ATR Padding", minval = 0.2, maxval = 4.0, step = 0.05, group = grpVisual)
-labelStackGap   = input.float(3.0, "Label Stack Gap (x ATR)",    minval = 0.5, maxval = 8.0, step = 0.1, group = grpVisual)
-labelStackBars  = input.int(8,     "Label Overlap Check (bars)", minval = 1,   maxval = 30,  group = grpVisual)
-labelSizeOpt    = input.string("Small", "Label Text Size", options = ["Tiny", "Small", "Normal"], group = grpVisual)
+labelSizeOpt    = input.string("Small", "Label Font Size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = grpVisual)
+labelLineAtr    = input.float(1.4, "Label Line Height (x ATR)",  minval = 0.3, maxval = 6.0, step = 0.1, group = grpVisual, tooltip = "Labels still touching? Increase this. Too much gap? Decrease it.")
+labelStackBars  = input.int(12,    "Label Overlap Check (bars)", minval = 1,   maxval = 40,  group = grpVisual, tooltip = "Labels this many bars apart are kept from overlapping")
 grpColor = "Label Colors (Background / Text)"
 colBuyBg        = input.color(#00C853,     "BUY",       inline = "cBuy",  group = grpColor)
 colBuyTx        = input.color(color.white, "",          inline = "cBuy",  group = grpColor)
@@ -61,7 +62,15 @@ float minScoreSpread = switch sensitivityMode
 string lblSize = switch labelSizeOpt
     "Tiny"   => size.tiny
     "Normal" => size.normal
+    "Large"  => size.large
+    "Huge"   => size.huge
     => size.small
+float fontFactor = switch labelSizeOpt
+    "Tiny"   => 0.75
+    "Normal" => 1.25
+    "Large"  => 1.6
+    "Huge"   => 2.3
+    => 1.0
 
 // ============================================================================
 // 2. NON-REPAINTING MULTI-TIMEFRAME HELPERS
@@ -437,32 +446,62 @@ if exitDir != 0 and not na(entryPx)
     resTxt += "\n" + (movePct >= 0 ? "+" : "") + str.tostring(movePct, "0.00") + "% (" + (movePts >= 0 ? "+" : "") + str.tostring(movePts, format.mintick) + ")"
     if movePts > 0 and maxPts > 0
         resTxt += "\nMove " + str.tostring(math.min(movePts / maxPts * 100.0, 100.0), "0") + "% captured"
-// Anti-overlap: same-side labels close in time get pushed apart vertically (visual only)
-var float lastUpY   = na
-var int   lastUpBar = -1000
-var float lastDnY   = na
-var int   lastDnBar = -1000
-float stackH = atr14 * labelStackGap
-float yUp = high + pad
-float yDn = low  - pad
-if not na(lastUpY) and bar_index - lastUpBar <= labelStackBars and math.abs(yUp - lastUpY) < stackH
-    yUp := lastUpY + stackH
-if not na(lastDnY) and bar_index - lastDnBar <= labelStackBars and math.abs(yDn - lastDnY) < stackH
-    yDn := lastDnY - stackH
-if sigSell or sigBuyExit
-    lastUpY   := yUp
-    lastUpBar := bar_index
-if sigBuy or sigSellExit
-    lastDnY   := yDn
-    lastDnBar := bar_index
+// Anti-overlap engine: each label is treated as a box (lines x line height). A new label
+// is pushed away from price until it clears every recent label, on both sides (visual only)
+var array<float> lbTop = array.new<float>()
+var array<float> lbBot = array.new<float>()
+var array<int>   lbBar = array.new<int>()
+while array.size(lbBar) > 0 and bar_index - array.get(lbBar, 0) > labelStackBars
+    array.shift(lbTop)
+    array.shift(lbBot)
+    array.shift(lbBar)
+string lblTxt   = ""
+bool   lblAbove = false
+color  lblBg    = na
+color  lblTx    = na
 if sigBuy
-    label.new(x = bar_index, y = yDn, text = "BUY\nEntry " + str.tostring(close, format.mintick) + (useHardSL ? "\nSL " + str.tostring(hardSL, format.mintick) : ""), xloc = xloc.bar_index, yloc = yloc.price, color = colBuyBg, style = label.style_label_up, textcolor = colBuyTx, size = lblSize)
-if sigSell
-    label.new(x = bar_index, y = yUp, text = "SELL\nEntry " + str.tostring(close, format.mintick) + (useHardSL ? "\nSL " + str.tostring(hardSL, format.mintick) : ""), xloc = xloc.bar_index, yloc = yloc.price, color = colSellBg, style = label.style_label_down, textcolor = colSellTx, size = lblSize)
-if sigBuyExit
-    label.new(x = bar_index, y = yUp, text = (slExit ? "BUY EXIT (SL)" : "BUY EXIT") + resTxt, xloc = xloc.bar_index, yloc = yloc.price, color = colBuyExBg, style = label.style_label_down, textcolor = colBuyExTx, size = lblSize)
-if sigSellExit
-    label.new(x = bar_index, y = yDn, text = (slExit ? "SELL EXIT (SL)" : "SELL EXIT") + resTxt, xloc = xloc.bar_index, yloc = yloc.price, color = colSellExBg, style = label.style_label_up, textcolor = colSellExTx, size = lblSize)
+    lblTxt   := "BUY\nEntry " + str.tostring(close, format.mintick) + (useHardSL ? "\nSL " + str.tostring(hardSL, format.mintick) : "")
+    lblAbove := false
+    lblBg    := colBuyBg
+    lblTx    := colBuyTx
+else if sigSell
+    lblTxt   := "SELL\nEntry " + str.tostring(close, format.mintick) + (useHardSL ? "\nSL " + str.tostring(hardSL, format.mintick) : "")
+    lblAbove := true
+    lblBg    := colSellBg
+    lblTx    := colSellTx
+else if sigBuyExit
+    lblTxt   := (slExit ? "BUY EXIT (SL)" : "BUY EXIT") + resTxt
+    lblAbove := true
+    lblBg    := colBuyExBg
+    lblTx    := colBuyExTx
+else if sigSellExit
+    lblTxt   := (slExit ? "SELL EXIT (SL)" : "SELL EXIT") + resTxt
+    lblAbove := false
+    lblBg    := colSellExBg
+    lblTx    := colSellExTx
+if lblTxt != ""
+    float lineH = atr14 * labelLineAtr * fontFactor
+    float boxH  = (array.size(str.split(lblTxt, "\n")) + 0.6) * lineH
+    float gapY  = lineH * 0.3
+    float y     = lblAbove ? high + pad : low - pad
+    for iter = 0 to 30
+        bool moved = false
+        int  nLbl  = array.size(lbBar)
+        if nLbl > 0
+            for k = 0 to nLbl - 1
+                float oTop  = array.get(lbTop, k)
+                float oBot  = array.get(lbBot, k)
+                float myTop = lblAbove ? y + boxH : y
+                float myBot = lblAbove ? y : y - boxH
+                if myBot < oTop + gapY and myTop > oBot - gapY
+                    y     := lblAbove ? oTop + gapY : oBot - gapY
+                    moved := true
+        if not moved
+            break
+    label.new(x = bar_index, y = y, text = lblTxt, xloc = xloc.bar_index, yloc = yloc.price, color = lblBg, style = lblAbove ? label.style_label_down : label.style_label_up, textcolor = lblTx, size = lblSize)
+    array.push(lbTop, lblAbove ? y + boxH : y)
+    array.push(lbBot, lblAbove ? y : y - boxH)
+    array.push(lbBar, bar_index)
 
 // ============================================================================
 // 10. ALERTS
