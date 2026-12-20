@@ -433,5 +433,8 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
   lots by ATR risk (capped by 35% free margin), breakeven lock after +1R, flip on opposite signal while in profit, ATR target mode (option),
   close retry lock, broker volume-limit check, no orders while the market is closed, netting warning, restart keeps the trail, panel fixed
 - **Removed:** spread rule
+- **Stop-out guard:** the stack stop is never more than SL% of the account as it is now (balance, or equity without this stack if lower).
+  If other trades or manual losses shrink the account while a stack is open, the stack closes first (`STACK SL (account cap)`).
+  In % modes the lots are sized on the lower of balance and equity. Fixed USD mode is unchanged.
 - **Optional (OFF):** rollover no-entry window, daily max loss %
 - **Risk:** each losing stack costs about 15% of balance by default. Test on demo first.

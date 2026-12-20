@@ -367,9 +367,10 @@ double CurrentStopDist()
 double PlannedRiskUSD()
 {
    if(InpStopLossValue <= 0.0) return 0.0;
-   double bal = AccountInfoDouble(ACCOUNT_BALANCE);
    if(InpTargetMode == TARGET_FIXED_USD) return InpStopLossValue;
-   return bal * (InpStopLossValue / 100.0);
+   // balance, or equity if other trades are floating a loss (smaller lots in drawdown)
+   double base = MathMin(AccountInfoDouble(ACCOUNT_BALANCE), AccountInfoDouble(ACCOUNT_EQUITY));
+   return MathMax(0.0, base) * (InpStopLossValue / 100.0);
 }
 
 //+------------------------------------------------------------------+
@@ -499,6 +500,26 @@ void GetExitLevels(double totalLots, double &slUSD, double &tpUSD, double &trail
       slUSD    = (InpStopLossValue > 0.0) ? InpStopLossValue : 0.0;
       trailUSD = InpTrailStartValue;
    }
+}
+
+//+------------------------------------------------------------------+
+//| Stack stop never bigger than SL% of what the account has NOW.    |
+//| If other trades or manual losses shrink the account while this   |
+//| stack is open (or the minimum lot made the stack bigger than     |
+//| planned), the stack closes before the broker stop-out does.      |
+//| Account now = balance, or equity without this stack if lower,    |
+//| never above the round start balance. Fixed USD mode: as set.     |
+//+------------------------------------------------------------------+
+double CapStopUSD(double slUSD, double stackPnL)
+{
+   if(slUSD <= 0.0 || InpStopLossValue <= 0.0 || InpTargetMode == TARGET_FIXED_USD)
+      return slUSD;
+   double base  = AccountInfoDouble(ACCOUNT_BALANCE);
+   double eqOut = AccountInfoDouble(ACCOUNT_EQUITY) - stackPnL;
+   if(eqOut < base) base = eqOut;
+   if(g_RoundStartBal > 0.0 && g_RoundStartBal < base) base = g_RoundStartBal;
+   if(base <= 0.0) return 0.01;            // nothing left outside the stack: close on any loss
+   return MathMin(slUSD, base * (InpStopLossValue / 100.0));
 }
 
 // one R in money: the stop if it is on, else the trailing start
@@ -853,6 +874,8 @@ void CloseAllStackPositions(string reason)
    g_LastCloseBar  = iTime(_Symbol, InpSignalTF, 0);
    g_PeakBasketPnL = 0.0;
    g_TrailArmed    = false;
+   if(g_StatusMsg != "CLOSED: " + reason)            // once per reason, not on every retry
+      Print("Stack close: ", reason);
    g_StatusMsg     = "CLOSED: " + reason;
 }
 
@@ -1080,6 +1103,7 @@ void UpdatePanel(int count, int dir, double totalLots, double netPnL)
    if(count == 0) g_StackDist = CurrentStopDist();   // preview only, restored below
    GetExitLevels(lotsForLevels, slUSD, tpUSD, trUSD);
    g_StackDist = distKeep;
+   if(count > 0) slUSD = CapStopUSD(slUSD, netPnL);
    string dirStr = (dir == 1) ? "BUY" : (dir == -1 ? "SELL" : "FLAT");
    string slStr  = (slUSD > 0.0) ? StringFormat("-$%.1f", slUSD) : "OFF";
 
@@ -1322,11 +1346,12 @@ void OnTick()
       GetExitLevels(totalLots, slUSD, targetUSD, trailStartUSD);
       double oneR = OneR(slUSD, trailStartUSD);
 
-      // EA-Isolated Stack Stop-Loss (-1R)
-      if(slUSD > 0.0 && netPnL <= -slUSD)
+      // EA-Isolated Stack Stop-Loss (-1R), capped to the account as it is now
+      double slNow = CapStopUSD(slUSD, netPnL);
+      if(slNow > 0.0 && netPnL <= -slNow)
       {
          g_PendingFlip = 0;
-         CloseAllStackPositions("STACK SL (-1R)");
+         CloseAllStackPositions(slNow < slUSD - 0.005 ? "STACK SL (account cap)" : "STACK SL (-1R)");
          UpdatePanel(count, dir, totalLots, netPnL);
          return;
       }
