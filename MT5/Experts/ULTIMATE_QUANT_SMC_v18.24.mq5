@@ -3430,9 +3430,17 @@ bool BiasAllows(int dir) { int b = ActiveBias(); return (b == 0 || dir == b); }
 // v18.43 panel side switch: new entries / pyramids only on the allowed side (DCA, hedge, lock of open baskets still run)
 bool SideAllowed(int dir) { return (gSideMode == 0 || dir == gSideMode); }
 string SideName() { return (gSideMode > 0) ? "BUY ONLY" : ((gSideMode < 0) ? "SELL ONLY" : "BOTH"); }
-// v18.43: the side button holds only for the current trading day. The broker server day changes at the
-// daily market close (17:00 New York = about 03:30 IST in winter, 02:30 IST in summer) -> back to BOTH.
-datetime SrvDayStart() { long t = (long)TimeCurrent(); return (datetime)(t - t % 86400); }
+// v18.43: the side button holds only for the current trading day. The trading day ends at the daily
+// market close, 17:00 New York (about 03:30 IST in winter, 02:30 IST in summer) -> back to BOTH.
+// Broker independent: server time -> UTC (SrvGmtOffsetSec) -> New York time (US DST via SmcUsDst),
+// so it works the same on any broker time zone, with no input.
+datetime SrvDayStart()
+{
+   datetime utc = TimeCurrent() - (datetime)SrvGmtOffsetSec();
+   long ny = (long)utc - (SmcUsDst(utc) ? 4 : 5) * 3600;   // New York local time
+   long k  = ny + 7 * 3600;                                 // 17:00 New York -> 00:00 of the next trading day
+   return (datetime)(k - k % 86400);
+}
 void SideDailyReset()
 {
    if(gSideMode == 0) return;
