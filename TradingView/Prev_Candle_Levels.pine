@@ -1,0 +1,250 @@
+//@version=6
+// ============================================================================
+// PREV CANDLE LEVELS
+// ============================================================================
+// - High / Low / Open / Close of ONLY the previous (1 candle back, closed) candle
+// - Timeframes: Y, 6M, 3M, 1M, W, 3D, D, 12H, 8H, 4H, 2H (each on / off + own color)
+// - Lines run the full chart width; label shows name + price (e.g. "D H  47,509.1"),
+//   price also in the box on the right price scale
+// - Levels at the same price share one line + one label: "D C / 12H O / 8H O"
+// - Labels never overlap; timeframes smaller than the chart are hidden
+// - No repaint: [1] + lookahead_on (closed candles only)
+// ============================================================================
+indicator("Prev Candle Levels", "Prev Candle Levels", overlay = true, max_lines_count = 200, max_labels_count = 100)
+
+// ============================================================================
+// 1. INPUTS
+// ============================================================================
+grpTF = "Timeframes (on / off + color)"
+showY   = input.bool(true, "Y", inline = "rY", group = grpTF)
+colY    = input.color(#131722, "", inline = "rY", group = grpTF)
+show6M  = input.bool(true, "6M", inline = "r6M", group = grpTF)
+col6M   = input.color(#131722, "", inline = "r6M", group = grpTF)
+show3M  = input.bool(true, "3M", inline = "r3M", group = grpTF)
+col3M   = input.color(#131722, "", inline = "r3M", group = grpTF)
+show1M  = input.bool(true, "1M", inline = "r1M", group = grpTF)
+col1M   = input.color(#131722, "", inline = "r1M", group = grpTF)
+showW   = input.bool(true, "W", inline = "rW", group = grpTF)
+colW    = input.color(#131722, "", inline = "rW", group = grpTF)
+show3D  = input.bool(true, "3D", inline = "r3D", group = grpTF)
+col3D   = input.color(#131722, "", inline = "r3D", group = grpTF)
+showD   = input.bool(true, "D", inline = "rD", group = grpTF)
+colD    = input.color(#131722, "", inline = "rD", group = grpTF)
+show12H = input.bool(true, "12H", inline = "r12H", group = grpTF)
+col12H  = input.color(#131722, "", inline = "r12H", group = grpTF)
+show8H  = input.bool(true, "8H", inline = "r8H", group = grpTF)
+col8H   = input.color(#131722, "", inline = "r8H", group = grpTF)
+show4H  = input.bool(true, "4H", inline = "r4H", group = grpTF)
+col4H   = input.color(#131722, "", inline = "r4H", group = grpTF)
+show2H  = input.bool(true, "2H", inline = "r2H", group = grpTF)
+col2H   = input.color(#131722, "", inline = "r2H", group = grpTF)
+grpLv = "Levels"
+showH = input.bool(true, "High",  group = grpLv)
+showL = input.bool(true, "Low",   group = grpLv)
+showO = input.bool(true, "Open",  group = grpLv)
+showC = input.bool(true, "Close", group = grpLv)
+grpSt = "Style"
+wBig       = input.int(2, "Line Width (Y / 6M / 3M / 1M)", minval = 1, maxval = 4, group = grpSt)
+wSmall     = input.int(1, "Line Width (other)",            minval = 1, maxval = 4, group = grpSt)
+lStyleOpt  = input.string("Solid", "Line Style", options = ["Solid", "Dashed", "Dotted"], group = grpSt)
+lblSizeOpt = input.string("Small", "Label Font Size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = grpSt)
+lblOffset  = input.int(8, "Label Distance From Last Bar (bars)", minval = 0, maxval = 100, group = grpSt)
+lblGapAtr  = input.float(0.6, "Label Gap (x ATR)", minval = 0.1, maxval = 5.0, step = 0.1, group = grpSt, tooltip = "Labels still touching? Increase this. Too much gap? Decrease it.")
+showLblPx  = input.bool(true, "Show Price In Label", group = grpSt)
+showBox    = input.bool(true, "Price Box On Right Scale", group = grpSt)
+mergeOn    = input.bool(true, "Join Same-Price Levels (D C / 12H O)", group = grpSt)
+mergeTicks = input.int(1, "Join Distance (ticks)", minval = 0, maxval = 1000, group = grpSt)
+
+string lStyle = switch lStyleOpt
+    "Dashed" => line.style_dashed
+    "Dotted" => line.style_dotted
+    => line.style_solid
+string lblSize = switch lblSizeOpt
+    "Tiny"   => size.tiny
+    "Normal" => size.normal
+    "Large"  => size.large
+    "Huge"   => size.huge
+    => size.small
+float fontFactor = switch lblSizeOpt
+    "Tiny"   => 0.75
+    "Normal" => 1.25
+    "Large"  => 1.6
+    "Huge"   => 2.3
+    => 1.0
+
+// ============================================================================
+// 2. PREVIOUS CANDLE DATA (No Repaint: [1] + lookahead_on)
+// ============================================================================
+f_prev(string tf) =>
+    request.security(syminfo.tickerid, tf, [high[1], low[1], open[1], close[1]], lookahead = barmerge.lookahead_on)
+// Timeframes smaller than the chart timeframe are hidden
+f_ok(string tf) =>
+    timeframe.in_seconds(tf) >= timeframe.in_seconds()
+
+[yH, yL, yO, yC] = f_prev("12M")
+[m6H, m6L, m6O, m6C] = f_prev("6M")
+[m3H, m3L, m3O, m3C] = f_prev("3M")
+[m1H, m1L, m1O, m1C] = f_prev("1M")
+[wH, wL, wO, wC] = f_prev("W")
+[d3H, d3L, d3O, d3C] = f_prev("3D")
+[dH, dL, dO, dC] = f_prev("D")
+[h12H, h12L, h12O, h12C] = f_prev("720")
+[h8H, h8L, h8O, h8C] = f_prev("480")
+[h4H, h4L, h4O, h4C] = f_prev("240")
+[h2H, h2L, h2O, h2C] = f_prev("120")
+
+// Visible candle range (price box only for levels near the visible candles,
+// so far-away levels never squeeze the chart)
+var float visHi = na
+var float visLo = na
+if time >= chart.left_visible_bar_time and time <= chart.right_visible_bar_time
+    visHi := na(visHi) ? high : math.max(visHi, high)
+    visLo := na(visLo) ? low  : math.min(visLo, low)
+float atr14 = ta.atr(14)
+
+// ============================================================================
+// 3. COLLECT, JOIN SAME-PRICE LEVELS, DRAW (last bar only)
+// ============================================================================
+var array<line>  drawLn = array.new<line>()
+var array<label> drawLb = array.new<label>()
+var array<bool>  prim   = array.new<bool>(44, false)   // first level of each joined group (gets the price box)
+
+f_push(array<float> P, array<string> N, array<color> C, array<int> Wd, array<int> K, float p, string n, color col, int wd, int k) =>
+    P.push(p)
+    N.push(n)
+    C.push(col)
+    Wd.push(wd)
+    K.push(k)
+
+f_add(array<float> P, array<string> N, array<color> C, array<int> Wd, array<int> K, bool on, string nm, int t, float h, float l, float o, float c, color col, int wd) =>
+    if on
+        if showH and not na(h)
+            f_push(P, N, C, Wd, K, h, nm + " H", col, wd, t * 4)
+        if showL and not na(l)
+            f_push(P, N, C, Wd, K, l, nm + " L", col, wd, t * 4 + 1)
+        if showO and not na(o)
+            f_push(P, N, C, Wd, K, o, nm + " O", col, wd, t * 4 + 2)
+        if showC and not na(c)
+            f_push(P, N, C, Wd, K, c, nm + " C", col, wd, t * 4 + 3)
+
+if barstate.islast
+    for ln in drawLn
+        ln.delete()
+    for lb in drawLb
+        lb.delete()
+    drawLn.clear()
+    drawLb.clear()
+    for k = 0 to 43
+        prim.set(k, false)
+    array<float>  P  = array.new<float>()
+    array<string> N  = array.new<string>()
+    array<color>  C  = array.new<color>()
+    array<int>    Wd = array.new<int>()
+    array<int>    K  = array.new<int>()
+    // Bigger timeframe first, so joined labels read "D C / 12H O / 8H O"
+    f_add(P, N, C, Wd, K, showY and f_ok("12M"), "Y", 0, yH, yL, yO, yC, colY, wBig)
+    f_add(P, N, C, Wd, K, show6M and f_ok("6M"), "6M", 1, m6H, m6L, m6O, m6C, col6M, wBig)
+    f_add(P, N, C, Wd, K, show3M and f_ok("3M"), "3M", 2, m3H, m3L, m3O, m3C, col3M, wBig)
+    f_add(P, N, C, Wd, K, show1M and f_ok("1M"), "1M", 3, m1H, m1L, m1O, m1C, col1M, wBig)
+    f_add(P, N, C, Wd, K, showW and f_ok("W"), "W", 4, wH, wL, wO, wC, colW, wSmall)
+    f_add(P, N, C, Wd, K, show3D and f_ok("3D"), "3D", 5, d3H, d3L, d3O, d3C, col3D, wSmall)
+    f_add(P, N, C, Wd, K, showD and f_ok("D"), "D", 6, dH, dL, dO, dC, colD, wSmall)
+    f_add(P, N, C, Wd, K, show12H and f_ok("720"), "12H", 7, h12H, h12L, h12O, h12C, col12H, wSmall)
+    f_add(P, N, C, Wd, K, show8H and f_ok("480"), "8H", 8, h8H, h8L, h8O, h8C, col8H, wSmall)
+    f_add(P, N, C, Wd, K, show4H and f_ok("240"), "4H", 9, h4H, h4L, h4O, h4C, col4H, wSmall)
+    f_add(P, N, C, Wd, K, show2H and f_ok("120"), "2H", 10, h2H, h2L, h2O, h2C, col2H, wSmall)
+    // Join levels at the same price (within Join Distance)
+    float tol = mergeOn ? mergeTicks * syminfo.mintick + syminfo.mintick * 0.01 : -1.0
+    array<float>  gP = array.new<float>()
+    array<string> gT = array.new<string>()
+    array<color>  gC = array.new<color>()
+    array<int>    gW = array.new<int>()
+    int n = P.size()
+    if n > 0
+        for i = 0 to n - 1
+            float p     = P.get(i)
+            int   found = -1
+            int   gn    = gP.size()
+            if gn > 0
+                for g = 0 to gn - 1
+                    if math.abs(gP.get(g) - p) <= tol
+                        found := g
+                        break
+            if found >= 0
+                gT.set(found, gT.get(found) + " / " + N.get(i))
+                gW.set(found, math.max(gW.get(found), Wd.get(i)))
+            else
+                gP.push(p)
+                gT.push(N.get(i))
+                gC.push(C.get(i))
+                gW.push(Wd.get(i))
+                prim.set(K.get(i), true)
+    // Draw: full-width line per price, label at the right; labels pushed apart so they never touch
+    int gN = gP.size()
+    if gN > 0
+        array<int> ord = gP.sort_indices(order.descending)
+        float gap   = nz(atr14) * lblGapAtr * fontFactor
+        float prevY = na
+        int   xl    = bar_index + lblOffset
+        for j = 0 to gN - 1
+            int   g = ord.get(j)
+            float p = gP.get(g)
+            float y = na(prevY) ? p : math.min(p, prevY - gap)
+            prevY := y
+            drawLn.push(line.new(bar_index - 1, p, bar_index, p, extend = extend.both, color = gC.get(g), width = gW.get(g), style = lStyle))
+            if math.abs(y - p) > syminfo.mintick
+                drawLn.push(line.new(xl, p, xl, y, color = #787b86, style = line.style_dotted, width = 1))
+            string txt = gT.get(g) + (showLblPx ? "  " + str.tostring(p, format.mintick) : "")
+            drawLb.push(label.new(xl, y, txt, style = label.style_label_left, color = chart.bg_color, textcolor = gC.get(g), size = lblSize))
+
+// ============================================================================
+// 4. PRICE BOX ON RIGHT SCALE (black box, one per joined level, only near visible candles)
+// ============================================================================
+f_box(int k, float p) =>
+    float m = nz(visHi - visLo) * 0.1
+    showBox and barstate.islast and not na(p) and not na(visHi) and prim.get(k) and p <= visHi + m and p >= visLo - m ? p : na
+
+plot(f_box(0, yH), "Y H", #131722, display = display.price_scale, editable = false)
+plot(f_box(1, yL), "Y L", #131722, display = display.price_scale, editable = false)
+plot(f_box(2, yO), "Y O", #131722, display = display.price_scale, editable = false)
+plot(f_box(3, yC), "Y C", #131722, display = display.price_scale, editable = false)
+plot(f_box(4, m6H), "6M H", #131722, display = display.price_scale, editable = false)
+plot(f_box(5, m6L), "6M L", #131722, display = display.price_scale, editable = false)
+plot(f_box(6, m6O), "6M O", #131722, display = display.price_scale, editable = false)
+plot(f_box(7, m6C), "6M C", #131722, display = display.price_scale, editable = false)
+plot(f_box(8, m3H), "3M H", #131722, display = display.price_scale, editable = false)
+plot(f_box(9, m3L), "3M L", #131722, display = display.price_scale, editable = false)
+plot(f_box(10, m3O), "3M O", #131722, display = display.price_scale, editable = false)
+plot(f_box(11, m3C), "3M C", #131722, display = display.price_scale, editable = false)
+plot(f_box(12, m1H), "1M H", #131722, display = display.price_scale, editable = false)
+plot(f_box(13, m1L), "1M L", #131722, display = display.price_scale, editable = false)
+plot(f_box(14, m1O), "1M O", #131722, display = display.price_scale, editable = false)
+plot(f_box(15, m1C), "1M C", #131722, display = display.price_scale, editable = false)
+plot(f_box(16, wH), "W H", #131722, display = display.price_scale, editable = false)
+plot(f_box(17, wL), "W L", #131722, display = display.price_scale, editable = false)
+plot(f_box(18, wO), "W O", #131722, display = display.price_scale, editable = false)
+plot(f_box(19, wC), "W C", #131722, display = display.price_scale, editable = false)
+plot(f_box(20, d3H), "3D H", #131722, display = display.price_scale, editable = false)
+plot(f_box(21, d3L), "3D L", #131722, display = display.price_scale, editable = false)
+plot(f_box(22, d3O), "3D O", #131722, display = display.price_scale, editable = false)
+plot(f_box(23, d3C), "3D C", #131722, display = display.price_scale, editable = false)
+plot(f_box(24, dH), "D H", #131722, display = display.price_scale, editable = false)
+plot(f_box(25, dL), "D L", #131722, display = display.price_scale, editable = false)
+plot(f_box(26, dO), "D O", #131722, display = display.price_scale, editable = false)
+plot(f_box(27, dC), "D C", #131722, display = display.price_scale, editable = false)
+plot(f_box(28, h12H), "12H H", #131722, display = display.price_scale, editable = false)
+plot(f_box(29, h12L), "12H L", #131722, display = display.price_scale, editable = false)
+plot(f_box(30, h12O), "12H O", #131722, display = display.price_scale, editable = false)
+plot(f_box(31, h12C), "12H C", #131722, display = display.price_scale, editable = false)
+plot(f_box(32, h8H), "8H H", #131722, display = display.price_scale, editable = false)
+plot(f_box(33, h8L), "8H L", #131722, display = display.price_scale, editable = false)
+plot(f_box(34, h8O), "8H O", #131722, display = display.price_scale, editable = false)
+plot(f_box(35, h8C), "8H C", #131722, display = display.price_scale, editable = false)
+plot(f_box(36, h4H), "4H H", #131722, display = display.price_scale, editable = false)
+plot(f_box(37, h4L), "4H L", #131722, display = display.price_scale, editable = false)
+plot(f_box(38, h4O), "4H O", #131722, display = display.price_scale, editable = false)
+plot(f_box(39, h4C), "4H C", #131722, display = display.price_scale, editable = false)
+plot(f_box(40, h2H), "2H H", #131722, display = display.price_scale, editable = false)
+plot(f_box(41, h2L), "2H L", #131722, display = display.price_scale, editable = false)
+plot(f_box(42, h2O), "2H O", #131722, display = display.price_scale, editable = false)
+plot(f_box(43, h2C), "2H C", #131722, display = display.price_scale, editable = false)
