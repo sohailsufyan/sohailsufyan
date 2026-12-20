@@ -24,7 +24,8 @@
 //|  8. Breakeven lock: once trailing is armed (+1R), the stack is   |
 //|     closed if profit falls to +0.2R (does not wait for -1R).     |
 //|  9. Flip: opposite closed-candle signal while the stack is in    |
-//|     profit -> close the stack and open the opposite stack.       |
+//|     profit -> close the stack and open the opposite stack        |
+//|     (momentum signal mode only).                                 |
 //| 10. Target mode "ATR": stop = ATR x mult in price, target =      |
 //|     stop x R:R, trailing start = stop x R.                       |
 //| 11. Close retry lock per ticket + broker volume-limit check.     |
@@ -162,6 +163,7 @@ datetime g_LastCloseBar       = 0;      // signal-TF candle open time when the l
 bool     g_LastCloseWin       = true;
 double   g_LastNetPnL         = 0.0;
 datetime g_BurstLockUntil     = 0;
+datetime g_OpenRetryAt        = 0;      // after a failed stack open: wait before the next try
 double   g_RoundStartBal      = 0.0;
 double   g_StackDist          = 0.0;    // ATR stop distance (price) frozen at stack open
 datetime g_SigBar             = 0;      // open time of the closed candle the cached signal belongs to
@@ -202,6 +204,8 @@ bool IsOpenAllowed()
 {
    if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED))
       return false;
+   if(!MQLInfoInteger(MQL_TESTER) && !TerminalInfoInteger(TERMINAL_CONNECTED))
+      return false;
    long tradeMode = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_MODE);
    if(tradeMode == SYMBOL_TRADE_MODE_DISABLED || tradeMode == SYMBOL_TRADE_MODE_CLOSEONLY)
       return false;
@@ -211,6 +215,8 @@ bool IsOpenAllowed()
 bool IsCloseAllowed()
 {
    if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED))
+      return false;
+   if(!MQLInfoInteger(MQL_TESTER) && !TerminalInfoInteger(TERMINAL_CONNECTED))
       return false;
    long tradeMode = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_MODE);
    if(tradeMode == SYMBOL_TRADE_MODE_DISABLED)
@@ -301,6 +307,7 @@ double NormalizeLot(double lot, bool allowZero = false)
    if(stepLot <= 0.0) stepLot = 0.01;
    if(maxLot <= 0.0)  maxLot  = InpMaxLotPerTrade;
    double capLot = MathMin(maxLot, InpMaxLotPerTrade);
+   if(capLot < minLot) capLot = minLot;   // a cap below the broker minimum would only give rejected orders
    double steps = MathFloor(lot / stepLot + 1e-9);
    double norm  = steps * stepLot;
    if(norm < minLot)
@@ -667,6 +674,11 @@ bool OpenStack(int direction)
       g_StatusMsg = "WAIT: BURST IN-FLIGHT";
       return false;
    }
+   if(TimeCurrent() < g_OpenRetryAt)
+   {
+      g_StatusMsg = "WAIT: RETRY AFTER REJECT";
+      return false;
+   }
    double marginLvl = AccountInfoDouble(ACCOUNT_MARGIN_LEVEL);
    if(InpMinMarginLvlPct > 0.0 && marginLvl > 0.0 && marginLvl < InpMinMarginLvlPct)
    {
@@ -730,9 +742,8 @@ bool OpenStack(int direction)
          uint rc = g_Trade.ResultRetcode();
          Print("Stack leg ", i + 1, " failed. Retcode: ", rc,
                " (", g_Trade.ResultRetcodeDescription(), ")");
-         if(rc == TRADE_RETCODE_NO_MONEY || rc == TRADE_RETCODE_MARKET_CLOSED ||
-            rc == TRADE_RETCODE_LIMIT_VOLUME || rc == TRADE_RETCODE_LIMIT_POSITIONS ||
-            rc == TRADE_RETCODE_TRADE_DISABLED || rc == TRADE_RETCODE_INVALID_VOLUME)
+         // a price move is worth one more leg; anything else stops this burst (no order spam)
+         if(rc != TRADE_RETCODE_REQUOTE && rc != TRADE_RETCODE_PRICE_CHANGED && rc != TRADE_RETCODE_PRICE_OFF)
             break;
       }
    }
@@ -749,6 +760,8 @@ bool OpenStack(int direction)
       SaveState();
       return true;
    }
+   g_OpenRetryAt = TimeCurrent() + 10;
+   g_StatusMsg   = "OPEN FAILED - RETRY IN 10s";
    return false;
 }
 
@@ -1352,7 +1365,8 @@ void OnTick()
       }
 
       // Flip: opposite closed-candle signal while the stack is in profit
-      if(InpFlipOnOpposite && g_AutoEnabled && InpSignalMode != SIGNAL_MANUAL_ONLY &&
+      // (momentum mode only: in alternate mode the "signal" is always the opposite side)
+      if(InpFlipOnOpposite && g_AutoEnabled && InpSignalMode == SIGNAL_MOMENTUM_FLIP &&
          SigFresh() && g_FlipCheckedBar != g_SigBar && dir != 0 && g_CachedSig == -dir)
       {
          g_FlipCheckedBar = g_SigBar;
@@ -1360,7 +1374,7 @@ void OnTick()
          if(netPnL > 0.0 && netPnL >= needProfit && IsOpenAllowed())
          {
             g_PendingFlip      = -dir;
-            g_PendingFlipUntil = TimeCurrent() + 60;
+            g_PendingFlipUntil = TimeCurrent() + 60;   // a few tries (10 s apart) if the broker rejects
             g_LastEntryBar     = g_SigBar;          // this candle is used by the flip
             CloseAllStackPositions(dir == 1 ? "FLIP TO SELL" : "FLIP TO BUY");
             UpdatePanel(count, dir, totalLots, netPnL);
