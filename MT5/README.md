@@ -436,5 +436,8 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 - **Stop-out guard:** the stack stop is never more than SL% of the account as it is now (balance, or equity without this stack if lower).
   If other trades or manual losses shrink the account while a stack is open, the stack closes first (`STACK SL (account cap)`).
   In % modes the lots are sized on the lower of balance and equity. Fixed USD mode is unchanged.
+- **Stop-out guard (`InpStopOutGuardAdd` = 50):** when the account margin level falls below the broker stop-out level + 50%
+  (for example 30% + 50 = 80%), the EA closes its own stack itself, so the broker stop-out never closes EA positions.
+  No new stack opens below 1.5x that level. 0 = off.
 - **Optional (OFF):** rollover no-entry window, daily max loss %
 - **Risk:** each losing stack costs about 15% of balance by default. Test on demo first.

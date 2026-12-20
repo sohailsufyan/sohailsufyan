@@ -135,6 +135,7 @@ input double           InpDailyMaxLossPct  = 0.0;                 // Daily max l
 
 input group "=== Safety Guards & UI ==="
 input double           InpMinMarginLvlPct  = 150.0;               // Min Margin Level % to Open New Stack (0 = Off)
+input double           InpStopOutGuardAdd  = 50.0;                // Close own stack at broker Stop-Out level + this many % (0 = Off)
 input int              InpAsyncLockSec     = 5;                   // Async Fill Lock Window (Seconds)
 input int              InpCloseRetrySec    = 3;                   // Seconds before a close is sent again for the same ticket
 input int              InpSlippagePoints   = 30;                  // Max Slippage (Points)
@@ -522,6 +523,23 @@ double CapStopUSD(double slUSD, double stackPnL)
    return MathMin(slUSD, base * (InpStopLossValue / 100.0));
 }
 
+//+------------------------------------------------------------------+
+//| Stop-out guard: margin level % at which the EA closes its own    |
+//| stack itself, before the broker stop-out can (0 = off).          |
+//+------------------------------------------------------------------+
+double GuardMarginLevel()
+{
+   if(InpStopOutGuardAdd <= 0.0) return 0.0;
+   double so = AccountInfoDouble(ACCOUNT_MARGIN_SO_SO);
+   if(AccountInfoInteger(ACCOUNT_MARGIN_SO_MODE) == ACCOUNT_STOPOUT_MODE_MONEY)
+   {
+      double margin = AccountInfoDouble(ACCOUNT_MARGIN);   // money stop-out -> same level in %
+      so = (margin > 0.0) ? so / margin * 100.0 : 0.0;
+   }
+   if(so <= 0.0) so = 50.0;                // broker did not say: assume a common 50%
+   return so + InpStopOutGuardAdd;
+}
+
 // one R in money: the stop if it is on, else the trailing start
 double OneR(double slUSD, double trailUSD)
 {
@@ -701,7 +719,10 @@ bool OpenStack(int direction)
       return false;
    }
    double marginLvl = AccountInfoDouble(ACCOUNT_MARGIN_LEVEL);
-   if(InpMinMarginLvlPct > 0.0 && marginLvl > 0.0 && marginLvl < InpMinMarginLvlPct)
+   double guardLvl  = GuardMarginLevel();
+   if(marginLvl > 0.0 &&
+      ((InpMinMarginLvlPct > 0.0 && marginLvl < InpMinMarginLvlPct) ||
+       (guardLvl > 0.0 && marginLvl < guardLvl * 1.5)))      // never open into the stop-out guard
    {
       g_StatusMsg = "WAIT: LOW MARGIN LVL";
       return false;
@@ -1342,6 +1363,16 @@ void OnTick()
    {
       if(g_StackDist <= 0.0)
          g_StackDist = CurrentStopDist();
+      // Stop-out guard: the account is close to the broker stop-out (any trades) -> close own stack first
+      double mlNow = AccountInfoDouble(ACCOUNT_MARGIN_LEVEL);
+      double guard = GuardMarginLevel();
+      if(guard > 0.0 && mlNow > 0.0 && mlNow < guard)
+      {
+         g_PendingFlip = 0;
+         CloseAllStackPositions(StringFormat("STOP-OUT GUARD (margin %.0f%%)", guard));
+         UpdatePanel(count, dir, totalLots, netPnL);
+         return;
+      }
       double slUSD = 0.0, targetUSD = 0.0, trailStartUSD = 0.0;
       GetExitLevels(totalLots, slUSD, targetUSD, trailStartUSD);
       double oneR = OneR(slUSD, trailStartUSD);
