@@ -243,13 +243,6 @@ Har naye basket se pehle 0-100 score banta hai; default **75+ (HIGH)** par hi en
 - Default: FIXED lot 0.01, `InpManageManual = false` (GoldSMCFibEA bhi manual trades sambhalta hai), magic Gold 2511250 / BTC 2511251
 - Set files: `Presets/M1Scalper_25Nov/` – 1_Default (plan jaisa, DCA unlimited, koi brake nahi), 2_Safe (DCA max 10, margin 300% guard), 3_Demo_0.10lot (bada demo account), 4_Aggressive (0.05 lot, side me 10 entry, room filter OFF, 24 ghante, sweep block 5 min, leg 0.5 ATR se)
 
-# GoldM1Scalper (`Experts/GoldM1Scalper.mq5`) – M1 scalper, bina hedge
-- GoldHedgeScalper **v1.22** jaisa hi: M1 entry (TREND / BOTH), har trade TP +$1, $3 DCA (max 5 per side), BE +$1.5 → +$0.50, pair close, net close, manual trades, panel
-- **Hedge ka poora concept hataya:** recovery hedge, step hedge, Smart Hedge Kam, Auto LOCK, news LOCK, LOCK/UNLOCK buttons
-- News filter bacha hai (`InpNewsFilter`): badi USD news ke 15 min pehle/baad naya trade aur DCA nahi
-- Magic 777555 (GoldHedgeScalper wala hi): EA badalne par khule AUTO/DCA trade chalte rahenge. Purane HEDGE/LOCK trade ko ye EA nahi chhedta (panel par dikhte hain), unhe khud band karein
-- Loss me koi auto close nahi: DCA ke baad trade retracement par TP / breakeven / pair close se hi nikalte hain
-
 # GoldHedgeScalper (`Experts/GoldHedgeScalper.mq5`) – M1 hedge scalper
 - Har naye M1 candle par entry: **TREND** mode (EMA 21/50 + H1 EMA50) ya **BOTH** mode (BUY + SELL dono)
 - Har position ka apna **TP +$1** (turant profit), side me 2+ positions aur +$1.5 move → sab ka SL **average + $0.50**
