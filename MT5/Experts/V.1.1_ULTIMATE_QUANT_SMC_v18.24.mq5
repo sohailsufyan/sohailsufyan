@@ -273,6 +273,7 @@ input int    MISS_MIN_MTF         = 7;     // catcher needs this many of 10 TFs 
 input int    SW_PYR_MAX           = 3;     // strong runner: max pyramid adds
 input double SW_PYR_STEP_ATR      = 1.0;   // add only after price moved 1 x ATR(M15) beyond the last leg
 input double SW_PYR_CUSHION_ATR   = 1.0;   // new average must stay 1 x ATR(M15) inside profit
+input double SIG_ADD_CUSHION_ATR  = 0.5;   // signal add: new average must stay this x ATR(M15) inside profit
 input double SW_PYR_LOT_FRAC      = 0.50;  // pyramid lot = base lot x this
 input double SW_TREND_BAYES_EASE  = 0.07;  // strong trend: swing Bayes threshold lowered by this (min 0.50)
 
@@ -398,6 +399,8 @@ input double InpLrnHalfLotWinPct   = 45.0; // Learning: win rate % below this = 
 input bool   InpTrailSelfTune      = true; // Trail self-tune: trail % adapts to what price did after exits
 input double InpTrailTuneMin       = 20.0; // Trail self-tune: min trail %
 input double InpTrailTuneMax       = 45.0; // Trail self-tune: max trail %
+input bool   InpSignalAddWinner    = true; // Same-side signal while the basket is protected in profit: add one leg (base lot, no 5x)
+input bool   InpPromoHandover      = true; // Promoted scalp: book it, same lots continue as a swing runner (scalp engine free again)
 input double InpDailyProfitLockPct = 0.0;  // Day profit lock: no new entries after +X% trading profit today (0 = off, default)
 input double InpTesterGmtOffsetH   = 2.0;  // Strategy Tester only, FALLBACK: used only if auto-detect fails (winter GMT offset, hours)
 input bool   InpTesterUsDstShift   = true; // Strategy Tester only, FALLBACK: +1h while US summer time
@@ -3965,6 +3968,70 @@ void TryOpenCompanionSwing(int dir, string tag)
    }
 }
 
+// v18.43 PROMO HAND-OVER (B): a scalp promoted to a runner is booked, and the same lots continue
+// as a swing runner. The scalp engine is free for new scalps, the trend keeps being ridden.
+// Costs one spread: done only when the scalp profit covers it at least twice. Never in loss.
+bool TryPromoHandover(BasketState &st, const BasketInfo &b)
+{
+   if(!InpPromoHandover || !st.isScalp || !st.promotedToSwing || !SwingOn()) return false;
+   if(b.totalCount <= 0 || (b.buyLots > 0.0 && b.sellLots > 0.0) || IsBasketFreezeLocked(st)) return false;
+   if((TimeCurrent() - gLastOrderFailTime) < 10) return false;
+   if(gTradingPaused || IsFridayGuardWindow() || !IsTradeExecutionAllowed() || !IsSpreadAcceptable()) return false;
+   int    dir  = (b.buyLots > 0.0) ? 1 : -1;
+   double lots = (dir > 0) ? b.buyLots : b.sellLots;
+   if(!SideAllowed(dir) || MxBlocksEntry(dir)) return false;
+   if(b.netPL < MathMax(InpScalpMinProfitUsd * 1.6, 2.0 * SlipCushionUsd(lots))) return false;
+   BasketInfo sw;
+   GetBasketInfo(InpMagicSwing, sw);
+   if(sw.totalCount > 0)
+   {
+      if(sw.buyLots > 0.0 && sw.sellLots > 0.0) return false;                // hedged swing: no hand-over
+      if(((sw.buyLots > 0.0) ? 1 : -1) != dir || sw.netPL < 0.0) return false;
+      if(IsBasketFreezeLocked(gSwing) || GetBasketRelockPrice(gSwing) > 0.0) return false;
+      if(gSwing.trailArmed && gSwing.peakProfit > 0.0 && sw.netPL - SlipCushionUsd(lots) < gSwing.peakProfit * 0.75) return false;
+   }
+   ENUM_ORDER_TYPE oType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   if(!HasEnoughMargin(oType, lots) || !CanAddExposure(InpMagicSwing, lots)) return false;
+
+   string tag = st.entryTag;
+   gLastCloseRealized = 0.0;
+   CloseBasketSafe(st, "PROMO HAND-OVER TO SWING");
+   gBasketCacheValid = false;
+   BasketInfo nb;
+   GetBasketInfo(st.magic, nb);
+   double closed = lots - ((dir > 0) ? nb.buyLots : nb.sellLots);
+   double stepLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(stepLot <= 0.0) stepLot = 0.01;
+   if(closed < stepLot * 0.5) return true;                                    // close retrying next tick
+   double booked = gLastCloseRealized;
+
+   trade.SetExpertMagicNumber(InpMagicSwing);
+   SetAutoFilling(_Symbol);
+   double filled = SendSplitMarket(dir, closed, "SWG_PROMO_" + tag + (dir > 0 ? "_B" : "_S"));
+   gBasketCacheValid = false;
+   if(filled <= 0.0)
+   {
+      gLastOrderFailTime = TimeCurrent();
+      gStatusText = "[SCALP] PROMO BOOKED +$" + DoubleToString(booked, 2) + ", SWING ORDER FAILED";
+      return true;
+   }
+   if(sw.totalCount == 0)
+   {
+      gSwing.entryTag      = "PR_" + tag;
+      gSwHp                = false;
+      LrnMarkEntry(false, "PR_" + tag, dir, false);
+      gSwing.lastEntryTime = TimeCurrent();
+      gSwingPeakPx         = 0.0;
+      ReconstructZoneState(gSwing);
+   }
+   gSwingStrong      = true;
+   gSwing.statusText = "PROMO RUNNER " + DoubleToString(filled, 2) + "L";
+   gStatusText       = "[SCALP] HAND-OVER: +$" + DoubleToString(booked, 2) + " booked, " + DoubleToString(filled, 2) + "L ride on as SWING";
+   SaveCoreStateGV();
+   EaNotify(gStatusText);
+   return true;
+}
+
 void ManageUnlimitedTrendExit(BasketState &st)
 {
    BasketInfo b;
@@ -4005,7 +4072,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
    if(b.netPL < -0.50 && st.trailArmed) ResetTrailPeaks(st);
 
    // Scalp-to-Swing Sustain Promotion + Companion Swing Co-Entry
-   if(st.isScalp && !st.promotedToSwing && InpPromoteScalpToSwg && !PureScalping() && b.totalCount == 1 && b.netPL >= InpScalpMinProfitUsd * 1.6)
+   if(st.isScalp && !st.promotedToSwing && InpPromoteScalpToSwg && !PureScalping() && (b.buyLots <= 0.0 || b.sellLots <= 0.0) && b.netPL >= InpScalpMinProfitUsd * 1.6) // v18.43: signal adds keep it promotable
    {
       int domDir = (b.buyLots >= b.sellLots) ? 1 : -1;
       bool sustained = (gMtfEmaDir[2] == domDir && gMtfEmaDir[3] == domDir &&
@@ -4019,6 +4086,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
          TryOpenCompanionSwing(domDir, st.entryTag);
       }
    }
+   if(st.isScalp && st.promotedToSwing && TryPromoHandover(st, b)) return; // v18.43 (B)
 
    // M1 Stagnation Profit Exit
    if(InpStagnationExit && st.isScalp && !st.promotedToSwing && InpUseSpikeAndStag && b.totalCount == 1 && b.netPL >= 0.50)
@@ -5279,6 +5347,59 @@ bool BayesAgrees(int dir)
    return ((dir > 0) ? gLastBayesBuy : gLastBayesSell) >= InpSwingBayesThreshold;
 }
 
+// v18.43 SIGNAL ADD (A): with a basket already open, a new same-side signal may add one leg,
+// but only to a one-sided basket whose trail is armed and that is in profit (never to a hedged,
+// frozen or losing basket: that stays the recovery engine's job).
+bool SigAddBasketOk(const BasketState &st, const BasketInfo &b)
+{
+   if(!InpSignalAddWinner || b.totalCount <= 0) return false;
+   if(b.buyLots > 0.0 && b.sellLots > 0.0) return false;
+   if(IsBasketFreezeLocked(st) || GetBasketRelockPrice(st) > 0.0) return false;
+   return (st.trailArmed && b.netPL > 0.0);
+}
+
+// The add must come on a fresh extension beyond the newest leg, keep the new average inside profit
+// by SIG_ADD_CUSHION_ATR x ATR, and the basket must be near its peak so the trail does not fire on the add.
+bool SigAddGeometryOk(const BasketState &st, const BasketInfo &b, int dir, double lot)
+{
+   double atr = GetAtrM15();
+   if(atr <= 0.0 || lot <= 0.0) return false;
+   double px  = (dir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double ref = (dir > 0) ? b.lastBuyPx : b.lastSellPx;
+   double stp = (InpPyrStepAtr > 0.0) ? InpPyrStepAtr : 0.5;
+   if(ref <= 0.0) return false;
+   if((dir > 0 && px < ref + stp * atr) || (dir < 0 && px > ref - stp * atr)) return false;
+   double cur = (dir > 0) ? b.buyLots : b.sellLots;
+   double avg = (dir > 0) ? b.avgBuyPrice : b.avgSellPrice;
+   if(cur <= 0.0 || avg <= 0.0) return false;
+   double newAvg = (avg * cur + px * lot) / (cur + lot);
+   if((dir > 0 && px - newAvg < SIG_ADD_CUSHION_ATR * atr) || (dir < 0 && newAvg - px < SIG_ADD_CUSHION_ATR * atr)) return false;
+   if(st.peakProfit > 0.0 && b.netPL - SlipCushionUsd(lot) < st.peakProfit * 0.75) return false;
+   return true;
+}
+
+// Sends the add leg; returns true when an order was tried (the caller stops there).
+bool SendSignalAdd(BasketState &st, const BasketInfo &b, int dir, string tag, double lot)
+{
+   if(!SigAddGeometryOk(st, b, dir, lot)) return true;
+   if(!SideAllowed(dir)) { NoteBlock("SIDE OFF (" + SideName() + ")"); return true; }
+   ENUM_ORDER_TYPE aType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   if(!HasEnoughMargin(aType, lot) || !CanAddExposure(st.magic, lot)) { NoteBlock(st.tag + " ADD LOT/MARGIN CAP"); return true; }
+   trade.SetExpertMagicNumber(st.magic);
+   SetAutoFilling(_Symbol);
+   double got = SendSplitMarket(dir, lot, st.tag + "_ADD_" + tag + (dir > 0 ? "_B" : "_S"));
+   gBasketCacheValid = false;
+   if(got > 0.0)
+   {
+      st.lastPyramidTime = TimeCurrent();
+      st.statusText = "SIGNAL ADD " + tag + " +" + DoubleToString(got, 2) + "L";
+      gStatusText   = "[" + st.tag + "] " + st.statusText;
+      DrawSignalArrow("ADD", dir, (dir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID));
+   }
+   else gLastOrderFailTime = TimeCurrent();
+   return true;
+}
+
 void ExecuteScalpEntry()
 {
    if(!ScalpOn() || gTradingPaused) return;
@@ -5289,8 +5410,9 @@ void ExecuteScalpEntry()
 
    BasketInfo b;
    GetBasketInfo(InpMagicScalp, b);
-   if(b.totalCount > 0) return;
-   if((TimeCurrent() - gScalp.lastCloseTime) < ScalpWaitSec()) return; // v18.43: bias / session wait
+   bool addMode = (b.totalCount > 0);                // v18.43 signal add
+   if(addMode && !SigAddBasketOk(gScalp, b)) return;
+   if(!addMode && (TimeCurrent() - gScalp.lastCloseTime) < ScalpWaitSec()) return; // v18.43: bias / session wait
    if(InpScalpOnePerM1 && gScalp.lastEntryTime >= iTime(_Symbol, PERIOD_M1, 0)) return; // v18.30, now optional
    if(gHmmState == HMM_PANIC) { NoteBlock("HMM PANIC"); return; }
    if(IsFridayGuardWindow()) { NoteBlock("FRIDAY GUARD"); return; } // v18.30
@@ -5437,6 +5559,12 @@ void ExecuteScalpEntry()
       if(dir < 0 && gOfBidWallPx > 0.0 && bid - gOfBidWallPx < atrOf * 0.30) { NoteBlock("SCALP BOOK WALL"); return; } // big buy wall just below
    }
 
+   if(addMode) // v18.43 signal add: same side only, base lot (no 5x)
+   {
+      if(dir != ((b.buyLots > 0.0) ? 1 : -1)) return;
+      SendSignalAdd(gScalp, b, dir, tag, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * SesLotMult() * EqgLotMult()));
+      return;
+   }
    double baseLot = CalcBaseLot(true);
    double lot = ScaleLot(baseLot, LrnLotFactor(tag, dir) * (hp ? InpHighProbLotMult : 1.0) * SesLotMult() * EqgLotMult()); // v18.42, v18.43
    // v18.29: skip the scalp when the spread alone would eat too much of the profit target
@@ -5495,8 +5623,9 @@ void ExecuteSwingEntry()
 
    BasketInfo b;
    GetBasketInfo(InpMagicSwing, b);
-   if(b.totalCount > 0) return;
-   if(InpSwingWaitSec > 0 && (TimeCurrent() - gSwing.lastCloseTime) < InpSwingWaitSec) return; // v18.43: 0 = no wait
+   bool addMode = (b.totalCount > 0);                // v18.43 signal add
+   if(addMode && !SigAddBasketOk(gSwing, b)) return;
+   if(!addMode && InpSwingWaitSec > 0 && (TimeCurrent() - gSwing.lastCloseTime) < InpSwingWaitSec) return; // v18.43: 0 = no wait
    if(InpSwingOnePerM15 && gSwing.lastEntryTime >= iTime(_Symbol, PERIOD_M15, 0)) return;     // v18.30, now optional
    if(gHmmState == HMM_PANIC) { NoteBlock("HMM PANIC"); return; }
    if(IsFridayGuardWindow()) { NoteBlock("FRIDAY GUARD"); return; } // v18.30
@@ -5554,6 +5683,12 @@ void ExecuteSwingEntry()
    if(RoomBlocksEntry(dir)) { gSwing.statusText = "ADR " + DoubleToString(gAdrUsedPct, 0) + "% NO CHASE"; NoteBlock("ADR USED / NO CHASE"); return; }
    if(MxBlocksEntry(dir)) { gSwing.statusText = "NEWS/MACRO BLOCK"; NoteBlock("NEWS/MACRO"); return; } // v18.28
 
+   if(addMode) // v18.43 signal add: same side only, base lot (no 5x)
+   {
+      if(dir != ((b.buyLots > 0.0) ? 1 : -1)) return;
+      SendSignalAdd(gSwing, b, dir, tag, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * EqgLotMult()));
+      return;
+   }
    double baseLot = CalcBaseLot(false);
    double lot = ScaleLot(baseLot, LrnLotFactor(tag, dir) * (hp ? InpHighProbLotMult : 1.0) * EqgLotMult()); // v18.42, v18.43
    ENUM_ORDER_TYPE oType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
