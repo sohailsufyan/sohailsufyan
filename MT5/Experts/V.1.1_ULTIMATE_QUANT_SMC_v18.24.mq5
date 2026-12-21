@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//|                                  ULTIMATE_QUANT_SMC_v18.24.mq5   |
+//|                            V.1.1_ULTIMATE_QUANT_SMC_v18.24.mq5   |
 //|   v18.24 Fix Build (on top of v18.23)                            |
 //|   FIX1 PANIC regime = ATR spike ratio (was inverted on gold)     |
 //|   FIX2 Prune / Cross-Rescue never break an active 1:1 lock       |
@@ -68,7 +68,8 @@
 //+------------------------------------------------------------------+
 #property copyright "AI Quant Team"
 #property link      "https://www.mql5.com"
-#property version   "18.24"
+#property version   "1.10"
+#property description "V.1.1 Dual Quant (scalp + swing) - XAUUSD / BTCUSD"
 
 #include <Trade\Trade.mqh>
 
@@ -5783,7 +5784,7 @@ void UpdatePanel(bool force = false)
                    ? " | [1:1 LOCKED]"
                    : (" | RBank:$" + DoubleToString(gScalpRescueBank, 1));
    CreateLabel(gPrefix + "HDR", x + 10, y + 8,
-               "DUAL QUANT v18.43 [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
+               "V.1.1 DUAL QUANT [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
 
    string hmmStr = (gHmmState == HMM_TRENDING) ? "TREND" : (gHmmState == HMM_PANIC ? "PANIC" : "RANGE");
    CreateLabel(gPrefix + "L1", x + 10, y + 28,
@@ -7271,7 +7272,7 @@ int OnInit()
    gOfBnSym = (gIsCrypto && InpUseBinanceCrypto) ? OfBinanceSymbol() : "";
    if(MQLInfoInteger(MQL_TESTER) == 0) MxInitDxy(); // v18.28
    EventSetTimer(1); // v18.27: 1 s timer; heavy models still every 15 s
-   gStatusText = "v18.24 Fix Build Ready [" + gAssetProfile + "]";
+   gStatusText = "V.1.1 Ready [" + gAssetProfile + "]";
    UpdatePanel(true);
 
    Print("ULTIMATE QUANT SMC v18.24 Initialized on ", _Symbol,
