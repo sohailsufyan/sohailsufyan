@@ -397,7 +397,7 @@ input double InpLrnHalfLotWinPct   = 45.0; // Learning: win rate % below this = 
 input bool   InpTrailSelfTune      = true; // Trail self-tune: trail % adapts to what price did after exits
 input double InpTrailTuneMin       = 20.0; // Trail self-tune: min trail %
 input double InpTrailTuneMax       = 45.0; // Trail self-tune: max trail %
-input double InpDailyProfitLockPct = 2.0;  // Day profit lock: no new entries after +X% equity today (0 = off)
+input double InpDailyProfitLockPct = 0.0;  // Day profit lock: no new entries after +X% trading profit today (0 = off, default)
 input double InpTesterGmtOffsetH   = 2.0;  // Strategy Tester only, FALLBACK: used only if auto-detect fails (winter GMT offset, hours)
 input bool   InpTesterUsDstShift   = true; // Strategy Tester only, FALLBACK: +1h while US summer time
 
@@ -481,6 +481,10 @@ double      gDayStartEquity     = 0.0;
 double      gPeakEquity         = 0.0;
 int         gLastDayKey         = 0;
 bool        gDailyHalted        = false;
+datetime    gDayStartTime       = 0;     // v18.43: when gDayStartEquity was taken
+double      gDayDepSeen         = 0.0;   // v18.43: deposits/withdrawals/credit since then (already in gDayStartEquity)
+double      gDepLastBal         = -1.0;  // v18.43: balance+credit at the last deposit scan
+datetime    gDepLastScan        = 0;
 bool        gEquityThrottled    = false;
 
 //--- Fast Basket Cache ---
@@ -693,6 +697,7 @@ double   gEntRoom[2];                              // trend room at entry (journ
 int      gEntSesStr[2];                            // session strength at entry (journal)
 double   gLastTrailPct[2];                         // last trail % used (journal)
 bool     gDayProfitLocked = false;
+double   gDayLockPct      = 0.0;                   // v18.43: the lock % in force when the day lock was set
 bool     gScHp = false, gSwHp = false;             // basket opened with the high-probability lot
 datetime gLastBayesTime = 0;                       // last Bayes evaluation
 //--- v18.43 HTF bias, trend room, profit pays loser, equity guard ---
@@ -1542,6 +1547,9 @@ void SaveCoreStateGV()
    GlobalVariableSet(CoreGvKey("SC_PBK"),      gScPartBooked); // v18.40
    GlobalVariableSet(CoreGvKey("SW_PBK"),      gSwPartBooked);
    GlobalVariableSet(CoreGvKey("DAY_PLOCK"),   gDayProfitLocked ? 1.0 : 0.0); // v18.42
+   GlobalVariableSet(CoreGvKey("PLOCK_PCT"),   gDayLockPct);                  // v18.43
+   GlobalVariableSet(CoreGvKey("DAY_T"),       (double)gDayStartTime);
+   GlobalVariableSet(CoreGvKey("DAY_DEP"),     gDayDepSeen);
    GlobalVariableSet(CoreGvKey("TRL_ADJ"),     gTrailAdj);
    GlobalVariableSet(CoreGvKey("TRL_ADJS"),    gTrailAdjSc);
    GlobalVariableSet(CoreGvKey("SC_HP"),       gScHp ? 1.0 : 0.0);
@@ -1589,6 +1597,12 @@ void LoadCoreStateGV()
    if(GlobalVariableCheck(CoreGvKey("SC_PBK")))  gScPartBooked = GlobalVariableGet(CoreGvKey("SC_PBK")); // v18.40
    if(GlobalVariableCheck(CoreGvKey("SW_PBK")))  gSwPartBooked = GlobalVariableGet(CoreGvKey("SW_PBK"));
    if(GlobalVariableCheck(CoreGvKey("DAY_PLOCK"))) gDayProfitLocked = (GlobalVariableGet(CoreGvKey("DAY_PLOCK")) > 0.5); // v18.42
+   if(GlobalVariableCheck(CoreGvKey("PLOCK_PCT"))) gDayLockPct = GlobalVariableGet(CoreGvKey("PLOCK_PCT"));                 // v18.43
+   if(GlobalVariableCheck(CoreGvKey("DAY_T")) && GlobalVariableGet(CoreGvKey("DAY_T")) > 0.0)
+   {
+      gDayStartTime = (datetime)(long)GlobalVariableGet(CoreGvKey("DAY_T"));
+      gDayDepSeen   = GlobalVariableCheck(CoreGvKey("DAY_DEP")) ? GlobalVariableGet(CoreGvKey("DAY_DEP")) : 0.0;
+   }
    if(GlobalVariableCheck(CoreGvKey("TRL_ADJ")))   gTrailAdj = GlobalVariableGet(CoreGvKey("TRL_ADJ"));
    if(GlobalVariableCheck(CoreGvKey("TRL_ADJS")))  gTrailAdjSc = GlobalVariableGet(CoreGvKey("TRL_ADJS"));
    if(GlobalVariableCheck(CoreGvKey("SC_HP")))     gScHp = (GlobalVariableGet(CoreGvKey("SC_HP")) > 0.5);
@@ -5594,6 +5608,45 @@ void HaltLockBasket(BasketState &st)
    ExecuteEmergencyFreezeLock(st, b, "DD HALT");
 }
 
+// v18.43: deposits, withdrawals and credit booked since the day-start equity was taken.
+// They are not trading profit, so the day profit lock and the daily DD must not count them.
+double DayNonTradeFlow()
+{
+   if(gDayStartTime <= 0) return gDayDepSeen;
+   if(!HistorySelect(gDayStartTime, TimeCurrent() + 86400)) return gDayDepSeen;
+   double sum = 0.0;
+   int n = HistoryDealsTotal();
+   for(int i = 0; i < n; i++)
+   {
+      ulong d = HistoryDealGetTicket(i);
+      if(d == 0) continue;
+      long ty = HistoryDealGetInteger(d, DEAL_TYPE);
+      if(ty != DEAL_TYPE_BALANCE && ty != DEAL_TYPE_CREDIT && ty != DEAL_TYPE_BONUS) continue;
+      if((datetime)HistoryDealGetInteger(d, DEAL_TIME) < gDayStartTime) continue;
+      sum += HistoryDealGetDouble(d, DEAL_PROFIT);
+   }
+   return sum;
+}
+
+// Scans when balance/credit changes (and once a minute); moves the day-start base by the new flow.
+void SyncDayDeposits(double eq)
+{
+   if(MQLInfoInteger(MQL_TESTER) != 0) return;
+   double bal = AccountInfoDouble(ACCOUNT_BALANCE) + AccountInfoDouble(ACCOUNT_CREDIT);
+   datetime now = TimeCurrent();
+   if(MathAbs(bal - gDepLastBal) < 0.005 && now - gDepLastScan < 60) return;
+   gDepLastBal  = bal;
+   gDepLastScan = now;
+   double flow  = DayNonTradeFlow();
+   double delta = flow - gDayDepSeen;
+   if(MathAbs(delta) < 0.005) return;
+   gDayDepSeen     = flow;
+   gDayStartEquity = MathMax(0.0, gDayStartEquity + delta);
+   if(delta < 0.0 && gPeakEquity > 0.0) gPeakEquity = MathMax(eq, gPeakEquity + delta); // withdrawal is not a drawdown
+   SaveCoreStateGV();
+   PrintFormat("Deposit/withdrawal %+.2f not counted as profit: day-start equity now %.2f", delta, gDayStartEquity);
+}
+
 void ManageAccountGuards()
 {
    double eq = AccountInfoDouble(ACCOUNT_EQUITY);
@@ -5605,13 +5658,25 @@ void ManageAccountGuards()
    {
       gLastDayKey   = todayKey;
       gDayStartEquity = eq;
+      gDayStartTime   = TimeCurrent(); // v18.43
+      gDayDepSeen     = 0.0;
       gDailyHalted  = false;
       gDayProfitLocked = false; // v18.42
       if(InpPeakDDResetDaily) gPeakEquity = eq; // v18.24 FIX4
       SaveCoreStateGV();
    }
-   if(gDayStartEquity <= 0.0) gDayStartEquity = eq;
+   if(gDayStartEquity <= 0.0) { gDayStartEquity = eq; gDayStartTime = TimeCurrent(); gDayDepSeen = 0.0; }
+   if(gDayStartTime <= 0) { gDayStartTime = TimeCurrent(); gDayDepSeen = 0.0; }
+   SyncDayDeposits(eq); // v18.43: before the peak update, so a withdrawal is not counted twice
    if(eq > gPeakEquity) { gPeakEquity = eq; SaveCoreStateGV(); }
+   // v18.43: lock off (0) or a different lock % than the one that set it -> the old lock goes at once
+   if(gDayProfitLocked && (InpDailyProfitLockPct <= 0.0 || MathAbs(gDayLockPct - InpDailyProfitLockPct) > 1e-6))
+   {
+      gDayProfitLocked = false;
+      gDayLockPct = 0.0;
+      gStatusText = "DAY PROFIT LOCK CLEARED (input changed)";
+      SaveCoreStateGV();
+   }
 
    double dailyDD = (gDayStartEquity > 0.0) ? ((gDayStartEquity - eq) / gDayStartEquity) * 100.0 : 0.0;
    double peakDD  = (gPeakEquity > 0.0) ? ((gPeakEquity - eq) / gPeakEquity) * 100.0 : 0.0;
@@ -5620,6 +5685,7 @@ void ManageAccountGuards()
       (eq - gDayStartEquity) / gDayStartEquity * 100.0 >= InpDailyProfitLockPct)
    {
       gDayProfitLocked = true;
+      gDayLockPct = InpDailyProfitLockPct; // v18.43
       gStatusText = "DAY PROFIT LOCK: +" + DoubleToString(InpDailyProfitLockPct, 1) + "% reached, no new entries today";
       EaNotify(gStatusText); // v18.43
       SaveCoreStateGV();
@@ -7168,6 +7234,8 @@ int OnInit()
 
    gDayStartEquity = AccountInfoDouble(ACCOUNT_EQUITY);
    gPeakEquity     = gDayStartEquity;
+   gDayStartTime   = TimeCurrent(); // v18.43 (replaced by the saved value when today's state is restored)
+   gDayDepSeen     = 0.0;
    MqlDateTime initDT;
    TimeToStruct(TimeCurrent(), initDT);
    gLastDayKey = initDT.year * 10000 + initDT.mon * 100 + initDT.day;
@@ -7262,9 +7330,13 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       double eq = AccountInfoDouble(ACCOUNT_EQUITY);
       gPeakEquity     = eq;
       gDayStartEquity = eq;
+      gDayStartTime   = TimeCurrent(); // v18.43
+      gDayDepSeen     = 0.0;
       gDailyHalted    = false;
+      gDayProfitLocked = false;        // v18.43: RESET HALT also clears the day profit lock
+      gDayLockPct      = 0.0;
       SaveCoreStateGV();
-      gStatusText = "HALT RESET BY USER";
+      gStatusText = "HALT + DAY LOCK RESET BY USER";
       UpdatePanel(true);
    }
 }
