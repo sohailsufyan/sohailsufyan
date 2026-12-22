@@ -55,6 +55,9 @@
 //|           keeps its own DCA, hedge, harvest, lock and trail;     |
 //|           new signals open in a free slot (magic + 2k), so new   |
 //|           trades never stop. Only 10 main inputs, rest built in. |
+//|           Profit of closed baskets (50%) pays parked losers (pair |
+//|           close keeps the lock even); account loss >= 25% -> a    |
+//|           losing basket locks 1:1 instead of adding legs.         |
 //|           candle -> entry on 50% pullback; failed breakout never |
 //|           gets DCA (hedge only); M1 pullback only in trend       |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
@@ -508,6 +511,14 @@ struct SlotCtx
 SlotCtx     gScPark[SLOT_MAX];
 SlotCtx     gSwPark[SLOT_MAX];
 int         gScAct = 0, gSwAct = 0;   // slot the engine opens new trades in
+//--- v18.45 account care: profit pays parked losers + account-wide 1:1 lock (built in)
+const double SLOT_PAY_PCT    = 50.0;  // share of every profitable basket close that pays parked losers
+const double ACC_LOCK_DD_PCT = 25.0;  // account floating loss >= this % of balance -> losing baskets lock 1:1
+double      gSlotPayBank = 0.0;       // $ from profitable closes waiting to pay parked losers
+datetime    gSlotPayT    = 0;
+ulong       gPayFixTk = 0, gPayFixMagic = 0; // second half of a pair close still to do
+double      gPayFixLots = 0.0;
+int         gPayFixTries = 0;
 
 //--- 5 Quant Equations State ---
 double      gKalmanPrice        = 0.0;
@@ -755,6 +766,7 @@ void   RecordTagOutcome(string tag, double netPL);
 void   UpdateTopSetupLabel();
 void   UpdatePanel(bool force = false);
 string SlotSummary(); // v18.45
+void   SaveSlotBankGV(); // v18.45
 void   DrawSignalArrow(string tag, int dir, double price);
 double CalcFastAtr(ENUM_TIMEFRAMES tf, int period);
 int    StrongTrendDir();
@@ -1214,6 +1226,25 @@ int MagicSlot(ulong mg, bool &isSc)
    if(mg >= InpMagicSwing && ((mg - InpMagicSwing) % 2) == 0 && (mg - InpMagicSwing) / 2 < (ulong)SLOT_MAX)
    { isSc = false; return (int)((mg - InpMagicSwing) / 2); }
    return -1;
+}
+
+int SlotParkedCount()
+{
+   int n = 0;
+   for(int k = 0; k < SLOT_MAX; k++)
+   {
+      if(k != gScAct && gScPark[k].used) n++;
+      if(k != gSwAct && gSwPark[k].used) n++;
+   }
+   return n;
+}
+
+// v18.45: account floating loss as % of balance
+double AccDDPct()
+{
+   double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+   double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
+   return (bal > 0.0 && eq < bal) ? ((bal - eq) / bal * 100.0) : 0.0;
 }
 
 double GetEAOpenLots()
@@ -2883,6 +2914,12 @@ void CloseBasketSafe(BasketState &st, string reason)
 
    double realizedPL = pendingPL;
    gLastCloseRealized = realizedPL; // v18.43: real booked $ (profit pays loser uses it, no estimate)
+   // v18.45: part of every profitable close pays the losers of parked baskets
+   if(realizedPL > 0.0 && StringFind(reason, "MANUAL") < 0 && StringFind(reason, "PAYS") < 0 && SlotParkedCount() > 0)
+   {
+      gSlotPayBank += realizedPL * SLOT_PAY_PCT / 100.0;
+      SaveSlotBankGV();
+   }
    if(st.isScalp) gPendingClosePLScalp = 0.0;
    else           gPendingClosePLSwing = 0.0;
    // v18.37: profitable close while the trend is still strong -> re-enter on the next pullback
@@ -4475,11 +4512,20 @@ void ManageSmartRecovery(BasketState &st)
    {
       double eq = AccountInfoDouble(ACCOUNT_EQUITY);
       double basketDDPct = (eq > 0.0) ? ((-b.netPL / eq) * 100.0) : 0.0;
-      if((!relockGuard && b.totalCount >= InpFreezeTriggerLegs) || (InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct))
+      // v18.45 account-wide lock: account deep in loss -> a losing basket locks 1:1 instead of adding
+      // legs (only once it is a full recovery step against, so a fresh trade is not locked on spread)
+      bool accLock = false;
+      if(!relockGuard && ACC_LOCK_DD_PCT > 0.0 && AccDDPct() >= ACC_LOCK_DD_PCT)
       {
-         string rsn = (InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct)
-                      ? ("DD " + DoubleToString(basketDDPct, 1) + "%")
-                      : ("LEGS " + IntegerToString(b.totalCount));
+         double netL = MathAbs(b.buyLots - b.sellLots);
+         accLock = (netL > 0.0 && -b.netPL >= MoneyPerPriceUnit(netL) * GetRecoveryStepDist(st.isScalp));
+      }
+      if((!relockGuard && b.totalCount >= InpFreezeTriggerLegs) || accLock || (InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct))
+      {
+         string rsn = accLock ? ("ACCOUNT DD " + DoubleToString(AccDDPct(), 1) + "%")
+                      : ((InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct)
+                         ? ("DD " + DoubleToString(basketDDPct, 1) + "%")
+                         : ("LEGS " + IntegerToString(b.totalCount)));
          if(ExecuteEmergencyFreezeLock(st, b, rsn)) EaNotify(st.tag + " 1:1 FREEZE LOCK (" + rsn + ") DD $" + DoubleToString(b.netPL, 2));
          return;
       }
@@ -7649,9 +7695,117 @@ string SlotSummary()
       if(k != gScAct && gScPark[k].used) { GetBasketInfo(SlotMagic(true, k), b);  nSc++; plSc += b.netPL; }
       if(k != gSwAct && gSwPark[k].used) { GetBasketInfo(SlotMagic(false, k), b); nSw++; plSw += b.netPL; }
    }
-   if(nSc + nSw == 0) return "";
+   string acc = (AccDDPct() >= ACC_LOCK_DD_PCT) ? (" | ACC DD " + DoubleToString(AccDDPct(), 0) + "% LOCK") : "";
+   if(nSc + nSw == 0) return acc;
    return " | PARKED SC " + IntegerToString(nSc) + " $" + DoubleToString(plSc, 0) +
-          " SW " + IntegerToString(nSw) + " $" + DoubleToString(plSw, 0);
+          " SW " + IntegerToString(nSw) + " $" + DoubleToString(plSw, 0) +
+          (gSlotPayBank > 0.0 ? " BANK $" + DoubleToString(gSlotPayBank, 0) : "") + acc;
+}
+
+void SaveSlotBankGV() { if(InpPersistStateGV) GlobalVariableSet(CoreGvKey("SLOT_BANK"), gSlotPayBank); }
+
+// v18.45: profit of closed baskets pays the worst losing leg of a parked basket.
+// Pair close: the same lots of the basket's best opposite leg close too, so a 1:1 lock
+// stays balanced. The bank only spends what profitable closes put in (net never below 0).
+void SlotPayLosers()
+{
+   if(SlotParkedCount() == 0)
+   {
+      if(gSlotPayBank != 0.0) { gSlotPayBank = 0.0; SaveSlotBankGV(); }
+      gPayFixTk = 0;
+      return;
+   }
+   if(!IsTerminalTradeAllowed()) return;
+   if(TimeCurrent() - gSlotPayT < 3) return;
+   double stepLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(stepLot <= 0.0) stepLot = 0.01;
+   double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+
+   // 1) finish a pair whose second half did not close
+   if(gPayFixTk != 0)
+   {
+      gSlotPayT = TimeCurrent();
+      if(!PositionSelectByTicket(gPayFixTk) || gPayFixLots < minLot || gPayFixTries >= 20) { gPayFixTk = 0; return; }
+      double v = PositionGetDouble(POSITION_VOLUME);
+      double t = MathMin(gPayFixLots, v), r = 0.0;
+      gPayFixTries++;
+      if(SafeTrimPositionLot(gPayFixMagic, gPayFixTk, v, t, r))
+      {
+         gSlotPayBank = MathMax(0.0, gSlotPayBank + r);
+         gPayFixLots -= t;
+         if(gPayFixLots < stepLot * 0.5) gPayFixTk = 0;
+         SaveSlotBankGV();
+      }
+      return;
+   }
+
+   double cush1 = SlipCushionUsd(1.0);
+   if(gSlotPayBank <= MathMax(1.0, cush1 * minLot * 2.0)) return;
+
+   // 2) worst losing leg (loss per lot) in any parked basket
+   ulong  lTk = 0, lMg = 0;
+   double lPpl = 0.0, lVol = 0.0;
+   int    lType = -1;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      ulong mg = (ulong)PositionGetInteger(POSITION_MAGIC);
+      bool sc = false;
+      int k = MagicSlot(mg, sc);
+      if(k < 0 || k == (sc ? gScAct : gSwAct)) continue;
+      if(!(sc ? gScPark[k].used : gSwPark[k].used)) continue;
+      double vol = PositionGetDouble(POSITION_VOLUME);
+      double pl  = PositionGetDouble(POSITION_PROFIT) + (InpSwapFreeMode ? 0.0 : PositionGetDouble(POSITION_SWAP));
+      if(vol <= 0.0 || pl >= 0.0) continue;
+      double ppl = pl / vol;
+      if(lTk == 0 || ppl < lPpl) { lTk = tk; lMg = mg; lPpl = ppl; lVol = vol; lType = (int)PositionGetInteger(POSITION_TYPE); }
+   }
+   if(lTk == 0) return;
+
+   // 3) best opposite leg of the same basket
+   ulong  oTk = 0;
+   double oPpl = 0.0, oVol = 0.0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != lMg || (int)PositionGetInteger(POSITION_TYPE) == lType) continue;
+      double vol = PositionGetDouble(POSITION_VOLUME);
+      if(vol <= 0.0) continue;
+      double ppl = (PositionGetDouble(POSITION_PROFIT) + (InpSwapFreeMode ? 0.0 : PositionGetDouble(POSITION_SWAP))) / vol;
+      if(oTk == 0 || ppl > oPpl) { oTk = tk; oPpl = ppl; oVol = vol; }
+   }
+
+   double costPerLot = -lPpl - ((oTk != 0) ? oPpl : 0.0) + cush1 * ((oTk != 0) ? 2.0 : 1.0);
+   double x = (costPerLot > 0.0) ? (gSlotPayBank / costPerLot) : lVol;
+   x = MathMin(x, lVol);
+   if(oTk != 0) x = MathMin(x, oVol);
+   x = FloorLotToStep(MathMin(x, MaxOrdLot()));
+   // never leave a leg below the broker's min lot (both legs then close the same lots)
+   if(x < lVol - stepLot * 0.5 && lVol - x < minLot) x = FloorLotToStep(lVol - minLot);
+   if(oTk != 0 && x < oVol - stepLot * 0.5 && oVol - x < minLot) x = FloorLotToStep(oVol - minLot);
+   if(x < minLot) return;
+
+   gSlotPayT = TimeCurrent();
+   double tL = x, rL = 0.0;
+   if(!SafeTrimPositionLot(lMg, lTk, lVol, tL, rL)) return;
+   gSlotPayBank += rL;
+   double rO = 0.0;
+   if(oTk != 0)
+   {
+      double tO = tL;
+      if(SafeTrimPositionLot(lMg, oTk, oVol, tO, rO))
+      {
+         gSlotPayBank += rO;
+         if(tO < tL - stepLot * 0.5) { gPayFixTk = oTk; gPayFixMagic = lMg; gPayFixLots = tL - tO; gPayFixTries = 0; }
+      }
+      else { gPayFixTk = oTk; gPayFixMagic = lMg; gPayFixLots = tL; gPayFixTries = 0; }
+   }
+   gSlotPayBank = MathMax(0.0, gSlotPayBank);
+   SaveSlotBankGV();
+   gStatusText = "PROFIT PAYS PARKED LOSER: " + DoubleToString(tL, 2) + "L closed, net $" + DoubleToString(rL + rO, 2);
+   Print(gStatusText, " | bank left $", DoubleToString(gSlotPayBank, 2));
 }
 
 int OnInit()
@@ -7767,6 +7921,7 @@ int OnInit()
    ReconstructZoneState(gSwing);
    ReconcilePersistedBasketState(gScalp);
    ReconcilePersistedBasketState(gSwing);
+   if(InpPersistStateGV && GlobalVariableCheck(CoreGvKey("SLOT_BANK"))) gSlotPayBank = MathMax(0.0, GlobalVariableGet(CoreGvKey("SLOT_BANK")));
    LoadSlotsGV(true);  // v18.45: parked baskets of earlier runs
    LoadSlotsGV(false);
    ManageParkedSlots(true, 2);
@@ -7912,6 +8067,7 @@ void OnTick()
    // v18.45: parked (hedged / locked) baskets keep their full management
    ManageParkedSlots(true, 0);
    ManageParkedSlots(false, 0);
+   SlotPayLosers(); // v18.45: profit of closed baskets pays parked losers
    // a basket that is now hedged or locked moves to its slot; new trades use a free slot
    SlotParkIfBusy(true);
    SlotParkIfBusy(false);
