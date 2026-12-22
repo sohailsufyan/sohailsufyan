@@ -506,6 +506,7 @@ File: `Experts/StackFlip_HFT_X_v3_00.mq5`
   - time stop: tick trade 90 s / 180 s, M1 trade 3 min / 6 min
   - flip sirf fresh trade pe, aur sirf better score wale arm pe
 - **Pyramid:** trailing chalu ho to har 1.5u pe same lot add, max 5.
+- **Dashboard:** chart pe rangeen panel: ACCOUNT (lot, aaj ka P/L, trades W/L, win %), MARKET (trend, spread, unit, signals), POSITION (side, lot, P/L, mode, line, strategy, status) aur LEARNING table (har strategy ke trades aur score, MUTED laal).
 - **Safety:**
   - orders me 0.5 s gap; broker "too many requests" bole to 30 s ruk jaata hai
   - stop-out guard, margin check, max lot split, filling auto, market band ho to order nahi

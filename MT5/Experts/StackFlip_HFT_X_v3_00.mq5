@@ -152,6 +152,8 @@ long     g_LMute[16];
 string   g_LastPick    = "-";
 long     g_SeenTick    = 0;     // signals seen this run (diagnostics)
 long     g_SeenM1      = 0;
+long     g_Wins        = 0;     // closed baskets this run
+long     g_Losses      = 0;
 long     g_LastCloseMs = 0;
 long     g_LastOrderMs = 0;
 long     g_BusyUntil   = 0;
@@ -841,6 +843,7 @@ void LearnFromClose(double pnl)
    }
    SaveArm(a);
    if(pnl < 0.0) g_LossArmMs[a] = NowMs();
+   if(pnl >= 0.0) g_Wins++; else g_Losses++;
 }
 
 // choose the signal of this tick: best-scoring unmuted arm
@@ -1117,37 +1120,166 @@ void TryEntry(long now)
 }
 
 //+------------------------------------------------------------------+
-//| Panel (chart comment)                                            |
+//| Dashboard (chart objects)                                        |
 //+------------------------------------------------------------------+
+#define DB_X    8
+#define DB_Y    22
+#define DB_W    392
+#define DB_LH   15
+
+string DbName(string k) { return "HFXDB_" + IntegerToString((long)g_Magic) + "_" + k; }
+
+void DbRect(string k, int x, int y, int w, int h, color bg, color border)
+{
+   string n = DbName(k);
+   if(ObjectFind(0, n) < 0)
+   {
+      ObjectCreate(0, n, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, n, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, n, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+      ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(0, n, OBJPROP_ZORDER, 0);
+   }
+   ObjectSetInteger(0, n, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, n, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, n, OBJPROP_XSIZE, w);
+   ObjectSetInteger(0, n, OBJPROP_YSIZE, h);
+   ObjectSetInteger(0, n, OBJPROP_BGCOLOR, bg);
+   ObjectSetInteger(0, n, OBJPROP_BORDER_COLOR, border);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, border);
+}
+
+void DbText(string k, int x, int y, string text, color c, int size = 9, bool bold = false)
+{
+   string n = DbName(k);
+   if(ObjectFind(0, n) < 0)
+   {
+      ObjectCreate(0, n, OBJ_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, n, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(0, n, OBJPROP_ZORDER, 1);
+   }
+   ObjectSetInteger(0, n, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, n, OBJPROP_YDISTANCE, y);
+   ObjectSetString(0, n, OBJPROP_FONT, bold ? "Arial Black" : "Consolas");
+   ObjectSetInteger(0, n, OBJPROP_FONTSIZE, size);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetString(0, n, OBJPROP_TEXT, text);
+}
+
+color PnlColor(double v) { return (v > 0.0) ? clrLime : ((v < 0.0) ? clrTomato : clrSilver); }
+
+// section title with a thin bar; returns the y for the first row under it
+int DbSection(string k, int y, string title)
+{
+   DbText(k, DB_X + 10, y, title, clrGold, 8, true);
+   DbRect(k + "_bar", DB_X + 6, y + 15, DB_W - 12, 1, clrDimGray, clrDimGray);
+   return y + DB_LH + 5;
+}
+
 void UpdatePanel(int count, double lots, double pnl)
 {
    if(MQLInfoInteger(MQL_TESTER) && !MQLInfoInteger(MQL_VISUAL_MODE)) return;
    uint t = GetTickCount();
    if(t - g_LastPanel < 300) return;
    g_LastPanel = t;
+
+   int x = DB_X + 10, x2 = DB_X + 210, y = DB_Y + 6;
+   long nowS = (long)TimeCurrent();
+   bool live = (g_Status != "" && StringFind(g_Status, "STANDBY") < 0 && StringFind(g_Status, "LOCKED") < 0);
+
+   //--- header
+   DbRect("bg", DB_X, DB_Y, DB_W, 30 * DB_LH + 10, clrMidnightBlue, clrDodgerBlue);
+   DbRect("head", DB_X, DB_Y, DB_W, 24, clrDodgerBlue, clrDodgerBlue);
+   DbText("title", x, y - 2, "STACKFLIP HFT X  v3.00", clrWhite, 10, true);
+   DbText("sym", DB_X + DB_W - 120, y - 2, _Symbol, clrGold, 10, true);
+   DbText("dot", DB_X + DB_W - 22, y - 4, "l", live ? clrLime : clrTomato, 12);
+   ObjectSetString(0, DbName("dot"), OBJPROP_FONT, "Wingdings");          // "l" = filled circle
+   y += 26;
+
+   //--- account
+   y = DbSection("s_acc", y, "ACCOUNT");
+   double today = OwnClosedToday() + pnl;
+   long done = g_Wins + g_Losses;
+   DbText("a1", x,  y, StringFormat("Lot     %s", DoubleToString(BaseLot(), 2)), clrWhiteSmoke);
+   DbText("a2", x2, y, "Magic   " + IntegerToString((long)g_Magic), clrSilver);
+   y += DB_LH;
+   DbText("a3", x,  y, "Today   " + DoubleToString(today, 2), PnlColor(today), 9, true);
+   DbText("a4", x2, y, InpMaxDailyDDPct > 0.0 ? StringFormat("Max DD  %.1f%% (used %.1f%%)", InpMaxDailyDDPct, DDUsedPct())
+                                              : "Max DD  off", InpMaxDailyDDPct > 0.0 ? clrWhiteSmoke : clrGray);
+   y += DB_LH;
+   DbText("a5", x,  y, StringFormat("Trades  %s  (W %s / L %s)", IntegerToString(g_Trades), IntegerToString(g_Wins),
+                                    IntegerToString(g_Losses)), clrWhiteSmoke);
+   DbText("a6", x2, y, done > 0 ? StringFormat("Win     %.0f%%", 100.0 * g_Wins / done) : "Win     -",
+          (done > 0 && g_Wins * 2 >= done) ? clrLime : clrSilver);
+   y += DB_LH + 4;
+
+   //--- market
+   y = DbSection("s_mkt", y, "MARKET");
    string tr = (g_Trend > 0) ? "UP" : ((g_Trend < 0) ? "DOWN" : "-");
-   string side = (count > 0) ? ((g_Dir > 0) ? "BUY" : "SELL") : "-";
-   string s = "StackFlip HFT X v3.00  " + _Symbol + "\n";
-   s += StringFormat("Lot %.2f | Magic %s | Max DD %s\n", BaseLot(), IntegerToString((long)g_Magic),
-                     InpMaxDailyDDPct > 0.0 ? StringFormat("%.1f%% (used %.1f%%)", InpMaxDailyDDPct, DDUsedPct()) : "off");
-   s += StringFormat("Trend M5 %s | u tick %s / M1 %s | ticks kept %d\n", tr, DoubleToString(UnitU(), _Digits),
-                     DoubleToString(UnitM1(), _Digits), g_TkCount);
-   s += StringFormat("Basket %s x%d (%.2f lot) | adds %d | %s | P/L %.2f\n", side, count, lots, g_Adds,
-                     g_Phase == 2 ? "TRAILING" : "fresh", pnl);
-   s += StringFormat("Line %s | trades this run %s\n", (g_Line > 0.0) ? DoubleToString(g_Line, _Digits) : "-", IntegerToString(g_Trades));
-   s += StringFormat("Signals seen: tick %s | M1 %s | spread %s\n", IntegerToString(g_SeenTick), IntegerToString(g_SeenM1),
-                     DoubleToString(SpreadPrice(), _Digits));
-   s += "Status: " + g_Status + "\n";
-   s += "Last close: " + g_LastClose + "\n";
-   s += "LEARNING   with-trend (n score)   vs-trend (n score)\n";
+   DbText("m1", x,  y, "Trend M5  " + tr, (g_Trend > 0) ? clrLime : ((g_Trend < 0) ? clrTomato : clrSilver), 9, true);
+   DbText("m2", x2, y, "Spread  " + DoubleToString(SpreadPrice(), _Digits), clrWhiteSmoke);
+   y += DB_LH;
+   DbText("m3", x,  y, "Unit tick " + DoubleToString(UnitU(), _Digits), clrSilver);
+   DbText("m4", x2, y, "Unit M1 " + DoubleToString(UnitM1(), _Digits), clrSilver);
+   y += DB_LH;
+   DbText("m5", x,  y, "Signals tick " + IntegerToString(g_SeenTick), clrAqua);
+   DbText("m6", x2, y, "Signals M1 " + IntegerToString(g_SeenM1), clrAqua);
+   y += DB_LH + 4;
+
+   //--- position
+   y = DbSection("s_pos", y, "POSITION");
+   if(count > 0)
+   {
+      string side = (g_Dir > 0) ? "BUY" : "SELL";
+      DbText("p1", x,  y, StringFormat("%s x%d  %s lot", side, count, DoubleToString(lots, 2)),
+             (g_Dir > 0) ? clrDodgerBlue : clrTomato, 9, true);
+      DbText("p2", x2, y, "P/L  " + DoubleToString(pnl, 2), PnlColor(pnl), 10, true);
+      y += DB_LH;
+      string ph = (g_Phase == 3) ? "PROFIT LOCK" : ((g_Phase == 2) ? "TRAILING" : "FRESH");
+      DbText("p3", x,  y, "Mode  " + ph + StringFormat("  adds %d", g_Adds), (g_Phase >= 2) ? clrLime : clrWhiteSmoke);
+      DbText("p4", x2, y, "Line  " + ((g_Line > 0.0) ? DoubleToString(g_Line, _Digits) : "-"), clrSilver);
+      y += DB_LH;
+      DbText("p5", x,  y, "Strategy  " + ArmName(g_Arm), clrGold);
+      DbText("p6", x2, y, " ", clrSilver);
+   }
+   else
+   {
+      DbText("p1", x,  y, "FLAT", clrSilver, 9, true);
+      DbText("p2", x2, y, " ", clrSilver);
+      y += DB_LH;
+      DbText("p3", x,  y, " ", clrSilver);
+      DbText("p4", x2, y, " ", clrSilver);
+      y += DB_LH;
+      DbText("p5", x,  y, "Last pick  " + g_LastPick, clrGray);
+      DbText("p6", x2, y, " ", clrSilver);
+   }
+   y += DB_LH;
+   DbText("st", x, y, "Status: " + StringSubstr(g_Status, 0, 52), clrYellow);
+   y += DB_LH;
+   DbText("lc", x, y, "Last close: " + StringSubstr(g_LastClose, 0, 48), clrSilver);
+   y += DB_LH + 4;
+
+   //--- learning
+   y = DbSection("s_lrn", y, "LEARNING  (trades / score)");
+   DbText("lh", x, y, "Strategy      with trend      vs trend", clrGray, 8);
+   y += DB_LH;
    for(int st = 0; st < NSTRAT; st++)
    {
       int aw = st * 2, av = st * 2 + 1;
-      s += StringFormat("%-10s %4.0f %+5.2f%s   %4.0f %+5.2f%s\n", StratName(st),
-                        g_LN[aw], g_LR[aw], (g_LMute[aw] > (long)TimeCurrent()) ? " MUTED" : "      ",
-                        g_LN[av], g_LR[av], (g_LMute[av] > (long)TimeCurrent()) ? " MUTED" : "");
+      bool mw = g_LMute[aw] > nowS, mv = g_LMute[av] > nowS;
+      string k = IntegerToString(st);
+      DbText("ln" + k, x, y, StratName(st), clrWhiteSmoke);
+      DbText("lw" + k, x + 112, y, mw ? StringFormat("%3.0f  MUTED", g_LN[aw]) : StringFormat("%3.0f  %+5.2f", g_LN[aw], g_LR[aw]),
+             mw ? clrFireBrick : (g_LN[aw] > 0.0 ? PnlColor(g_LR[aw]) : clrGray));
+      DbText("lv" + k, x + 230, y, mv ? StringFormat("%3.0f  MUTED", g_LN[av]) : StringFormat("%3.0f  %+5.2f", g_LN[av], g_LR[av]),
+             mv ? clrFireBrick : (g_LN[av] > 0.0 ? PnlColor(g_LR[av]) : clrGray));
+      y += DB_LH;
    }
-   Comment(s);
+   ObjectSetInteger(0, DbName("bg"), OBJPROP_YSIZE, y - DB_Y + 6);
+   ChartRedraw(0);
 }
 
 //+------------------------------------------------------------------+
@@ -1211,6 +1343,7 @@ void OnDeinit(const int reason)
       GlobalVariableDel(GVKey("owner"));
       GlobalVariableDel(GVKey("hb"));
    }
+   ObjectsDeleteAll(0, "HFXDB_" + IntegerToString((long)g_Magic) + "_");
    Comment("");
 }
 
