@@ -69,6 +69,14 @@
 //|           hedge; an HP signal its way turns DCA back on.          |
 //|           Faster unlock: step 1 on an M5 turn (M1 too when HMM is |
 //|           TREND), step 2 on M5                                    |
+//|           HP probability: each closed HP trade (win = profit with |
+//|           no DCA/hedge/lock) updates a learned chance per engine  |
+//|           and trend/range; after 10 HP trades the HP lot follows  |
+//|           it (2x at 45% or less, full lot at 75% or more).        |
+//|           HP split entry: 60% at once, 40% on a 0.3 ATR pullback  |
+//|           or at market after 5 min.                               |
+//|           Intermarket vote: gold DXY (else EURUSD), BTC ETHUSD    |
+//|           (else Nasdaq); joins a side that already has a setup.   |
 //|           (was M15); a fresh HP signal the other way banks the    |
 //|           whole winning side at once.                             |
 //|           candle -> entry on 50% pullback; failed breakout never |
@@ -523,7 +531,7 @@ struct SlotCtx
    bool        strong; double peakPx;
    int         entSes, entReg, entBia, entSesStr;
    double      entRoom, lastTrl;
-   bool        hp, liqDone, wasLock;
+   bool        hp, liqDone, wasLock, rcv;
    int         rideDir; datetime rideOff;
    datetime    pplLastT, pplDcaHold;
 };
@@ -539,6 +547,26 @@ ulong       gPayFixTk = 0, gPayFixMagic = 0; // second half of a pair close stil
 double      gPayFixLots = 0.0;
 int         gPayFixTries = 0;
 datetime    gHpSigTimeB = 0, gHpSigTimeS = 0; // v18.45: last high-probability BUY / SELL signal (either engine)
+// v18.46 A: HP probability learned from the EA's own HP trades (win = profit with no DCA / hedge / lock)
+const double HPP_PRIOR_W   = 3.0;   // prior: 3 wins out of 5 (60%) until real trades come in
+const double HPP_PRIOR_N   = 5.0;
+const double HPP_DECAY     = 0.97;  // older trades count less (about the last 30 trades)
+const double HPP_MIN_N     = 10.0;  // below this many HP trades the full HP lot is used
+const double HPP_P_LO      = 0.45;  // at or below this chance: HP lot = floor
+const double HPP_P_HI      = 0.75;  // at or above this chance: full InpHighProbLotMult
+const double HPP_LOT_FLOOR = 2.0;   // lowest HP lot multiplier
+double      gHppW[4], gHppN[4];     // 0 scalp range, 1 scalp trend, 2 swing range, 3 swing trend
+// v18.46 B: HP entry 60% now, 40% on a 0.3 ATR pullback (or at market after 5 minutes)
+const double HPB_NOW_FRAC  = 0.60;
+const double HPB_PULL_ATR  = 0.30;
+const int    HPB_WAIT_SEC  = 300;
+int         gPbDir[2];               // 0 scalp, 1 swing
+double      gPbLot[2], gPbPx[2];
+datetime    gPbExp[2];
+// v18.46 C: intermarket vote (gold: DXY, else EURUSD; BTC: ETHUSD, else Nasdaq)
+string      gImSym = "", gImName = "";
+int         gImSign = 0, gImDir = 0;
+datetime    gImCalcT = 0;
 
 //--- 5 Quant Equations State ---
 double      gKalmanPrice        = 0.0;
@@ -766,6 +794,7 @@ int      gEqgN = 0;
 bool     gEqgWasOn = false;
 string   gNotifyLast = "";
 bool     gScWasLock = false, gSwWasLock = false;  // basket reached the freeze lock (equity guard)
+bool     gScRcv = false, gSwRcv = false;          // v18.46: basket opened a DCA / hedge leg (HP record)
 datetime gPplDcaHold[2];                          // no DCA until this time after a part-mode pay
 datetime gNotifyLastT = 0;
 
@@ -788,6 +817,7 @@ void   UpdatePanel(bool force = false);
 string SlotSummary(); // v18.45
 bool   SlotParkNow(bool sc, string why); // v18.45
 void   SaveSlotBankGV(); // v18.45
+void   HppRecord(bool sc, int entReg, bool win); // v18.46
 void   DrawSignalArrow(string tag, int dir, double price);
 double CalcFastAtr(ENUM_TIMEFRAMES tf, int period);
 int    StrongTrendDir();
@@ -1694,6 +1724,8 @@ void SaveCoreStateGV()
    GlobalVariableSet(CoreGvKey("SC_EBIA"),     (double)gScEntBia);
    GlobalVariableSet(CoreGvKey("SW_EBIA"),     (double)gSwEntBia);
    GlobalVariableSet(CoreGvKey("SW_WLK"),      gSwWasLock ? 1.0 : 0.0);
+   GlobalVariableSet(CoreGvKey("SC_RCV"),      gScRcv ? 1.0 : 0.0);
+   GlobalVariableSet(CoreGvKey("SW_RCV"),      gSwRcv ? 1.0 : 0.0);
 }
 
 void LoadCoreStateGV()
@@ -1747,6 +1779,8 @@ void LoadCoreStateGV()
    if(GlobalVariableCheck(CoreGvKey("SC_EBIA")))   gScEntBia = (int)MathRound(GlobalVariableGet(CoreGvKey("SC_EBIA")));
    if(GlobalVariableCheck(CoreGvKey("SW_EBIA")))   gSwEntBia = (int)MathRound(GlobalVariableGet(CoreGvKey("SW_EBIA")));
    if(GlobalVariableCheck(CoreGvKey("SW_WLK")))    gSwWasLock = (GlobalVariableGet(CoreGvKey("SW_WLK")) > 0.5);
+   if(GlobalVariableCheck(CoreGvKey("SC_RCV")))    gScRcv = (GlobalVariableGet(CoreGvKey("SC_RCV")) > 0.5);
+   if(GlobalVariableCheck(CoreGvKey("SW_RCV")))    gSwRcv = (GlobalVariableGet(CoreGvKey("SW_RCV")) > 0.5);
    // v18.36: restore armed trail peaks (an empty basket is reset on the first tick)
    if(GlobalVariableCheck(CoreGvKey("SC_PKPL")) && GlobalVariableGet(CoreGvKey("SC_PKPL")) > 0.0)
    { gScalp.trailArmed = true; gScalp.peakProfit = GlobalVariableGet(CoreGvKey("SC_PKPL")); }
@@ -2971,6 +3005,11 @@ void CloseBasketSafe(BasketState &st, string reason)
    RecordTagOutcome(st.entryTag, realizedPL + partBk);
    LrnRecordCtx(st.isScalp, st.entryTag, realizedPL + partBk); // v18.42
    EqgRecord(realizedPL + partBk, st.isScalp ? gScWasLock : gSwWasLock); // v18.43
+   // v18.46 A: HP record (manual closes and the promo hand-over do not count)
+   if((st.isScalp ? gScHp : gSwHp) && StringFind(reason, "MANUAL") < 0 && StringFind(reason, "PROMO") < 0)
+      HppRecord(st.isScalp, st.isScalp ? gScEntReg : gSwEntReg,
+                (realizedPL + partBk) > 0.0 && !(st.isScalp ? gScRcv : gSwRcv) && !(st.isScalp ? gScWasLock : gSwWasLock));
+   if(st.isScalp) gScRcv = false; else gSwRcv = false;
    if(st.isScalp) gScWasLock = false; else gSwWasLock = false;
    if(st.isScalp) gScPartBooked = 0.0; else gSwPartBooked = 0.0;
 
@@ -4125,6 +4164,7 @@ bool TryPromoHandover(BasketState &st, const BasketInfo &b)
    int    dir  = (b.buyLots > 0.0) ? 1 : -1;
    double lots = (dir > 0) ? b.buyLots : b.sellLots;
    bool promoHp = gScHp; // v18.45: an HP scalp handed to swing keeps the HP exit
+   bool promoRcv = gScRcv || gScWasLock; // v18.46: and its recovery history (HP record)
    if(!SideAllowed(dir) || MxBlocksEntry(dir)) return false;
    if(b.netPL < MathMax(InpScalpMinProfitUsd * 1.6, 2.0 * SlipCushionUsd(lots))) return false;
    BasketInfo sw;
@@ -4165,6 +4205,7 @@ bool TryPromoHandover(BasketState &st, const BasketInfo &b)
    {
       gSwing.entryTag      = "PR_" + tag;
       gSwHp                = promoHp;
+      gSwRcv               = promoRcv;
       LrnMarkEntry(false, "PR_" + tag, dir, false);
       gSwing.lastEntryTime = TimeCurrent();
       gSwingPeakPx         = 0.0;
@@ -4186,6 +4227,241 @@ void NoteHpSignal(int dir)
    if(dir > 0) { if(now == gHpSigTimeB) return; gHpSigTimeB = now; }
    else        { if(now == gHpSigTimeS) return; gHpSigTimeS = now; }
    if(InpPersistStateGV) GlobalVariableSet(CoreGvKey(dir > 0 ? "HPS_B" : "HPS_S"), (double)now);
+}
+
+//+------------------------------------------------------------------+
+//| v18.46 A: HP PROBABILITY. Every closed HP trade is a win (profit  |
+//| with no DCA, hedge or lock) or a loss (needed recovery). Kept per |
+//| engine and trend / range. The HP lot follows the learned chance.  |
+//+------------------------------------------------------------------+
+int HppIdx(bool sc, bool trend) { return (sc ? 0 : 2) + (trend ? 1 : 0); }
+
+void SaveHppGV()
+{
+   if(!InpPersistStateGV) return;
+   for(int i = 0; i < 4; i++)
+   {
+      GlobalVariableSet(CoreGvKey("HPP_W" + IntegerToString(i)), gHppW[i]);
+      GlobalVariableSet(CoreGvKey("HPP_N" + IntegerToString(i)), gHppN[i]);
+   }
+}
+
+void LoadHppGV()
+{
+   for(int i = 0; i < 4; i++)
+   {
+      gHppW[i] = 0.0; gHppN[i] = 0.0;
+      if(!InpPersistStateGV) continue;
+      if(GlobalVariableCheck(CoreGvKey("HPP_W" + IntegerToString(i)))) gHppW[i] = MathMax(0.0, GlobalVariableGet(CoreGvKey("HPP_W" + IntegerToString(i))));
+      if(GlobalVariableCheck(CoreGvKey("HPP_N" + IntegerToString(i)))) gHppN[i] = MathMax(0.0, GlobalVariableGet(CoreGvKey("HPP_N" + IntegerToString(i))));
+   }
+}
+
+void HppRecord(bool sc, int entReg, bool win)
+{
+   int i = HppIdx(sc, entReg == 3); // LrnRegIdx(): 3 = trend at entry
+   gHppN[i] = gHppN[i] * HPP_DECAY + 1.0;
+   gHppW[i] = MathMin(gHppN[i], gHppW[i] * HPP_DECAY + (win ? 1.0 : 0.0));
+   SaveHppGV();
+}
+
+// chance (0..1) that an HP trade of this engine in the current market ends in profit without recovery
+double HpProb(bool sc)
+{
+   int i = HppIdx(sc, gHmmState == HMM_TRENDING);
+   return (gHppW[i] + HPP_PRIOR_W) / (gHppN[i] + HPP_PRIOR_N);
+}
+
+// HP lot multiplier: full InpHighProbLotMult until 10 HP trades are known, then it follows the chance
+double HpLotMult(bool sc)
+{
+   if(InpHighProbLotMult <= 1.0) return 1.0;
+   int i = HppIdx(sc, gHmmState == HMM_TRENDING);
+   if(gHppN[i] < HPP_MIN_N) return InpHighProbLotMult;
+   double f  = MathMax(0.0, MathMin(1.0, (HpProb(sc) - HPP_P_LO) / (HPP_P_HI - HPP_P_LO)));
+   double lo = MathMin(HPP_LOT_FLOOR, InpHighProbLotMult);
+   return lo + (InpHighProbLotMult - lo) * f;
+}
+
+string HpProbText(bool sc)
+{
+   int i = HppIdx(sc, gHmmState == HMM_TRENDING);
+   return DoubleToString(HpProb(sc) * 100.0, 0) + "%(" + IntegerToString((int)MathRound(gHppN[i])) + ")";
+}
+
+//+------------------------------------------------------------------+
+//| v18.46 B: HP SPLIT ENTRY. 60% of the HP lot goes in at once, the  |
+//| rest on a 0.3 ATR pullback, or at market after 5 minutes. Dropped |
+//| if the basket closes, gets hedged or locked first.                |
+//+------------------------------------------------------------------+
+void SavePbGV(int i)
+{
+   if(!InpPersistStateGV) return;
+   string k = "PB" + IntegerToString(i);
+   GlobalVariableSet(CoreGvKey(k + "D"), (double)gPbDir[i]);
+   GlobalVariableSet(CoreGvKey(k + "L"), gPbLot[i]);
+   GlobalVariableSet(CoreGvKey(k + "P"), gPbPx[i]);
+   GlobalVariableSet(CoreGvKey(k + "E"), (double)gPbExp[i]);
+}
+
+void LoadPbGV()
+{
+   for(int i = 0; i < 2; i++)
+   {
+      gPbDir[i] = 0; gPbLot[i] = 0.0; gPbPx[i] = 0.0; gPbExp[i] = 0;
+      if(!InpPersistStateGV) continue;
+      string k = "PB" + IntegerToString(i);
+      if(GlobalVariableCheck(CoreGvKey(k + "D"))) gPbDir[i] = (int)MathRound(GlobalVariableGet(CoreGvKey(k + "D")));
+      if(GlobalVariableCheck(CoreGvKey(k + "L"))) gPbLot[i] = GlobalVariableGet(CoreGvKey(k + "L"));
+      if(GlobalVariableCheck(CoreGvKey(k + "P"))) gPbPx[i]  = GlobalVariableGet(CoreGvKey(k + "P"));
+      if(GlobalVariableCheck(CoreGvKey(k + "E"))) gPbExp[i] = (datetime)GlobalVariableGet(CoreGvKey(k + "E"));
+      if(gPbDir[i] == 0 || gPbLot[i] <= 0.0) { gPbDir[i] = 0; gPbLot[i] = 0.0; }
+   }
+}
+
+void HpPbClear(int i)
+{
+   if(gPbLot[i] <= 0.0 && gPbDir[i] == 0) return;
+   gPbDir[i] = 0; gPbLot[i] = 0.0; gPbPx[i] = 0.0; gPbExp[i] = 0;
+   SavePbGV(i);
+}
+
+// splits the HP lot: returns the lot to send now, keeps the rest for the pullback
+double HpPbSplit(double lot, double &restLot)
+{
+   restLot = 0.0;
+   double minLot  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double stepLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(stepLot <= 0.0) stepLot = 0.01;
+   if(minLot  <= 0.0) minLot  = stepLot;
+   double nowLot = MathFloor((lot * HPB_NOW_FRAC + 1e-10) / stepLot) * stepLot;
+   double rest   = MathFloor((lot - nowLot + 1e-10) / stepLot) * stepLot;
+   if(nowLot < minLot || rest < minLot) return lot;  // too small to split: all at once
+   restLot = NormalizeDouble(rest, GetLotDigits());
+   return NormalizeDouble(nowLot, GetLotDigits());
+}
+
+void HpPbArm(bool sc, int dir, double restLot)
+{
+   int i = sc ? 0 : 1;
+   double atr = sc ? CalcFastAtr(PERIOD_M5, 14) : GetAtrM15();
+   if(restLot <= 0.0 || dir == 0) { HpPbClear(i); return; }
+   double px = (dir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   gPbDir[i] = dir;
+   gPbLot[i] = restLot;
+   gPbPx[i]  = (atr > 0.0) ? ((dir > 0) ? px - HPB_PULL_ATR * atr : px + HPB_PULL_ATR * atr) : px;
+   gPbExp[i] = TimeCurrent() + HPB_WAIT_SEC;
+   SavePbGV(i);
+}
+
+void HpPbRun(BasketState &st)
+{
+   int i = st.isScalp ? 0 : 1;
+   if(gPbLot[i] <= 0.0 || gPbDir[i] == 0) return;
+   BasketInfo b;
+   GetBasketInfo(st.magic, b);
+   int bd = (b.buyLots > 0.0 && b.sellLots <= 0.0) ? 1 : ((b.sellLots > 0.0 && b.buyLots <= 0.0) ? -1 : 0);
+   bool isHp = st.isScalp ? gScHp : gSwHp;
+   if(b.totalCount <= 0 || bd != gPbDir[i] || !isHp || IsBasketFreezeLocked(st) || GetBasketRelockPrice(st) > 0.0 ||
+      TimeCurrent() > gPbExp[i] + 600)
+   { HpPbClear(i); return; }
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   bool hit  = (gPbDir[i] > 0) ? (ask <= gPbPx[i]) : (bid >= gPbPx[i]);
+   bool late = (TimeCurrent() >= gPbExp[i]);
+   if(!hit && !late) return;
+   if((TimeCurrent() - gLastOrderFailTime) < 10 || gTradingPaused || !IsTradeExecutionAllowed()) return;
+   double lot = gPbLot[i];
+   ENUM_ORDER_TYPE t = (gPbDir[i] > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   if(!HasEnoughMargin(t, MathMin(lot, MaxOrdLot())) || !CanAddExposure(st.magic, lot)) { NoteBlock("HP REST LEG: MARGIN"); HpPbClear(i); return; }
+   trade.SetExpertMagicNumber(st.magic);
+   SetAutoFilling(_Symbol);
+   double got = SendSplitMarket(gPbDir[i], lot, st.tag + "_HPPB_" + (gPbDir[i] > 0 ? "B" : "S"));
+   gBasketCacheValid = false;
+   if(got <= 0.0) { gLastOrderFailTime = TimeCurrent(); return; }
+   st.statusText = (hit ? "HP PULLBACK LEG " : "HP REST LEG (5 MIN) ") + DoubleToString(got, 2) + "L";
+   gStatusText   = "[" + st.tag + "] " + st.statusText;
+   HpPbClear(i);
+}
+
+//+------------------------------------------------------------------+
+//| v18.46 C: INTERMARKET VOTE. Gold: DXY falling = gold BUY vote     |
+//| (EURUSD rising if the broker has no DXY). BTC: ETHUSD, else the   |
+//| Nasdaq. M15 close and EMA21 slope agree. Only a vote: it joins a  |
+//| side that already has a setup, never opens or blocks a trade.     |
+//+------------------------------------------------------------------+
+double ImEma(string sym, ENUM_TIMEFRAMES tf, int period, int shift)
+{
+   int bars = iBars(sym, tf);
+   int lookback = MathMin(bars - 1, shift + period * 3);
+   if(lookback <= shift + 2) return 0.0;
+   double k = 2.0 / (double)(period + 1);
+   double ema = iClose(sym, tf, lookback);
+   if(ema <= 0.0) return 0.0;
+   for(int i = lookback - 1; i >= shift; i--)
+   {
+      double c = iClose(sym, tf, i);
+      if(c > 0.0) ema = c * k + ema * (1.0 - k);
+   }
+   return ema;
+}
+
+bool ImTry(string base, string pre, string suf, int sign, string name)
+{
+   string cand[3];
+   cand[0] = pre + base + suf; cand[1] = base + suf; cand[2] = base;
+   for(int j = 0; j < 3; j++)
+   {
+      bool custom = false;
+      if(cand[j] == "" || cand[j] == _Symbol) continue;
+      if(!SymbolExist(cand[j], custom)) continue;
+      if(!SymbolSelect(cand[j], true)) continue;
+      gImSym = cand[j]; gImSign = sign; gImName = name;
+      return true;
+   }
+   return false;
+}
+
+void ImInit()
+{
+   gImSym = ""; gImName = ""; gImSign = 0; gImDir = 0; gImCalcT = 0;
+   string up = _Symbol;
+   StringToUpper(up);
+   string key = gIsGold ? "XAUUSD" : (gIsCrypto ? "BTCUSD" : "");
+   if(key == "") return;
+   int pos = StringFind(up, key);
+   string pre = (pos > 0) ? StringSubstr(_Symbol, 0, pos) : "";
+   string suf = (pos >= 0) ? StringSubstr(_Symbol, pos + StringLen(key)) : "";
+   if(gIsGold)
+   {
+      if(ImTry("DXY", pre, suf, -1, "DXY") || ImTry("USDX", pre, suf, -1, "DXY") || ImTry("DX", pre, suf, -1, "DXY") ||
+         ImTry("USDIDX", pre, suf, -1, "DXY") || ImTry("USDINDEX", pre, suf, -1, "DXY") || ImTry("DXY.cash", "", "", -1, "DXY")) return;
+      ImTry("EURUSD", pre, suf, 1, "EURUSD");
+   }
+   else
+   {
+      if(ImTry("ETHUSD", pre, suf, 1, "ETH") || ImTry("ETHUSDT", pre, suf, 1, "ETH")) return;
+      if(ImTry("NAS100", pre, suf, 1, "NAS") || ImTry("USTEC", pre, suf, 1, "NAS") || ImTry("US100", pre, suf, 1, "NAS") ||
+         ImTry("NDX100", pre, suf, 1, "NAS") || ImTry("NAS100.cash", "", "", 1, "NAS")) return;
+   }
+}
+
+void ImUpdate()
+{
+   if(gImSym == "" || TimeCurrent() - gImCalcT < 30) return;
+   gImCalcT = TimeCurrent();
+   double c1 = iClose(gImSym, PERIOD_M15, 1);
+   double e1 = ImEma(gImSym, PERIOD_M15, 21, 1);
+   double e4 = ImEma(gImSym, PERIOD_M15, 21, 4);
+   int d = 0;
+   if(c1 > 0.0 && e1 > 0.0 && e4 > 0.0)
+      d = (c1 > e1 && e1 > e4) ? 1 : ((c1 < e1 && e1 < e4) ? -1 : 0);
+   gImDir = d * gImSign;
+}
+
+string ImText()
+{
+   if(gImSym == "") return "IM none";
+   return "IM " + gImName + ((gImDir > 0) ? " BUY+" : ((gImDir < 0) ? " SELL+" : " FLAT"));
 }
 
 // v18.45: the latest high-probability signal since the basket opened points against it
@@ -4396,7 +4672,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
       (TimeCurrent() - gLastOrderFailTime) >= 10 && !gTradingPaused && !gDayProfitLocked && IsTradeExecutionAllowed())
    {
       int    hd     = (b.buyLots > 0.0) ? 1 : -1;
-      double addLot = NormalizeLot(CalcBaseLot(st.isScalp) * InpHighProbLotMult * HP_ADD_LOT_FRAC, false);
+      double addLot = NormalizeLot(CalcBaseLot(st.isScalp) * HpLotMult(st.isScalp) * HP_ADD_LOT_FRAC, false); // v18.46
       double done   = HpAddLots(st.magic);
       int    adds   = (addLot > 0.0) ? (int)MathRound(done / addLot) : 0;
       double hAtr   = st.isScalp ? CalcFastAtr(PERIOD_M5, 14) : GetAtrM15();
@@ -4856,7 +5132,7 @@ void ManageSmartRecovery(BasketState &st)
       if(InpUseSmartMarti) mult = SmartMartiMult(st, b, wantDir, mStr); // v18.35
       martiTag = " x" + DoubleToString(mult, 2) + (InpUseSmartMarti ? " str " + DoubleToString(mStr, 2) : "");
       double refLot = b.lastLot;
-      if((st.isScalp ? gScHp : gSwHp) && b.totalCount <= 1)       // v18.42: 5x first leg -> DCA from base lot
+      if((st.isScalp ? gScHp : gSwHp) && !(st.isScalp ? gScRcv : gSwRcv)) // v18.42, v18.46: HP legs -> first DCA from base lot
          refLot = MathMin(b.lastLot, CalcBaseLot(st.isScalp));
       nextLot = NormalizeLot(refLot * mult, false);
       if(InpUseSmartMarti && InpMartiMaxLegX > 0.0)
@@ -4892,6 +5168,7 @@ void ManageSmartRecovery(BasketState &st)
    {
       gBasketCacheValid   = false;
       st.lastRecoveryTime = TimeCurrent();
+      if(st.isScalp) gScRcv = true; else gSwRcv = true; // v18.46: HP record (needed recovery)
       ResetTrailPeaks(st);
       // Shift zone boundary after DCA so Hedge doesn't prematurely fire on top of DCA
       if(!isHedge)
@@ -5817,6 +6094,7 @@ void ExecuteScalpEntry()
       if(tB == "") tB = gSmcSwTagB;
       if(tS == "") tS = gSmcSwTagS;
    }
+   if(gImDir > 0 && vB > 0) vB++; else if(gImDir < 0 && vS > 0) vS++; // v18.46 C: intermarket vote
    // v18.43: with a D1/3D/W1 bias, setups against it do not vote (they cannot block a with-bias trade)
    if(ActiveBias() > 0) { vS = 0; tS = ""; } else if(ActiveBias() < 0) { vB = 0; tB = ""; }
    if(gSideMode > 0) { vS = 0; tS = ""; } else if(gSideMode < 0) { vB = 0; tB = ""; } // v18.43 panel side switch
@@ -5888,7 +6166,7 @@ void ExecuteScalpEntry()
       bool oneSd = (b.buyLots <= 0.0 || b.sellLots <= 0.0);
       if(oneSd && dir == ((b.buyLots > 0.0) ? 1 : -1))
       {
-         if(hp && hpAddOk && SendHpAdd(gScalp, b, dir, tag, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * InpHighProbLotMult * SesLotMult() * EqgLotMult()), hpCount)) return; // v18.45
+         if(hp && hpAddOk && SendHpAdd(gScalp, b, dir, tag, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * HpLotMult(true) * SesLotMult() * EqgLotMult()), hpCount)) return; // v18.45
          if(sigAddOk) { SendSignalAdd(gScalp, b, dir, tag, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * SesLotMult() * EqgLotMult())); return; }
       }
       // v18.45: HP signal against the basket, or with a losing / hedged basket -> park it (full management
@@ -5896,13 +6174,13 @@ void ExecuteScalpEntry()
       if(!hp || !HpNewSlotOk(gScalp, b, dir)) return;
       ENUM_ORDER_TYPE nType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
       if(!SideAllowed(dir)) { NoteBlock("SIDE OFF (" + SideName() + ")"); return; }
-      if(!HasEnoughMargin(nType, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * InpHighProbLotMult * SesLotMult() * EqgLotMult()))) { NoteBlock("SCALP HP NEW SLOT: MARGIN"); return; }
+      if(!HasEnoughMargin(nType, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * HpLotMult(true) * SesLotMult() * EqgLotMult()))) { NoteBlock("SCALP HP NEW SLOT: MARGIN"); return; }
       if(!SlotParkNow(true, "HP " + (dir > 0 ? "BUY" : "SELL") + " signal")) { NoteBlock("SCALP HP: NO FREE SLOT"); return; }
       GetBasketInfo(gScalp.magic, b);
       addMode = false; // the fresh HP entry below goes into the new slot
    }
    double baseLot = CalcBaseLot(true);
-   double lot = ScaleLot(baseLot, LrnLotFactor(tag, dir) * (hp ? InpHighProbLotMult : 1.0) * SesLotMult() * EqgLotMult()); // v18.42, v18.43
+   double lot = ScaleLot(baseLot, LrnLotFactor(tag, dir) * (hp ? HpLotMult(true) : 1.0) * SesLotMult() * EqgLotMult()); // v18.42, v18.43, v18.46 A
    // v18.29: skip the scalp when the spread alone would eat too much of the profit target
    double spreadCost = (ask - bid) * MoneyPerPriceUnit(baseLot);
    if(SCALP_SPREAD_MAX_SHARE > 0.0 && spreadCost > InpScalpMinProfitUsd * SCALP_SPREAD_MAX_SHARE) // v18.43: 0 = off
@@ -5918,12 +6196,14 @@ void ExecuteScalpEntry()
       if(lot > baseLot && HasEnoughMargin(oType, baseLot) && CanAddExposure(gScalp.magic, baseLot)) { lot = baseLot; hp = false; }
       else { NoteBlock("SCALP LOT/MARGIN CAP"); return; }
    }
-   gHpText = (hp ? "HIGH PROB x" + DoubleToString(InpHighProbLotMult, 1) + " " : "") + tag + " " + IntegerToString(hpCount) + " setups";
+   gHpText = (hp ? "HIGH PROB x" + DoubleToString(HpLotMult(true), 1) + " P" + HpProbText(true) + " " : "") + tag + " " + IntegerToString(hpCount) + " setups";
 
    if(!SideAllowed(dir)) { NoteBlock("SIDE OFF (" + SideName() + ")"); return; } // v18.43 panel
    trade.SetExpertMagicNumber(gScalp.magic);
    SetAutoFilling(_Symbol);
    string cmt = "SCALP_" + tag + (dir > 0 ? "_B" : "_S") + (hp ? "_HP" : "");
+   double pbRest = 0.0;
+   if(hp) lot = HpPbSplit(lot, pbRest); // v18.46 B: 60% now, 40% on the pullback
    double gotLot = SendSplitMarket(dir, lot, cmt); // v18.44: big lot -> several orders
    bool ok = (gotLot > 0.0);
    if(ok) lot = gotLot;
@@ -5933,11 +6213,14 @@ void ExecuteScalpEntry()
       gScalp.entryTag      = tag;
       MarkTagEntry(tag); // v18.39
       gScHp = hp;
+      gScRcv = false; // v18.46
+      if(hp && pbRest > 0.0) HpPbArm(true, dir, pbRest); else HpPbClear(0); // v18.46 B
       LrnMarkEntry(true, tag, dir); // v18.42
       SmcOnEntry(tag);
       gScalp.lastEntryTime = TimeCurrent();
       gScalp.statusText    = (hp ? "OPEN HP " : "OPEN ") + tag + " (" + IntegerToString(hpCount) + ")";
-      if(hp) EaNotify("HIGH PROB SCALP " + cmt + " " + DoubleToString(lot, 2) + "L (" + IntegerToString(hpCount) + " setups)"); // v18.43
+      if(hp) EaNotify("HIGH PROB SCALP " + cmt + " " + DoubleToString(lot, 2) + "L" + (pbRest > 0.0 ? " +" + DoubleToString(pbRest, 2) + "L on pullback" : "") +
+                      " (" + IntegerToString(hpCount) + " setups, P" + HpProbText(true) + ")"); // v18.43, v18.46
       gScalpBrkLevel = bbEntry ? gBbLevel : 0.0; // v18.33
       gScalpBrkDir   = bbEntry ? gBbDir : 0;
       if(bbEntry) BbClear();
@@ -5994,6 +6277,7 @@ void ExecuteSwingEntry()
       if(tB == "") tB = gSmcScTagB;
       if(tS == "") tS = gSmcScTagS;
    }
+   if(gImDir > 0 && vB > 0) vB++; else if(gImDir < 0 && vS > 0) vS++; // v18.46 C: intermarket vote
    if(ActiveBias() > 0) { vS = 0; tS = ""; } else if(ActiveBias() < 0) { vB = 0; tB = ""; } // v18.43
    if(gSideMode > 0) { vS = 0; tS = ""; } else if(gSideMode < 0) { vB = 0; tB = ""; } // v18.43 panel side switch
    if(gSideMode != 0 && ActiveBias() == -gSideMode)
@@ -6029,7 +6313,7 @@ void ExecuteSwingEntry()
       bool oneSd = (b.buyLots <= 0.0 || b.sellLots <= 0.0);
       if(oneSd && dir == ((b.buyLots > 0.0) ? 1 : -1))
       {
-         if(hp && hpAddOk && SendHpAdd(gSwing, b, dir, tag, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * InpHighProbLotMult * EqgLotMult()), hpCount)) return; // v18.45
+         if(hp && hpAddOk && SendHpAdd(gSwing, b, dir, tag, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * HpLotMult(false) * EqgLotMult()), hpCount)) return; // v18.45
          if(sigAddOk) { SendSignalAdd(gSwing, b, dir, tag, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * EqgLotMult())); return; }
       }
       // v18.45: HP signal against the basket, or with a losing / hedged basket -> park it (full management
@@ -6037,25 +6321,27 @@ void ExecuteSwingEntry()
       if(!hp || !HpNewSlotOk(gSwing, b, dir)) return;
       ENUM_ORDER_TYPE nType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
       if(!SideAllowed(dir)) { NoteBlock("SIDE OFF (" + SideName() + ")"); return; }
-      if(!HasEnoughMargin(nType, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * InpHighProbLotMult * EqgLotMult()))) { NoteBlock("SWING HP NEW SLOT: MARGIN"); return; }
+      if(!HasEnoughMargin(nType, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * HpLotMult(false) * EqgLotMult()))) { NoteBlock("SWING HP NEW SLOT: MARGIN"); return; }
       if(!SlotParkNow(false, "HP " + (dir > 0 ? "BUY" : "SELL") + " signal")) { NoteBlock("SWING HP: NO FREE SLOT"); return; }
       GetBasketInfo(gSwing.magic, b);
       addMode = false; // the fresh HP entry below goes into the new slot
    }
    double baseLot = CalcBaseLot(false);
-   double lot = ScaleLot(baseLot, LrnLotFactor(tag, dir) * (hp ? InpHighProbLotMult : 1.0) * EqgLotMult()); // v18.42, v18.43
+   double lot = ScaleLot(baseLot, LrnLotFactor(tag, dir) * (hp ? HpLotMult(false) : 1.0) * EqgLotMult()); // v18.42, v18.43, v18.46 A
    ENUM_ORDER_TYPE oType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    if(!HasEnoughMargin(oType, lot) || !CanAddExposure(gSwing.magic, lot))
    {
       if(lot > baseLot && HasEnoughMargin(oType, baseLot) && CanAddExposure(gSwing.magic, baseLot)) { lot = baseLot; hp = false; }
       else { NoteBlock("SWING LOT/MARGIN CAP"); return; }
    }
-   gHpText = (hp ? "HIGH PROB x" + DoubleToString(InpHighProbLotMult, 1) + " " : "") + tag + " " + IntegerToString(hpCount) + " setups";
+   gHpText = (hp ? "HIGH PROB x" + DoubleToString(HpLotMult(false), 1) + " P" + HpProbText(false) + " " : "") + tag + " " + IntegerToString(hpCount) + " setups";
 
    if(!SideAllowed(dir)) { NoteBlock("SIDE OFF (" + SideName() + ")"); return; } // v18.43 panel
    trade.SetExpertMagicNumber(gSwing.magic);
    SetAutoFilling(_Symbol);
    string cmt = "SWING_" + tag + (dir > 0 ? "_B" : "_S") + (hp ? "_HP" : "");
+   double pbRest = 0.0;
+   if(hp) lot = HpPbSplit(lot, pbRest); // v18.46 B: 60% now, 40% on the pullback
    double gotLot = SendSplitMarket(dir, lot, cmt); // v18.44: big lot -> several orders
    bool ok = (gotLot > 0.0);
    if(ok) lot = gotLot;
@@ -6065,6 +6351,8 @@ void ExecuteSwingEntry()
       gSwing.entryTag      = tag;
       MarkTagEntry(tag); // v18.39
       gSwHp = hp;
+      gSwRcv = false; // v18.46
+      if(hp && pbRest > 0.0) HpPbArm(false, dir, pbRest); else HpPbClear(1); // v18.46 B
       LrnMarkEntry(false, tag, dir); // v18.42
       SmcOnEntry(tag);
       gSwing.lastEntryTime = TimeCurrent();
@@ -6076,7 +6364,8 @@ void ExecuteSwingEntry()
       if(tag == "RE_TREND") gSwReDir = 0; // v18.37
       if(tag == "MISS_TR")  gMissDir = 0;
       gSwing.statusText    = (gSwingStrong ? "OPEN STRONG " : "OPEN ") + tag;
-      if(hp) EaNotify("HIGH PROB SWING " + cmt + " " + DoubleToString(lot, 2) + "L (" + IntegerToString(hpCount) + " setups)"); // v18.43
+      if(hp) EaNotify("HIGH PROB SWING " + cmt + " " + DoubleToString(lot, 2) + "L" + (pbRest > 0.0 ? " +" + DoubleToString(pbRest, 2) + "L on pullback" : "") +
+                      " (" + IntegerToString(hpCount) + " setups, P" + HpProbText(false) + ")"); // v18.43, v18.46
       gStatusText          = "[SWING] " + cmt + " " + DoubleToString(lot, 2) + "L";
       ReconstructZoneState(gSwing);
       SaveCoreStateGV();
@@ -6343,7 +6632,8 @@ void UpdatePanel(bool force = false)
                "SMC H1:" + h1s + " M15:" + m15s + " | Rev B" + IntegerToString(gSmcScoreB) + "/4 S" + IntegerToString(gSmcScoreS) +
                "/4 | B[" + gSmcListB + "] S[" + gSmcListS + "]", C'200,160,255', 8);
    CreateLabel(gPrefix + "L13", x + 10, y + 248,
-               "HP>=" + IntegerToString(InpHighProbMinSetups) + " x" + DoubleToString(InpHighProbLotMult, 1) + " +" + IntegerToString(InpHighProbLegs) + "L" +
+               "HP>=" + IntegerToString(InpHighProbMinSetups) + " x" + DoubleToString(HpLotMult(true), 1) + "/" + DoubleToString(HpLotMult(false), 1) +
+               " P" + HpProbText(true) + "/" + HpProbText(false) + " +" + IntegerToString(InpHighProbLegs) + "L" +
                " | Trail SC " + DoubleToString(LrnTrailRetracePct(true), 0) + "% SW " + DoubleToString(LrnTrailRetracePct(false), 0) +
                "% TR " + DoubleToString(TrendTrailPct(), 0) + "%" +
                (gDayProfitLocked ? " | DAY LOCK" : "") + " | " + gHpText, C'180,230,200', 8);
@@ -6359,7 +6649,7 @@ void UpdatePanel(bool force = false)
                "LIQ " + (gLiqB > 0.0 ? DoubleToString(gLiqB, _Digits) + " " + gLiqNameB : "-") +
                " / " + (gLiqS > 0.0 ? DoubleToString(gLiqS, _Digits) + " " + gLiqNameS : "-") +
                " | " + (ses > 0 ? "PRIME" : (ses < 0 ? "ASIA" : "NORM")) + (EqgActive() ? " | EQG" : "") +
-               " | PPL $" + DoubleToString(gPplBooked, 0), C'170,210,255', 8);
+               " | PPL $" + DoubleToString(gPplBooked, 0) + " | " + ImText(), C'170,210,255', 8); // v18.46 C
 
    // One-Click Live Control Buttons
    CreateButton(gPrefix + "BTN_PAUSE", x + 10,  y + 306, 135, 32,
@@ -7683,7 +7973,7 @@ void CtxSave(bool sc, SlotCtx &c)
       c.partDone = gScPartDone; c.partBk = gScPartBooked; c.closeDir = gScCloseDir;
       c.brkLvl = gScalpBrkLevel; c.brkDir = gScalpBrkDir;
       c.entSes = gScEntSes; c.entReg = gScEntReg; c.entBia = gScEntBia;
-      c.hp = gScHp; c.liqDone = gScLiqDone; c.wasLock = gScWasLock;
+      c.hp = gScHp; c.liqDone = gScLiqDone; c.wasLock = gScWasLock; c.rcv = gScRcv;
       c.rideDir = gScRideDir; c.rideOff = gScRideOff;
    }
    else
@@ -7694,7 +7984,7 @@ void CtxSave(bool sc, SlotCtx &c)
       c.partDone = gSwPartDone; c.partBk = gSwPartBooked; c.closeDir = gSwCloseDir;
       c.strong = gSwingStrong; c.peakPx = gSwingPeakPx;
       c.entSes = gSwEntSes; c.entReg = gSwEntReg; c.entBia = gSwEntBia;
-      c.hp = gSwHp; c.liqDone = gSwLiqDone; c.wasLock = gSwWasLock;
+      c.hp = gSwHp; c.liqDone = gSwLiqDone; c.wasLock = gSwWasLock; c.rcv = gSwRcv;
       c.rideDir = gSwRideDir; c.rideOff = gSwRideOff;
    }
    c.entRoom = gEntRoom[ix]; c.entSesStr = gEntSesStr[ix]; c.lastTrl = gLastTrailPct[ix];
@@ -7713,7 +8003,7 @@ void CtxLoad(bool sc, const SlotCtx &c)
       gScPartDone = c.partDone; gScPartBooked = c.partBk; gScCloseDir = c.closeDir;
       gScalpBrkLevel = c.brkLvl; gScalpBrkDir = c.brkDir;
       gScEntSes = c.entSes; gScEntReg = c.entReg; gScEntBia = c.entBia;
-      gScHp = c.hp; gScLiqDone = c.liqDone; gScWasLock = c.wasLock;
+      gScHp = c.hp; gScLiqDone = c.liqDone; gScWasLock = c.wasLock; gScRcv = c.rcv;
       gScRideDir = c.rideDir; gScRideOff = c.rideOff;
    }
    else
@@ -7724,7 +8014,7 @@ void CtxLoad(bool sc, const SlotCtx &c)
       gSwPartDone = c.partDone; gSwPartBooked = c.partBk; gSwCloseDir = c.closeDir;
       gSwingStrong = c.strong; gSwingPeakPx = c.peakPx;
       gSwEntSes = c.entSes; gSwEntReg = c.entReg; gSwEntBia = c.entBia;
-      gSwHp = c.hp; gSwLiqDone = c.liqDone; gSwWasLock = c.wasLock;
+      gSwHp = c.hp; gSwLiqDone = c.liqDone; gSwWasLock = c.wasLock; gSwRcv = c.rcv;
       gSwRideDir = c.rideDir; gSwRideOff = c.rideOff;
    }
    gEntRoom[ix] = c.entRoom; gEntSesStr[ix] = c.entSesStr; gLastTrailPct[ix] = c.lastTrl;
@@ -7738,7 +8028,7 @@ void CtxClear(SlotCtx &c, bool sc, int k)
    c.frz = false; c.rlPx = 0.0; c.rlDir = 0; c.uwSt = 0; c.pcl = 0.0; c.harvT = 0;
    c.partDone = false; c.partBk = 0.0; c.closeDir = 0; c.brkLvl = 0.0; c.brkDir = 0;
    c.strong = false; c.peakPx = 0.0; c.entSes = -1; c.entReg = -1; c.entBia = -1; c.entSesStr = 0;
-   c.entRoom = 0.0; c.lastTrl = 0.0; c.hp = false; c.liqDone = false; c.wasLock = false;
+   c.entRoom = 0.0; c.lastTrl = 0.0; c.hp = false; c.liqDone = false; c.wasLock = false; c.rcv = false;
    c.rideDir = 0; c.rideOff = 0; c.pplLastT = 0; c.pplDcaHold = 0;
    InitBasketState(c.st, SlotMagic(sc, k), SlotTag(sc, k), sc);
 }
@@ -7767,6 +8057,7 @@ void SaveSlotFields(bool sc, int k, const SlotCtx &c)
    GlobalVariableSet(SlotKey(sc, k, "LQ"), c.liqDone ? 1.0 : 0.0);
    GlobalVariableSet(SlotKey(sc, k, "RI"), (double)c.rideDir);
    GlobalVariableSet(SlotKey(sc, k, "WL"), c.wasLock ? 1.0 : 0.0);
+   GlobalVariableSet(SlotKey(sc, k, "RC"), c.rcv ? 1.0 : 0.0);
    GlobalVariableSet(SlotKey(sc, k, "ST"), c.strong ? 1.0 : 0.0);
    GlobalVariableSet(SlotKey(sc, k, "PX"), c.peakPx);
 }
@@ -7805,6 +8096,7 @@ void LoadSlotFields(bool sc, int k, SlotCtx &c)
    c.liqDone  = (SlotGv(sc, k, "LQ", 0.0) > 0.5);
    c.rideDir  = (int)MathRound(SlotGv(sc, k, "RI", 0.0));
    c.wasLock  = (SlotGv(sc, k, "WL", 0.0) > 0.5);
+   c.rcv      = (SlotGv(sc, k, "RC", 0.0) > 0.5);
    c.strong   = (SlotGv(sc, k, "ST", 0.0) > 0.5);
    c.peakPx   = SlotGv(sc, k, "PX", 0.0);
    c.st.statusText = "RESTORED (PARKED)";
@@ -8182,6 +8474,9 @@ int OnInit()
    if(InpPersistStateGV && GlobalVariableCheck(CoreGvKey("SLOT_BANK"))) gSlotPayBank = MathMax(0.0, GlobalVariableGet(CoreGvKey("SLOT_BANK")));
    if(InpPersistStateGV && GlobalVariableCheck(CoreGvKey("HPS_B"))) gHpSigTimeB = (datetime)GlobalVariableGet(CoreGvKey("HPS_B"));
    if(InpPersistStateGV && GlobalVariableCheck(CoreGvKey("HPS_S"))) gHpSigTimeS = (datetime)GlobalVariableGet(CoreGvKey("HPS_S"));
+   LoadHppGV(); // v18.46 A
+   LoadPbGV();  // v18.46 B
+   ImInit();    // v18.46 C
    LoadSlotsGV(true);  // v18.45: parked baskets of earlier runs
    LoadSlotsGV(false);
    ManageParkedSlots(true, 2);
@@ -8331,6 +8626,9 @@ void OnTick()
    // a basket that is now hedged or locked moves to its slot; new trades use a free slot
    SlotParkIfBusy(true);
    SlotParkIfBusy(false);
+   HpPbRun(gScalp); // v18.46 B: rest of the HP lot on the pullback
+   HpPbRun(gSwing);
+   ImUpdate();      // v18.46 C: intermarket vote
 
    // 2) Hunt New Entries
    ExecuteScalpEntry();
