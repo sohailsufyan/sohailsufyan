@@ -25,8 +25,9 @@
 //|                                                                  |
 //| INPUTS (only two)                                                |
 //|  InpLotSize       = 0.01  fixed lot per order                    |
-//|  InpMaxDailyDDPct = 0     account equity drop from the day start |
-//|                           that closes and stops (0 = off)        |
+//|  InpMaxDailyDDPct = 0     loss of THIS EA's own trades today, in |
+//|                           % of day-start equity: close + stop    |
+//|                           until the next day (0 = off)           |
 //|                                                                  |
 //| BUILT IN                                                         |
 //|  Unit u: tick burst max(0.12 x ATR14(M1), 1.5 x spread),         |
@@ -45,7 +46,8 @@
 //|  Re-entry: 2 s after a close (15 s for the same arm after a loss)|
 //|  Order pacing: at least 0.5 s between orders; 30 s pause after a |
 //|   "too many requests" reply (brokers block spammers).            |
-//|  Stop-out guard, margin check before sending, lot split at the   |
+//|  Stop-out guard (only when this EA's own trades are losing),     |
+//|  margin check before sending, lot split at the                   |
 //|   broker maximum, filling by symbol, slippage = max(30, 2x       |
 //|   spread), no orders while the market is closed, restart-safe    |
 //|   state, one chart per symbol, magic made from the symbol name.  |
@@ -476,7 +478,9 @@ void LoadState(int count, int dir, double firstPx, double lastPx)
 }
 
 //+------------------------------------------------------------------+
-//| Daily drawdown (account equity from the day start)               |
+//| Daily drawdown: ONLY this chart's own trades (magic + symbol)    |
+//|  loss today = closed P/L of own deals today + own floating P/L,  |
+//|  in % of the account equity at the day start                     |
 //+------------------------------------------------------------------+
 int DayNumber()
 {
@@ -485,10 +489,10 @@ int DayNumber()
    return t.year * 10000 + t.mon * 100 + t.day;
 }
 
-string DDKey(string k)
-{
-   return EA_TAG + "_DD_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)) + "_" + k;
-}
+string DDKey(string k) { return GVKey("DD" + k); }
+
+double   g_OwnClosed   = 0.0;
+datetime g_OwnClosedAt = 0;
 
 double DayStartEquity()
 {
@@ -498,8 +502,49 @@ double DayStartEquity()
    {
       GlobalVariableSet(ke, AccountInfoDouble(ACCOUNT_EQUITY));
       GlobalVariableSet(kd, day);
+      g_OwnClosedAt = 0;
    }
    return GlobalVariableGet(ke);
+}
+
+// closed P/L of this EA's own deals since the server day started (re-read at most every 2 s)
+double OwnClosedToday()
+{
+   datetime now = TimeCurrent();
+   if(g_OwnClosedAt != 0 && now - g_OwnClosedAt < 2) return g_OwnClosed;
+   datetime from = now - (now % 86400);
+   double sum = 0.0;
+   if(HistorySelect(from, now + 60))
+   {
+      int n = HistoryDealsTotal();
+      for(int i = 0; i < n; i++)
+      {
+         ulong dk = HistoryDealGetTicket(i);
+         if(dk == 0) continue;
+         if((ulong)HistoryDealGetInteger(dk, DEAL_MAGIC) != g_Magic) continue;
+         if(HistoryDealGetString(dk, DEAL_SYMBOL) != _Symbol) continue;
+         sum += HistoryDealGetDouble(dk, DEAL_PROFIT) + HistoryDealGetDouble(dk, DEAL_SWAP) +
+                HistoryDealGetDouble(dk, DEAL_COMMISSION);
+      }
+      g_OwnClosed = sum;
+      g_OwnClosedAt = now;
+   }
+   return g_OwnClosed;
+}
+
+double OwnFloating()
+{
+   int count, d; double lots, pnl, avg, fp, lp; bool mx;
+   GetBasket(count, d, lots, pnl, avg, fp, lp, mx);
+   return pnl;
+}
+
+double DDUsedPct()
+{
+   double start = DayStartEquity();
+   if(start <= 0.0) return 0.0;
+   double own = OwnClosedToday() + OwnFloating();
+   return MathMax(0.0, -own / start * 100.0);
 }
 
 bool DDLocked()
@@ -508,24 +553,15 @@ bool DDLocked()
    string kl = DDKey("lock");
    int day = DayNumber();
    if(GlobalVariableCheck(kl) && (int)GlobalVariableGet(kl) == day) return true;
-   double start = DayStartEquity();
-   if(start <= 0.0) return false;
-   double eq = AccountInfoDouble(ACCOUNT_EQUITY);
-   if(eq <= start * (1.0 - InpMaxDailyDDPct / 100.0))
+   double used = DDUsedPct();
+   if(used >= InpMaxDailyDDPct)
    {
       GlobalVariableSet(kl, day);
-      Print(StringFormat("MAX DAILY DD hit: equity %.2f, day start %.2f (%.1f%%). No new trades until the next day.",
-                         eq, start, InpMaxDailyDDPct));
+      Print(StringFormat("MAX DAILY DD hit: own trades lost %.1f%% of day-start equity %.2f. No new trades until the next day.",
+                         used, DayStartEquity()));
       return true;
    }
    return false;
-}
-
-double DDUsedPct()
-{
-   double start = DayStartEquity();
-   if(start <= 0.0) return 0.0;
-   return MathMax(0.0, (start - AccountInfoDouble(ACCOUNT_EQUITY)) / start * 100.0);
 }
 
 // stop-out guard level in % (broker stop-out + GUARD_ADD)
@@ -1233,7 +1269,7 @@ void OnTick()
       else
       {
          double ml = AccountInfoDouble(ACCOUNT_MARGIN_LEVEL);
-         if(ml > 0.0 && ml < GuardLevel())
+         if(ml > 0.0 && ml < GuardLevel() && pnl < 0.0)     // only when this EA's own trades are losing
             CloseAll(StringFormat("STOP-OUT GUARD (margin %.0f%%)", ml), pnl);
          else
             ManageBasket(pnl, avg, now);

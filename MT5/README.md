@@ -488,6 +488,8 @@ High risk hai, pyramiding ke saath. Gap ya spike pe nuksaan socha hua se zyada h
 File: `Experts/StackFlip_HFT_X_v3_00.mq5`
 
 **Inputs (sirf 2):** `InpLotSize` (fix lot, har entry aur har pyramid add) aur `InpMaxDailyDDPct` (0 = off).
+- DD sirf **is EA ke apne trades** ka hai: aaj band hue apne trades ka P/L + khule apne trades ka P/L, din ki shuru wali equity ke % me. Doosre EA ya manual trades ka loss nahi ginta.
+- Stop-out guard bhi tabhi apne trades band karta hai jab margin kam ho **aur** apne trades loss me hon.
 
 **Kaise chalta hai**
 - Har tick padhta hai. 8 strategies, BUY aur SELL dono. Koi fix shart nahi (trend rule, ADX gate, anti-chase nahi).
