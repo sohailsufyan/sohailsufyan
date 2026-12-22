@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Market chart wall</title>
+<meta name="claude:search" content="A dark wall of 36 small moving trading charts in six rows: price, order book, order flow, derivatives, on-chain and performance. Tap any tile for a large interactive version. Runs on a simulated Bitcoin market. Also known as a trading dashboard, chart gallery or quant terminal.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:#070708;color:#f4f2ef;font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:auto;padding:20px 16px 40px}
+header{display:flex;align-items:center;gap:8px 20px;flex-wrap:wrap;margin-bottom:16px}
+h1{font-size:22px;font-weight:600;line-height:1.1;margin:0}
+#px{font-weight:500;font-variant-numeric:tabular-nums}
+#px span{color:#a9a7a4;margin-left:8px}
+button{font:inherit;color:inherit;background:#1c1c1f;border:0;border-radius:12px;min-height:44px;padding:0 16px;cursor:pointer}
+button:hover{background:#29292d}
+:focus-visible{outline:2px solid #f2b88d;outline-offset:2px}
+#pause{margin-left:auto}
+#wall{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}
+#wall a{display:block;background:#141416;border-radius:14px;padding:18px 16px 12px;color:inherit;text-decoration:none;text-align:center;font-size:14px;font-weight:500}
+#wall a:hover{background:#1d1d20}
+#wall canvas{display:block;width:100%;height:78px;margin-bottom:12px}
+footer{color:#a9a7a4;font-size:14px;margin-top:18px}
+dialog{width:min(1080px,calc(100% - 24px));height:min(760px,calc(100% - 24px));max-width:none;max-height:none;margin:auto;padding:20px;border:0;border-radius:20px;background:#141416;color:inherit;overflow:hidden}
+dialog[open]{display:flex;flex-direction:column}
+dialog::backdrop{background:#000c}
+#top{display:flex;gap:8px;align-items:center}
+h2{font-size:26px;font-weight:600;line-height:1.1;margin:0 auto 0 0}
+h2:focus{outline:0}
+#top button{width:44px;padding:0;flex:none;display:grid;place-items:center}
+#top svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#about{color:#c9c7c4;margin:8px 0 14px;max-width:68ch}
+#chart{flex:1;min-height:0;position:relative}
+#chart>p{color:#a9a7a4}
+.tape{height:100%;overflow:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:15px}
+th{position:sticky;top:0;background:#141416;text-align:right;font-weight:500;color:#a9a7a4;padding:6px 8px}
+td{text-align:right;padding:6px 8px;border-top:1px solid #ffffff0d;color:#c9c7c4}
+th:first-child,td:first-child{text-align:left}
+tr.b td:first-child,tr.b td:last-child{color:#f2b88d}
+@media(max-width:820px){#wall{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}#wall a{padding:12px 8px 10px;font-size:13px;border-radius:12px}#wall canvas{height:68px;margin-bottom:8px}dialog{padding:14px}h2{font-size:22px}}
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Market chart wall</h1><div id="px"></div><button id="pause" type="button">Pause</button></header>
+  <nav id="wall" aria-label="Charts"></nav>
+  <footer>Simulated market, real prices nahi hain. Time 8 guna tez chalta hai.</footer>
+</main>
+<dialog id="dlg" aria-labelledby="name">
+  <div id="top"><h2 id="name" tabindex="-1" autofocus></h2>
+    <button id="prev" type="button" aria-label="Previous chart"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button id="next" type="button" aria-label="Next chart"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    <button id="close" type="button" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <p id="about"></p>
+  <div id="chart"></div>
+</dialog>
+<script src="vendor/d3.js"></script>
+<script src="vendor/motion.js"></script>
+<script src="vendor/lightweight-charts.js"></script>
+<script>
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let paused = still;
+const running = () => !paused && !document.hidden;
+</script>
+<script src="market.js"></script>
+<script src="tiles.js"></script>
+<script src="detail.js"></script>
+<script>
+{
+  const $ = id => document.getElementById(id), wall = $('wall'), dlg = $('dlg');
+  wall.innerHTML = TILES.map(t => `<a href="#${t.id}"><canvas aria-hidden="true"></canvas>${t.name}</a>`).join('');
+  const cells = [...wall.children].map((a, i) => ({ t: TILES[i], cv: a.firstChild, seen: true }));
+  const io = new IntersectionObserver(es => es.forEach(e => { const c = cells.find(c => c.cv === e.target); c.seen = e.isIntersecting; if (c.seen) paint(c); }));
+  let clock = 0;
+  function paint(c) {
+    const w = c.cv.clientWidth, h = c.cv.clientHeight, r = Math.min(3, devicePixelRatio || 1);
+    if (!w) return;
+    if (c.cv.width !== Math.round(w * r) || c.cv.height !== Math.round(h * r)) { c.cv.width = Math.round(w * r); c.cv.height = Math.round(h * r); }
+    const g = c.cv.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h); c.t.draw(g, w, h, clock);
+  }
+  const quote = () => { const b = M.S.bars, d = (M.S.price / b[0].o - 1) * 100; $('px').innerHTML = `BTC ${d3.format(',.1f')(M.S.price)}<span>${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(2)}% in 4 h</span>`; };
+  cells.forEach(c => { paint(c); io.observe(c.cv); });
+  const ro = new ResizeObserver(() => cells.forEach(paint)); ro.observe(wall);
+  quote();
+
+  // New trade four times a second; the moving tiles redraw at about 24 frames a second
+  let view = null, token = 0, beat = 0;
+  setInterval(() => { if (!running()) return; M.trade(); quote(); if (dlg.open) { if (view && ++beat % 2 === 0) view.update(); } else cells.forEach(c => c.seen && !c.t.moving && paint(c)); }, 250);
+  let last = 0;
+  requestAnimationFrame(function loop(ms) { requestAnimationFrame(loop); if (ms - last < 40) return; const dt = Math.min(.1, (ms - last) / 1000); last = ms; if (!running() || dlg.open) return; clock += dt; cells.forEach(c => c.seen && c.t.moving && paint(c)); });
+
+  const label = () => $('pause').textContent = paused ? 'Play' : 'Pause';
+  $('pause').onclick = () => { paused = !paused; label(); }; label();
+
+  async function show() {
+    const i = TILES.findIndex(t => '#' + t.id === location.hash), me = ++token;
+    view?.destroy(); view = null; $('chart').replaceChildren();
+    if (i < 0) { if (dlg.open) dlg.close(); return; }
+    const t = TILES[i], el = document.createElement('div'); $('name').textContent = t.name; $('about').textContent = t.about;
+    if (!dlg.open) { dlg.showModal(); if (!still) Motion.animate(dlg, { opacity: [0, 1], scale: [.96, 1] }, { duration: .25 }); }
+    $('chart').append(el); el.style.cssText = 'position:absolute;inset:0';
+    try { const v = await DETAIL.open(t.id, el); if (me === token) view = v; else v.destroy(); }
+    catch (e) { console.error(e); if (me === token) $('chart').innerHTML = '<p>Chart load nahi hua. Band karke dobara kholo.</p>'; }
+  }
+  const go = d => { const i = TILES.findIndex(t => '#' + t.id === location.hash); location.hash = TILES[(i + d + TILES.length) % TILES.length].id; };
+  $('prev').onclick = () => go(-1); $('next').onclick = () => go(1); $('close').onclick = () => dlg.close();
+  dlg.addEventListener('close', () => { if (location.hash.length > 1) location.hash = ''; });
+  dlg.addEventListener('click', e => { if (e.target === dlg && (e.offsetX < 0 || e.offsetY < 0 || e.offsetX > dlg.clientWidth || e.offsetY > dlg.clientHeight)) dlg.close(); });
+  dlg.addEventListener('keydown', e => { if (e.key === 'ArrowLeft') go(-1); if (e.key === 'ArrowRight') go(1); });
+  addEventListener('hashchange', show); show();
+}
+</script>
+</body>
+</html>

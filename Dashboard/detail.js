@@ -1,0 +1,111 @@
+// Large interactive version of each tile. open(id, el) returns { update, destroy }.
+const DETAIL = (() => {
+  const S = M.S, L = () => LightweightCharts, f0 = d3.format(',.0f'), f2 = d3.format(',.2f');
+  const loaded = {};
+  const script = src => loaded[src] ||= new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => { delete loaded[src]; no(new Error(src)); }; document.head.append(s); });
+
+  // Price and time series: Lightweight Charts
+  const local = t => t - new Date(t * 1000).getTimezoneOffset() * 60;
+  const lw = (build, opt = {}) => el => {
+    const ch = L().createChart(el, { autoSize: true, layout: { background: { color: 'transparent' }, textColor: '#a9a7a4', fontFamily: 'inherit', fontSize: 12 }, grid: { vertLines: { color: '#ffffff0a' }, horzLines: { color: '#ffffff0a' } }, rightPriceScale: { borderVisible: false }, timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: 3, ...opt } });
+    const set = build(ch), update = () => set.forEach(([s, f]) => s.setData(f())); update();
+    if (opt.fit) ch.timeScale().fitContent(); else ch.timeScale().setVisibleLogicalRange({ from: set[0][1]().length - Math.max(40, el.clientWidth / 9), to: set[0][1]().length + 3 });
+    return { update: opt.fit ? () => {} : update, destroy: () => ch.remove() };
+  };
+  const cOpt = { upColor: C.w, downColor: C.m, wickUpColor: C.w, wickDownColor: C.g, borderVisible: false };
+  const ln = (color, extra) => ({ color, lineWidth: 2, priceLineVisible: false, ...extra });
+  const t = a => a.map(b => ({ ...b, time: local(b.time) }));
+  const bar = f => () => S.bars.flatMap((b, i) => { const v = f(b, i); return v == null ? [] : [{ time: local(b.time), value: v }]; });
+  const cs = () => S.bars.map(b => ({ time: local(b.time), open: b.o, high: b.h, low: b.l, close: b.c }));
+  // Sample strategy runs on weekdays, ending yesterday
+  const days = (() => { const out = [], d = new Date(); while (out.length < 251) { d.setDate(d.getDate() - 1); if (d.getDay() % 6) out.unshift(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`); } return out; })();
+  const daily = (v, off = 0) => () => v.flatMap((x, i) => x == null ? [] : [{ time: days[i + off], value: x }]);
+  const unit = u => ({ priceFormat: { type: 'custom', minMove: .01, formatter: v => v.toFixed(u === '%' ? 1 : 2) + ' ' + u } });
+  const day = { fit: true, timeVisible: false };
+
+  // Everything categorical, matrix or network: ECharts
+  const ax = (o = {}) => ({ axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: '#a9a7a4', fontSize: 12, hideOverlap: true }, splitLine: { lineStyle: { color: '#ffffff0d' } }, nameTextStyle: { color: '#a9a7a4', fontSize: 12 }, ...o });
+  const cat = (data, o) => ax({ type: 'category', data, splitLine: { show: false }, ...o });
+  const val = o => ax({ type: 'value', ...o });
+  const ec = (option, live = true) => async el => {
+    await script('vendor/echarts.js');
+    if (!el.isConnected) return { update() {}, destroy() {} };
+    const ch = echarts.init(el), mk = () => ({ backgroundColor: 'transparent', animation: false, textStyle: { fontFamily: getComputedStyle(el).fontFamily }, grid: { left: 8, right: 14, top: 34, bottom: 8, containLabel: true }, legend: { textStyle: { color: '#d8d6d3', fontSize: 13 }, top: 0, itemWidth: 14, itemHeight: 10, inactiveColor: '#5b5a59' }, tooltip: { backgroundColor: '#232325', borderColor: '#3a3a3c', textStyle: { color: C.w, fontSize: 13 }, confine: true, trigger: 'axis', axisPointer: { type: 'shadow', shadowStyle: { color: '#ffffff10' } } }, ...option(el.clientWidth) });
+    ch.setOption(mk()); const ro = new ResizeObserver(() => { ch.resize(); ch.setOption(mk()); }); ro.observe(el);
+    return { update: live ? () => ch.setOption(mk()) : () => {}, destroy: () => { ro.disconnect(); ch.dispose(); } };
+  };
+  const item = formatter => ({ backgroundColor: '#232325', borderColor: '#3a3a3c', textStyle: { color: C.w, fontSize: 13 }, confine: true, trigger: 'item', formatter });
+  const fm = d => v => d(v);
+  const lad = side => ec(() => { const b = M.book()[side].slice(0, 18); return { legend: { show: false }, yAxis: cat(b.map(x => f0(x[0])), { inverse: side === 'bids' }), xAxis: val({ inverse: side === 'bids', name: 'BTC', nameLocation: 'middle', nameGap: 26 }), grid: { left: 8, right: 14, top: 8, bottom: 26, containLabel: true }, series: [{ name: side === 'bids' ? 'Buy orders' : 'Sell orders', type: 'bar', data: b.map(x => x[1]), itemStyle: { color: side === 'bids' ? '#dcdad7' : C.g, borderRadius: 2 }, tooltip: { valueFormatter: v => f2(v) + ' BTC' } }] }; });
+  const signed = (v, up = C.p, dn = C.g) => ({ value: v, itemStyle: { color: v >= 0 ? up : dn } });
+  const hm = tm => new Date(tm * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  const V = {
+    candles: lw(ch => [[ch.addSeries(L().CandlestickSeries, cOpt), cs]]),
+    'heikin-ashi': lw(ch => [[ch.addSeries(L().CandlestickSeries, cOpt), () => t(M.heikin())]]),
+    renko: lw(ch => [[ch.addSeries(L().CandlestickSeries, { ...cOpt, wickVisible: false }), () => t(M.renko())]]),
+    'range-bars': lw(ch => [[ch.addSeries(L().BarSeries, { upColor: C.w, downColor: C.g, thinBars: false }), () => t(M.range())]]),
+    vwap: lw(ch => [[ch.addSeries(L().CandlestickSeries, cOpt), cs], [ch.addSeries(L().LineSeries, ln(C.p, { title: 'VWAP' })), bar((b, i) => M.vwap()[i])]]),
+    bollinger: lw(ch => [[ch.addSeries(L().CandlestickSeries, cOpt), cs], ...['u', 'm', 'l'].map((k, n) => [ch.addSeries(L().LineSeries, ln(n === 1 ? C.g : C.p, { title: ['Upper', 'Average', 'Lower'][n], lineWidth: 1 })), bar((b, i) => M.boll()[i]?.[k])])]),
+    spread: lw(ch => [[ch.addSeries(L().AreaSeries, { lineColor: C.w, topColor: '#ffffff26', bottomColor: '#ffffff00', lineWidth: 2, ...unit('bp') }), bar(b => b.spread)]]),
+    delta: lw(ch => [[ch.addSeries(L().HistogramSeries, { priceLineVisible: false }), () => S.bars.map(b => ({ time: local(b.time), value: b.buy - b.sell, color: b.buy > b.sell ? C.p : C.g }))]]),
+    'cumulative-delta': lw(ch => [[ch.addSeries(L().LineSeries, ln(C.p)), bar((b, i) => M.cvd()[i])]]),
+    'open-interest': lw(ch => { const p = ch.addSeries(L().LineSeries, ln(C.w, { title: 'Price' })), o = ch.addSeries(L().AreaSeries, { lineColor: C.p, topColor: '#f2b88d55', bottomColor: '#f2b88d08', lineWidth: 2, title: 'OI', priceFormat: { type: 'volume' } }, 1); return [[p, bar(b => b.c)], [o, bar(b => b.oi)]]; }),
+    liquidations: lw(ch => [[ch.addSeries(L().HistogramSeries, { priceLineVisible: false, color: C.p, title: 'Shorts' }), bar(b => b.shortLiq)], [ch.addSeries(L().HistogramSeries, { priceLineVisible: false, color: C.g, title: 'Longs' }), bar(b => -b.longLiq)]]),
+    basis: lw(ch => [[ch.addSeries(L().LineSeries, ln(C.w, unit('bp'))), bar(b => b.basis)]]),
+    equity: lw(ch => [[ch.addSeries(L().AreaSeries, { lineColor: C.w, topColor: '#ffffff30', bottomColor: '#ffffff00', lineWidth: 2 }), daily(M.equity)]], day),
+    drawdown: lw(ch => [[ch.addSeries(L().BaselineSeries, { baseValue: { type: 'price', price: 0 }, bottomLineColor: C.p, bottomFillColor1: '#f2b88d08', bottomFillColor2: '#f2b88d44', topLineColor: C.p, topFillColor1: 'transparent', topFillColor2: 'transparent', lineWidth: 2, ...unit('%') }), daily(M.drawdown)]], day),
+    volatility: lw(ch => [[ch.addSeries(L().LineSeries, ln(C.w, unit('%'))), daily(M.rollVol, 1)]], day),
+
+    'bid-ladder': lad('bids'), 'ask-ladder': lad('asks'),
+    depth: ec(() => { const { bids, asks } = M.book(), cu = a => { let s = 0; return a.map(([p, q]) => [p, s += q]); }; const s = (name, data, color) => ({ name, type: 'line', step: name === 'Bids' ? 'start' : 'end', showSymbol: false, data, lineStyle: { color, width: 2 }, itemStyle: { color }, areaStyle: { color, opacity: .16 }, tooltip: { valueFormatter: v => f2(v) + ' BTC' } }); return { xAxis: val({ scale: true, splitLine: { show: false }, axisLabel: { color: '#a9a7a4', formatter: fm(f0), hideOverlap: true } }), yAxis: val(), series: [s('Bids', cu(bids).reverse(), C.w), s('Asks', cu(asks), C.p)] }; }),
+    'order-flow': ec(() => { const a = M.flow(); return { legend: { show: false }, yAxis: cat(a.map(x => f0(x[0]))), xAxis: val(), series: [{ name: 'Net volume', type: 'bar', data: a.map(x => signed(x[1])), tooltip: { valueFormatter: v => f2(v) + ' BTC' } }] }; }),
+    liquidity: ec(() => {
+      const Lq = S.liq.slice(-60), ps = Lq.flatMap(l => l.v.map(v => v[0])), lo = d3.min(ps), n = (d3.max(ps) - lo) / 40 + 1, x = Lq.map(l => hm(l.time)), y = d3.range(n).map(i => f0(lo + i * 40));
+      return { legend: { show: false }, xAxis: cat(x), yAxis: cat(y), visualMap: { show: false, min: 4, max: 20, seriesIndex: 0, inRange: { color: ['#19191b', '#5b5a59', '#f4f2ef'] } }, tooltip: item(q => q.seriesIndex ? `${x[q.dataIndex]}<br>Price ${f0(Lq[q.dataIndex].mid)}` : `${x[q.value[0]]} · ${y[q.value[1]]}<br>${f2(q.value[2])} BTC`), series: [{ type: 'heatmap', data: Lq.flatMap((l, i) => l.v.map(([p, s]) => [i, (p - lo) / 40, s])) }, { type: 'line', showSymbol: false, data: Lq.map((l, i) => [i, (l.mid - lo) / 40]), lineStyle: { color: C.p, width: 2.5 }, itemStyle: { color: C.p } }] }; }),
+    'volume-profile': ec(() => { const a = M.profile(); return { yAxis: cat(a.map(x => f0(x.p))), xAxis: val(), series: [['Buy', 'b', C.p], ['Sell', 's', C.m]].map(([name, k, color]) => ({ name, type: 'bar', stack: 'v', data: a.map(x => x[k]), itemStyle: { color }, barCategoryGap: '12%', tooltip: { valueFormatter: v => f2(v) + ' BTC' } })) }; }),
+    'whale-prints': ec(() => ({ xAxis: ax({ type: 'time', splitLine: { show: false } }), yAxis: val({ scale: true, axisLabel: { color: '#a9a7a4', formatter: fm(f0) } }), tooltip: item(q => `${q.seriesName} ${f2(q.value[2])} BTC<br>${f0(q.value[1])}`), series: [['Buy', true, C.p], ['Sell', false, C.g]].map(([name, b, color]) => ({ name, type: 'scatter', data: S.whales.filter(w => w.buy === b).map(w => [w.time * 1000, w.p, w.q]), symbolSize: v => Math.min(44, 6 + (v[2] - 2) * 5), itemStyle: { color, opacity: .75, borderColor: '#141416', borderWidth: 1 } })) })),
+    footprint: ec(w => {
+      const a = S.bars.slice(w < 560 ? -4 : -10), ks = a.flatMap(b => [...b.lv.keys()]), lo = d3.min(ks), n = (d3.max(ks) - lo) / M.LVL + 1;
+      return { legend: { show: false }, grid: { left: 8, right: 14, top: 8, bottom: 8, containLabel: true }, xAxis: cat(a.map(b => hm(b.time))), yAxis: cat(d3.range(n).map(i => f0(lo + i * M.LVL))), visualMap: { show: false, min: -1, max: 1, dimension: 2, inRange: { color: ['#77757380', '#2c2c2e', '#9a6b4c'] } }, tooltip: item(q => `Sell ${f2(q.value[3])} BTC<br>Buy ${f2(q.value[4])} BTC`),
+        series: [{ type: 'heatmap', itemStyle: { borderColor: '#141416', borderWidth: 2 }, label: { show: true, color: C.w, fontSize: 11, formatter: q => `${q.value[3].toFixed(1)} × ${q.value[4].toFixed(1)}` }, data: a.flatMap((b, i) => [...b.lv].map(([k, v]) => [i, (k - lo) / M.LVL, (v.b - v.s) / (v.b + v.s), v.s, v.b])) }] }; }),
+    funding: ec(() => ({ legend: { show: false }, xAxis: cat(M.funding.map((_, i) => { const h = (M.funding.length - 1 - i) * 8; return h ? h + 'h ago' : 'Now'; })), yAxis: val({ axisLabel: { color: '#a9a7a4', formatter: v => v.toFixed(3) + '%' } }), series: [{ name: 'Funding', type: 'bar', data: M.funding.map(v => signed(v)), tooltip: { valueFormatter: v => v.toFixed(4) + '%' } }] }), false),
+    'options-skew': ec(() => ({ xAxis: val({ min: -25, max: 25, splitLine: { show: false }, axisLabel: { color: '#a9a7a4', formatter: v => (v > 0 ? '+' : '') + v + '%' } }), yAxis: val({ scale: true, axisLabel: { color: '#a9a7a4', formatter: '{value}%' } }), tooltip: { ...item(), trigger: 'axis', axisPointer: { type: 'line', lineStyle: { color: C.m } }, formatter: q => `Strike ${q[0].value[0] > 0 ? '+' : ''}${q[0].value[0]}%<br>` + q.map(s => `${s.marker}${s.seriesName}: ${s.value[1].toFixed(1)}%`).join('<br>') }, series: [[7, C.w], [30, C.p], [90, C.g]].map(([D, color]) => ({ name: D + ' days', type: 'line', showSymbol: false, data: d3.range(-25, 26).map(k => [k, M.iv(k / 100, D)]), lineStyle: { color, width: 2 }, itemStyle: { color } })) }), false),
+    'wallet-graph': ec(() => ({ legend: { show: false }, tooltip: item(q => q.dataType === 'node' ? `${q.name}<br>${q.data.deg} connections` : 'Transfer'), series: [{ type: 'graph', layout: 'none', preserveAspect: 'contain', roam: true, emphasis: { focus: 'adjacency', lineStyle: { color: C.p, width: 2 } }, data: M.wallets.nodes.map(n => ({ name: n.name, x: n.x, y: n.y, deg: n.r - 1, symbolSize: 8 + n.r * 2.6, itemStyle: { color: n.r > 5 ? C.w : C.g } })), links: M.wallets.links.map(l => ({ source: l.source.id, target: l.target.id })), lineStyle: { color: C.m, width: 1.2, opacity: .9 } }] }), false),
+    'token-flow': ec(w => ({ legend: { show: false }, tooltip: item(q => q.dataType === 'edge' ? `${q.data.source} → ${q.data.target}<br>${q.data.value} M` : `${q.name}<br>${q.value} M`), series: [{ type: 'sankey', left: 8, right: w < 560 ? 100 : 120, top: 10, bottom: 10, nodeGap: 14, draggable: false, data: [...M.flowFrom.map(name => ({ name, itemStyle: { color: C.w } })), ...M.flowTo.map(name => ({ name, itemStyle: { color: C.p } }))], links: M.tokenFlow, label: { color: C.w, fontSize: 13 }, itemStyle: { borderWidth: 0 }, lineStyle: { color: C.g, opacity: .28 }, emphasis: { focus: 'adjacency' } }] }), false),
+    inflows: ec(() => { const a = [...M.inflows].sort((x, y) => x.v - y.v); return { legend: { show: false }, yAxis: cat(a.map(x => x.name)), xAxis: val({ name: 'BTC, last 24 h', nameLocation: 'middle', nameGap: 26 }), grid: { left: 8, right: 44, top: 8, bottom: 28, containLabel: true }, series: [{ name: 'Inflow', type: 'bar', data: a.map((x, i) => ({ value: x.v, itemStyle: { color: i === a.length - 1 ? C.p : '#c9c7c4', borderRadius: [0, 4, 4, 0] } })), barMaxWidth: 22, label: { show: true, position: 'right', color: C.w, fontSize: 13 } }] }; }, false),
+    holders: ec(w => ({ legend: { bottom: 0, top: 'auto', textStyle: { color: '#d8d6d3', fontSize: 13 }, itemWidth: 14, itemHeight: 10 }, tooltip: item('{b}<br>{c}%'), series: [{ type: 'pie', radius: w < 560 ? ['34%', '54%'] : ['42%', '68%'], center: ['50%', '44%'], data: M.holders.map(([name, value], i) => ({ name, value, itemStyle: { color: [C.w, '#b3b1ae', C.g, '#656362', '#454547'][i] } })), itemStyle: { borderColor: '#141416', borderWidth: 3 }, label: { formatter: '{c}%', color: C.w, fontSize: 15, overflow: 'none' }, labelLine: { length: 8, length2: 4, lineStyle: { color: C.m } } }] }), false),
+    'pool-depth': ec(() => ({ legend: { show: false }, xAxis: cat(M.pool.map(p => (p.off > 0 ? '+' : '') + p.off + '%')), yAxis: val({ axisLabel: { color: '#a9a7a4', formatter: '${value}M' } }), series: [{ name: 'Liquidity', type: 'bar', barCategoryGap: '14%', data: M.pool.map((p, i) => ({ value: p.v, itemStyle: { color: i === 12 ? C.p : '#c9c7c4', borderRadius: [3, 3, 0, 0] } })), tooltip: { valueFormatter: v => '$' + f2(v) + 'M' } }] }), false),
+    'swap-routes': ec(() => { const n = [{ name: 'USDC', x: 0, y: 100, symbolSize: 54, itemStyle: { color: C.w }, label: { color: '#141416', fontWeight: 600 } }, { name: 'BTC', x: 300, y: 100, symbolSize: 54, itemStyle: { color: C.w }, label: { color: '#141416', fontWeight: 600 } }], l = []; M.routes.forEach((r, i) => { const y = i * 100; r.via.forEach((name, j) => n.push({ name, x: 100 + j * 100, y, symbolSize: 44, itemStyle: { color: C.d, borderColor: C.g, borderWidth: 1.5 } })); [['USDC', r.via[0]], r.via, [r.via[1], 'BTC']].forEach(([source, target], j) => l.push({ source, target, value: r.share, lineStyle: { width: 1.5 + r.share / 9, opacity: 1, color: i ? C.m : C.p }, label: { show: j === 1, formatter: r.share + '%', color: C.w, fontSize: 14, position: 'middle' } })); }); return { legend: { show: false }, tooltip: item(q => q.dataType === 'edge' ? `${q.data.source} → ${q.data.target}<br>${q.data.value}% of the swap` : q.name), series: [{ type: 'graph', layout: 'none', left: 30, right: 30, top: 30, bottom: 30, preserveAspect: 'contain', data: n, links: l, label: { show: true, color: C.w, fontSize: 12 } }] }; }, false),
+    returns: ec(() => { const b = d3.bin().domain([-.04, .04]).thresholds(20)(M.strat), m = d3.mean(M.strat), s = d3.deviation(M.strat); return { xAxis: cat(b.map(x => ((x.x0 + x.x1) * 50).toFixed(1) + '%')), yAxis: val(), series: [{ name: 'Days', type: 'bar', barCategoryGap: '8%', data: b.map(x => x.length), itemStyle: { color: '#8b8987' } }, { name: 'Normal curve', type: 'line', smooth: true, showSymbol: false, data: b.map(x => M.strat.length * (x.x1 - x.x0) / s / Math.sqrt(2 * Math.PI) * Math.exp(-(((x.x0 + x.x1) / 2 - m) ** 2) / 2 / s / s)), lineStyle: { color: C.p, width: 2 }, itemStyle: { color: C.p }, tooltip: { valueFormatter: v => v.toFixed(1) } }] }; }, false),
+    correlation: ec(w => ({ legend: { show: false }, grid: { left: 4, right: 4, top: 4, bottom: 4, containLabel: true }, xAxis: cat(M.assets, { axisLabel: { color: '#d8d6d3', fontSize: w < 560 ? 11 : 13, interval: 0 } }), yAxis: cat(M.assets, { inverse: true, axisLabel: { color: '#d8d6d3', fontSize: 13, interval: 0 } }), visualMap: { show: false, min: -1, max: 1, inRange: { color: ['#f2b88d', '#2c2c2e', '#f4f2ef'] } }, tooltip: item(q => `${M.assets[q.value[1]]} / ${M.assets[q.value[0]]}<br>${q.value[2].toFixed(2)}`), series: [{ type: 'heatmap', itemStyle: { borderColor: '#141416', borderWidth: 2 }, data: M.corr.flatMap((r, i) => r.map((v, j) => ({ value: [j, i, v], label: { color: Math.abs(v) > .5 ? '#141416' : C.w } }))), label: { show: true, fontSize: w < 560 ? 11 : 13, formatter: q => q.value[2].toFixed(w < 560 ? 1 : 2) } }] }), false),
+    'monte-carlo': ec(() => { const q = p => d3.range(61).map(i => d3.quantile(M.mc.map(r => r[i]), p)); const s = (name, data, color, width, extra) => ({ name, type: 'line', showSymbol: false, data, lineStyle: { color, width }, itemStyle: { color }, ...extra }); return { legend: { data: ['Best 5%', 'Median', 'Worst 5%'], textStyle: { color: '#d8d6d3', fontSize: 13 }, top: 0 }, xAxis: cat(d3.range(61).map(i => 'Day ' + i)), yAxis: val({ scale: true }), tooltip: { ...item(), trigger: 'axis', formatter: a => a[0].axisValue + '<br>' + a.filter(x => x.seriesName[0] !== '#').map(x => `${x.marker}${x.seriesName}: ${x.value.toFixed(1)}`).join('<br>') }, series: [...M.mc.map((p, i) => s('#' + i, p, '#8b898740', 1, { silent: true })), s('Best 5%', q(.95), C.w, 2), s('Median', q(.5), C.p, 3), s('Worst 5%', q(.05), C.g, 2)] }; }, false),
+
+    'trade-tape': el => {
+      el.innerHTML = '<div class="tape"><table><thead><tr><th>Side</th><th>Time</th><th>Price</th><th>Size, BTC</th></tr></thead><tbody></tbody></table></div>';
+      const update = () => { el.querySelector('tbody').innerHTML = S.trades.slice(-40).reverse().map(t => `<tr class="${t.buy ? 'b' : ''}"><td>${t.buy ? 'Buy' : 'Sell'}</td><td>${new Date(t.time * 1000).toLocaleTimeString()}</td><td>${d3.format(',.1f')(t.p)}</td><td>${t.q.toFixed(3)}</td></tr>`).join(''); };
+      update(); return { update, destroy() {} };
+    },
+
+    // Three.js: drag to turn, scroll or pinch is left to the page
+    'iv-surface': async el => {
+      const T = await import('./vendor/three.module.js');
+      if (!el.isConnected) return { update() {}, destroy() {} };
+      const r = new T.WebGLRenderer({ antialias: true, alpha: true }), scene = new T.Scene(), cam = new T.PerspectiveCamera(36, 1, .1, 100), g = new T.Group(); r.setPixelRatio(Math.min(2, devicePixelRatio)); el.append(r.domElement); r.domElement.style.cssText = 'display:block;touch-action:pan-y;cursor:grab';
+      const nx = 36, nz = 24, geo = new T.PlaneGeometry(4.4, 3.4, nx, nz).rotateX(-Math.PI / 2), pos = geo.attributes.position, col = new Float32Array(pos.count * 3), a = new T.Color('#4a4a4d'), b = new T.Color(C.p), k = new T.Color();
+      geo.setAttribute('color', new T.BufferAttribute(col, 3));
+      const shape = tm => { for (let i = 0; i < pos.count; i++) { const iv = M.iv(pos.getX(i) / 4.4 * .6, 7 + (pos.getZ(i) / 3.4 + .5) * 113, tm), f = Math.max(0, Math.min(1, (iv - 40) / 46)); pos.setY(i, f * 2 - .8); k.copy(a).lerp(b, f).toArray(col, i * 3); } pos.needsUpdate = geo.attributes.color.needsUpdate = true; };
+      shape(0);
+      const solid = new T.MeshBasicMaterial({ vertexColors: true, side: T.DoubleSide, transparent: true, opacity: .55, polygonOffset: true, polygonOffsetFactor: 1 }), wire = new T.MeshBasicMaterial({ color: C.w, wireframe: true, transparent: true, opacity: .28 });
+      g.add(new T.Mesh(geo, solid), new T.Mesh(geo, wire)); scene.add(g);
+      const label = (s, x, y, z) => { const c = document.createElement('canvas'), q = c.getContext('2d'); c.width = 512; c.height = 64; q.font = '500 34px Inter,system-ui,sans-serif'; q.fillStyle = '#d8d6d3'; q.textAlign = 'center'; q.fillText(s, 256, 44); const m = new T.Sprite(new T.SpriteMaterial({ map: new T.CanvasTexture(c), depthTest: false })); m.scale.set(2.4, .3, 1); m.position.set(x, y, z); g.add(m); };
+      label('Puts −30%', -1.8, -1.05, 2.1); label('Calls +30%', 1.8, -1.05, 2.1); label('7 days', 2.8, -.75, -1.7); label('120 days', 2.8, -.75, 1.5);
+      cam.position.set(0, 3.4, 7.4); cam.lookAt(0, 0, 0); g.rotation.y = -.55;
+      const size = () => { const w = el.clientWidth, h = el.clientHeight; r.setSize(w, h); cam.aspect = w / h; cam.fov = w / h < 1 ? 80 : 42; cam.updateProjectionMatrix(); }; size(); const ro = new ResizeObserver(size); ro.observe(el);
+      let drag = null, raf; const cv = r.domElement; cv.onpointerdown = e => { drag = e.clientX; cv.setPointerCapture(e.pointerId); }; cv.onpointermove = e => { if (drag !== null) { g.rotation.y += (e.clientX - drag) * .008; drag = e.clientX; } }; cv.onpointerup = cv.onpointercancel = () => drag = null;
+      const loop = ms => { raf = requestAnimationFrame(loop); if (running()) { shape(ms / 1000); if (drag === null) g.rotation.y += .0015; } r.render(scene, cam); }; raf = requestAnimationFrame(loop);
+      return { update() {}, destroy: () => { cancelAnimationFrame(raf); ro.disconnect(); geo.dispose(); r.dispose(); r.forceContextLoss(); } };
+    },
+  };
+  return { open: async (id, el) => V[id](el), ids: Object.keys(V) };
+})();
