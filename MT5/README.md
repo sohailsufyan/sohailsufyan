@@ -496,9 +496,11 @@ File: `Experts/StackFlip_HFT_X_v3_00.mq5`
   - 0 TickBurst (HFT): 5 sec me tick momentum + 20 sec ka micro breakout
   - 1 HolyGrail, 2 Sweep+MSS, 3 FVG-CE, 4 Squeeze, 5 Engulf@EMA20, 6 RSI-2, 7 InsideBar (M1 closed candle)
 - Trade band hote hi 1 sec baad agla trade le sakta hai. Panel me "Signals seen" line batati hai kitne signal aaye aur live spread kitna hai.
-- **Learning:** har strategy ke 2 hisse hain: trend ke saath aur trend ke khilaaf (16 arms). Har trade ka result R me score hota hai.
-  - 8+ trades ke baad score -0.20 se neeche gaya to arm 30 min band rehta hai, phir zero se dubara test hota hai.
-  - 2 signal ek saath aayein to better score wala liya jaata hai. Score restart ke baad bhi yaad rehta hai.
+- **Learning (shadow / paper):** har strategy ka har signal pehle **kaagaz pe** trade hota hai (bina paise), wahi exits aur spread ke saath. Har strategy ke 2 hisse hain: trend ke saath aur trend ke khilaaf (16 arms).
+  - Asli trade sirf wahi arm leta hai jiske 20+ paper trades ho chuke hon aur score +0.20 ya usse upar ho: **LIVE**.
+  - Score girte hi arm wapas **test** pe chala jaata hai. Paise sirf saabit hui strategy pe lagte hain.
+  - 2 LIVE signal ek saath aayein to better score wala liya jaata hai. Score restart ke baad bhi yaad rehta hai.
+  - Shuru me koi strategy LIVE nahi hoti, isliye pehle kuch ghante EA sirf paper pe seekhta hai. Dashboard pe "LEARNING ON PAPER" dikhega.
 - **Profit exit (learned):** har arm yaad rakhta hai ki uske trade aam taur pe kitna chalte hain (MFE). Uske 80% pe trailing 0.5u tight ho jaati hai: "PROFIT LOCK".
 - **Exits (virtual, har tick):**
   - stop 3u
@@ -506,7 +508,7 @@ File: `Experts/StackFlip_HFT_X_v3_00.mq5`
   - time stop: tick trade 90 s / 180 s, M1 trade 3 min / 6 min
   - flip sirf fresh trade pe, aur sirf better score wale arm pe
 - **Pyramid:** trailing chalu ho to har 1.5u pe same lot add, max 5.
-- **Dashboard:** chart pe rangeen panel: ACCOUNT (lot, aaj ka P/L, trades W/L, win %), MARKET (trend, spread, unit, signals), POSITION (side, lot, P/L, mode, line, strategy, status) aur LEARNING table (har strategy ke trades aur score, MUTED laal).
+- **Dashboard:** chart pe rangeen panel: ACCOUNT (lot, aaj ka P/L, trades W/L, win %), MARKET (trend, spread, unit, signals), POSITION (side, lot, P/L, mode, line, strategy, status) aur LEARNING table (har strategy ke paper trades, score aur LIVE/test).
 - **Safety:**
   - orders me 0.5 s gap; broker "too many requests" bole to 30 s ruk jaata hai
   - stop-out guard, margin check, max lot split, filling auto, market band ho to order nahi

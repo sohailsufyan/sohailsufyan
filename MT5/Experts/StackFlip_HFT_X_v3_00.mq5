@@ -10,12 +10,14 @@
 //|     3 FVG 50% (CE) retest            4 Bollinger squeeze release |
 //|     5 Engulfing at EMA20             6 RSI-2 dip / rip           |
 //|     7 Inside-bar breakout   (1-7 on closed M1 candles)           |
-//|  - LEARNING: every strategy is scored twice, with the M5 trend   |
-//|    and against it (16 arms). Score = running average of the     |
-//|    result in units (R). An arm with 8+ trades and a score below  |
-//|    -0.20 is muted for 30 min, then tested again from zero. The   |
-//|    others keep trading. When two signals come together the one  |
-//|    with the better score is taken. Scores survive restarts.      |
+//|  - LEARNING (shadow): every signal of every strategy is traded   |
+//|    ON PAPER first, with the real exits and the spread paid.      |
+//|    Each strategy is scored twice, with the M5 trend and against  |
+//|    it (16 arms). Score = running average of the paper result in  |
+//|    units (R). An arm trades REAL money only when it has 20+     |
+//|    paper trades and a score of +0.20 or better (LIVE); it drops |
+//|    to TEST as soon as its score falls. When two LIVE signals come|
+//|    together the better score is taken. Scores survive restarts.  |
 //|  - PROFIT EXIT learned: each arm remembers how far its trades    |
 //|    usually run (MFE). At 80% of that run the trailing tightens   |
 //|    to 0.5u to bank the profit.                                   |
@@ -89,10 +91,10 @@ const int    M1_BARS         = 130;
 const int    LATE_SEC        = 30;    // an M1 bar first seen later than this is not traded
 const int    NSTRAT          = 8;
 const int    NARMS           = 16;    // strategy x (with / against the M5 trend)
-const double L_ALPHA         = 0.15;  // learning speed
-const int    L_MIN_N         = 8;     // trades before an arm can be muted
-const double L_MUTE_R        = -0.20; // score that mutes an arm
-const int    L_MUTE_SEC      = 1800;  // mute time, then tested again
+const double L_ALPHA         = 0.06;  // learning speed (about the last 30 paper trades count)
+const int    L_MIN_N         = 20;    // paper trades before an arm may trade real money
+const double L_LIVE_R        = 0.20;  // score (R) an arm needs to trade real money
+const int    MAX_SHADOW      = 64;    // shadow (paper) trades kept open at once
 const double L_MFE_INIT      = 2.5;   // starting guess of the usual run (u)
 const double LOCK_MFE        = 0.8;   // profit lock at 80% of the usual run
 const double LOCK_MIN_U      = 2.0;
@@ -148,10 +150,16 @@ int      g_M1Sig[8];            // M1 signals of the current bar, per strategy
 datetime g_M1Bar       = 0;
 long     g_LossArmMs[16];
 double   g_LN[16], g_LR[16], g_LM[16];
-long     g_LMute[16];
 string   g_LastPick    = "-";
 long     g_SeenTick    = 0;     // signals seen this run (diagnostics)
 long     g_SeenM1      = 0;
+//--- shadow (paper) trades: every signal of every arm is traded on paper with the real exit rules
+bool     g_VOn[64];
+int      g_VArm[64], g_VDir[64], g_VPhase[64];
+double   g_VEntry[64], g_VU[64], g_VBest[64], g_VLine[64];
+long     g_VMs[64];
+datetime g_VBar[16];             // M1 arms: one paper trade per arm and bar
+long     g_ShadowDone  = 0;
 long     g_Wins        = 0;     // closed baskets this run
 long     g_Losses      = 0;
 long     g_LastCloseMs = 0;
@@ -781,20 +789,22 @@ string ArmName(int arm) { return StratName(arm / 2) + ((arm % 2 == 0) ? " (with 
 
 int ArmOf(int strat, int dir) { return strat * 2 + ((g_Trend != 0 && dir == g_Trend) ? 0 : 1); }
 
-string LKey(int arm, string k) { return GVKey("L" + IntegerToString(arm) + k); }
+string LKey(int arm, string k) { return GVKey("S" + IntegerToString(arm) + k); }   // "S" = shadow learning
 
 void LoadLearning()
 {
    for(int a = 0; a < NARMS; a++)
    {
-      g_LN[a]    = GlobalVariableCheck(LKey(a, "n")) ? GlobalVariableGet(LKey(a, "n")) : 0.0;
-      g_LR[a]    = GlobalVariableCheck(LKey(a, "r")) ? GlobalVariableGet(LKey(a, "r")) : 0.0;
-      g_LM[a]    = GlobalVariableCheck(LKey(a, "m")) ? GlobalVariableGet(LKey(a, "m")) : L_MFE_INIT;
-      g_LMute[a] = GlobalVariableCheck(LKey(a, "x")) ? (long)GlobalVariableGet(LKey(a, "x")) : 0;
+      g_LN[a] = GlobalVariableCheck(LKey(a, "n")) ? GlobalVariableGet(LKey(a, "n")) : 0.0;
+      g_LR[a] = GlobalVariableCheck(LKey(a, "r")) ? GlobalVariableGet(LKey(a, "r")) : 0.0;
+      g_LM[a] = GlobalVariableCheck(LKey(a, "m")) ? GlobalVariableGet(LKey(a, "m")) : L_MFE_INIT;
+      if(!MathIsValidNumber(g_LN[a]) || g_LN[a] < 0.0) g_LN[a] = 0.0;
       if(!MathIsValidNumber(g_LR[a])) g_LR[a] = 0.0;
       if(!MathIsValidNumber(g_LM[a]) || g_LM[a] <= 0.0) g_LM[a] = L_MFE_INIT;
       g_LossArmMs[a] = 0;
+      g_VBar[a] = 0;
    }
+   for(int v = 0; v < MAX_SHADOW; v++) g_VOn[v] = false;
 }
 
 void SaveArm(int a)
@@ -802,51 +812,107 @@ void SaveArm(int a)
    GlobalVariableSet(LKey(a, "n"), g_LN[a]);
    GlobalVariableSet(LKey(a, "r"), g_LR[a]);
    GlobalVariableSet(LKey(a, "m"), g_LM[a]);
-   GlobalVariableSet(LKey(a, "x"), (double)g_LMute[a]);
 }
 
-bool ArmMuted(int a)
-{
-   long nowS = (long)TimeCurrent();
-   if(g_LMute[a] <= 0) return false;
-   if(nowS < g_LMute[a]) return true;
-   g_LMute[a] = 0;                        // mute over: test it again from zero
-   g_LR[a] = 0.0;
-   SaveArm(a);
-   Print("Learning: ", ArmName(a), " unmuted, testing again");
-   return false;
-}
+// an arm trades real money only after it proved itself on paper
+bool ArmLive(int a) { return g_LN[a] >= L_MIN_N && g_LR[a] >= L_LIVE_R; }
 
-// record the result of the basket that is being closed
-void LearnFromClose(double pnl)
+void LearnUpdate(int a, double r, double mfe)
 {
-   if(g_Dir == 0 || g_EntryA <= 0.0) return;
-   int a = g_Arm;
    if(a < 0 || a >= NARMS) return;
-   int count, d; double lots, p2, avg, fp, lp; bool mx;
-   GetBasket(count, d, lots, p2, avg, fp, lp, mx);
-   double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
-   double tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
-   if(ts <= 0.0 || tv <= 0.0 || lots <= 0.0) return;
-   double perU = g_EntryA / ts * tv * lots;
-   if(perU <= 0.0) return;
-   double r = MathMax(-5.0, MathMin(10.0, pnl / perU));
-   double fav = (g_Dir > 0) ? g_Best - g_EntryPx : g_EntryPx - g_Best;
-   double mfe = MathMax(0.0, MathMin(20.0, fav / g_EntryA));
+   r = MathMax(-5.0, MathMin(10.0, r));
+   bool was = ArmLive(a);
    g_LN[a] += 1.0;
    g_LR[a] = (g_LN[a] <= 1.0) ? r : (1.0 - L_ALPHA) * g_LR[a] + L_ALPHA * r;
-   if(mfe > 0.0) g_LM[a] = (1.0 - L_ALPHA) * g_LM[a] + L_ALPHA * mfe;
-   if(g_LN[a] >= L_MIN_N && g_LR[a] < L_MUTE_R)
-   {
-      g_LMute[a] = (long)TimeCurrent() + L_MUTE_SEC;
-      Print(StringFormat("Learning: %s muted for %d min (score %.2f after %.0f trades)", ArmName(a), L_MUTE_SEC / 60, g_LR[a], g_LN[a]));
-   }
+   if(mfe > 0.0) g_LM[a] = (1.0 - L_ALPHA) * g_LM[a] + L_ALPHA * MathMin(20.0, mfe);
    SaveArm(a);
-   if(pnl < 0.0) g_LossArmMs[a] = NowMs();
+   g_ShadowDone++;
+   bool now = ArmLive(a);
+   if(now != was)
+      Print(StringFormat("Learning: %s is now %s (score %+.2f after %.0f paper trades)", ArmName(a),
+                         now ? "LIVE" : "back on TEST", g_LR[a], g_LN[a]));
+}
+
+// open a paper trade for this arm (one at a time per arm)
+void ShadowOpen(int a, int dir, double u, long now)
+{
+   if(a < 0 || a >= NARMS || dir == 0 || u <= 0.0) return;
+   if(a / 2 > 0)
+   {
+      datetime bar = iTime(_Symbol, TF_ENTRY, 0);
+      if(g_VBar[a] == bar) return;
+      g_VBar[a] = bar;
+   }
+   int freeSlot = -1;
+   for(int v = 0; v < MAX_SHADOW; v++)
+   {
+      if(g_VOn[v] && g_VArm[v] == a) return;
+      if(!g_VOn[v] && freeSlot < 0) freeSlot = v;
+   }
+   if(freeSlot < 0) return;
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   if(bid <= 0.0 || ask <= 0.0) return;
+   int v = freeSlot;
+   g_VOn[v] = true; g_VArm[v] = a; g_VDir[v] = dir; g_VPhase[v] = 1; g_VU[v] = u; g_VLine[v] = 0.0;
+   g_VEntry[v] = (dir > 0) ? ask : bid;                 // pays the spread like a real trade
+   g_VBest[v]  = (dir > 0) ? bid : ask;
+   g_VMs[v] = now;
+}
+
+// manage paper trades with the same exits as the real basket (no pyramid)
+void ShadowManage(long now)
+{
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   if(bid <= 0.0 || ask <= 0.0) return;
+   for(int v = 0; v < MAX_SHADOW; v++)
+   {
+      if(!g_VOn[v]) continue;
+      int d = g_VDir[v], a = g_VArm[v];
+      double u = g_VU[v], e = g_VEntry[v];
+      double px = (d > 0) ? bid : ask;
+      if(d > 0 && bid > g_VBest[v]) g_VBest[v] = bid;
+      if(d < 0 && ask < g_VBest[v]) g_VBest[v] = ask;
+      double fav = (d > 0) ? g_VBest[v] - e : e - g_VBest[v];
+      if(g_VPhase[v] == 1 && fav >= TRAIL_START_U * u) g_VPhase[v] = 2;
+      if(g_VPhase[v] == 2 && fav >= MathMax(LOCK_MIN_U, LOCK_MFE * g_LM[a]) * u) g_VPhase[v] = 3;
+      bool close = false;
+      if(g_VPhase[v] >= 2)
+      {
+         double be = e + d * BE_LOCK_U * u;
+         double tr = g_VBest[v] - d * ((g_VPhase[v] == 3) ? LOCK_TRAIL_U : TRAIL_U) * u;
+         double cand = (d > 0) ? MathMax(be, tr) : MathMin(be, tr);
+         if(g_VLine[v] <= 0.0 || (d > 0 && cand > g_VLine[v]) || (d < 0 && cand < g_VLine[v])) g_VLine[v] = cand;
+         if((d > 0 && px <= g_VLine[v]) || (d < 0 && px >= g_VLine[v])) close = true;
+      }
+      else
+      {
+         double stop = e - d * STOP_U * u;
+         if((d > 0 && px <= stop) || (d < 0 && px >= stop)) close = true;
+         long held = (now - g_VMs[v]) / 1000;
+         bool tick = (a / 2 == 0);
+         double res = (d > 0) ? px - e : e - px;
+         if(held >= (tick ? TIME_PROFIT_S : M1_TIME_PROFIT_S) && res > 0.0) close = true;
+         if(held >= (tick ? TIME_MAX_S : M1_TIME_MAX_S)) close = true;
+      }
+      if(close)
+      {
+         double res = (d > 0) ? px - e : e - px;
+         LearnUpdate(a, res / u, fav / u);
+         g_VOn[v] = false;
+      }
+   }
+}
+
+// record the result of the real basket that is being closed (stats + short pause for that arm)
+void LearnFromClose(double pnl)
+{
+   if(g_Dir == 0) return;
+   int a = g_Arm;
+   if(a >= 0 && a < NARMS && pnl < 0.0) g_LossArmMs[a] = NowMs();
    if(pnl >= 0.0) g_Wins++; else g_Losses++;
 }
 
-// choose the signal of this tick: best-scoring unmuted arm
+// every signal goes to paper; the real signal is the best LIVE arm
 void PickSignal(int tickSig, long now)
 {
    g_Sig = 0;
@@ -857,7 +923,8 @@ void PickSignal(int tickSig, long now)
       int d = (s == 0) ? tickSig : g_M1Sig[s];
       if(d == 0) continue;
       int a = ArmOf(s, d);
-      if(ArmMuted(a)) continue;
+      ShadowOpen(a, d, (s == 0) ? UnitU() : UnitM1(), now);
+      if(!ArmLive(a)) continue;
       if(g_LossArmMs[a] > 0 && now - g_LossArmMs[a] < LOSS_PAUSE_MS) continue;
       double sc = g_LR[a] + ((s > 0) ? 0.001 : 0.0);      // tie: prefer the M1 setup
       if(sc > bestScore) { bestScore = sc; g_Sig = d; g_SigArm = a; }
@@ -1080,7 +1147,10 @@ void TryEntry(long now)
 {
    if(g_Sig == 0)
    {
-      g_Status = "SCANNING: ticks + M1 setups, learning picks the best arm";
+      int live = 0;
+      for(int a = 0; a < NARMS; a++) if(ArmLive(a)) live++;
+      g_Status = (live == 0) ? StringFormat("LEARNING ON PAPER: %s paper trades done, no strategy proven yet", IntegerToString(g_ShadowDone))
+                             : StringFormat("SCANNING: %d strategy arm(s) LIVE, waiting for their signal", live);
       return;
    }
    if(now - g_LastCloseMs < REENTRY_MS) return;
@@ -1187,7 +1257,6 @@ void UpdatePanel(int count, double lots, double pnl)
    g_LastPanel = t;
 
    int x = DB_X + 10, x2 = DB_X + 210, y = DB_Y + 6;
-   long nowS = (long)TimeCurrent();
    bool live = (g_Status != "" && StringFind(g_Status, "STANDBY") < 0 && StringFind(g_Status, "LOCKED") < 0);
 
    //--- header
@@ -1263,19 +1332,19 @@ void UpdatePanel(int count, double lots, double pnl)
    y += DB_LH + 4;
 
    //--- learning
-   y = DbSection("s_lrn", y, "LEARNING  (trades / score)");
+   y = DbSection("s_lrn", y, "LEARNING  (paper trades / score / LIVE)");
    DbText("lh", x, y, "Strategy      with trend      vs trend", clrGray, 8);
    y += DB_LH;
    for(int st = 0; st < NSTRAT; st++)
    {
       int aw = st * 2, av = st * 2 + 1;
-      bool mw = g_LMute[aw] > nowS, mv = g_LMute[av] > nowS;
+      bool mw = ArmLive(aw), mv = ArmLive(av);
       string k = IntegerToString(st);
       DbText("ln" + k, x, y, StratName(st), clrWhiteSmoke);
-      DbText("lw" + k, x + 112, y, mw ? StringFormat("%3.0f  MUTED", g_LN[aw]) : StringFormat("%3.0f  %+5.2f", g_LN[aw], g_LR[aw]),
-             mw ? clrFireBrick : (g_LN[aw] > 0.0 ? PnlColor(g_LR[aw]) : clrGray));
-      DbText("lv" + k, x + 230, y, mv ? StringFormat("%3.0f  MUTED", g_LN[av]) : StringFormat("%3.0f  %+5.2f", g_LN[av], g_LR[av]),
-             mv ? clrFireBrick : (g_LN[av] > 0.0 ? PnlColor(g_LR[av]) : clrGray));
+      DbText("lw" + k, x + 112, y, StringFormat("%3.0f %+5.2f %s", g_LN[aw], g_LR[aw], mw ? "LIVE" : "test"),
+             mw ? clrLime : (g_LN[aw] > 0.0 ? (g_LR[aw] < 0.0 ? clrTomato : clrSilver) : clrGray));
+      DbText("lv" + k, x + 240, y, StringFormat("%3.0f %+5.2f %s", g_LN[av], g_LR[av], mv ? "LIVE" : "test"),
+             mv ? clrLime : (g_LN[av] > 0.0 ? (g_LR[av] < 0.0 ? clrTomato : clrSilver) : clrGray));
       y += DB_LH;
    }
    ObjectSetInteger(0, DbName("bg"), OBJPROP_YSIZE, y - DB_Y + 6);
@@ -1388,6 +1457,7 @@ void OnTick()
    static int s_prevTick = 0;
    if(tickSig != 0 && tickSig != s_prevTick) g_SeenTick++;
    s_prevTick = tickSig;
+   ShadowManage(now);
    PickSignal(tickSig, now);
 
    if(count == 0)
