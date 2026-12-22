@@ -451,3 +451,34 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
   the Friday lot factor is skipped (no weekend gap).
 - **Optional (OFF):** rollover no-entry window, daily max loss %
 - **Risk:** each losing stack costs about 15% of balance by default. Test on demo first.
+
+## StackFlip Scalper X v2.00 (pure scalping, any symbol) – `Experts/StackFlip_Scalper_X_v2_00.mq5`
+
+Sirf 2 inputs: **Lot size** (fixed) aur **Max daily DD %**. Baaki sab andar built-in hai.
+
+- **Kahan chalta hai:** kisi bhi symbol pe (Gold, BTC, ETH, FX, oil, silver). Har symbol ka apna chart lagao. Magic number symbol ke naam se khud banta hai.
+- **Ek symbol, ek chart:** usi symbol ka doosra chart standby me rehta hai.
+- **Signal:** sirf band hui M1 candle pe, BUY aur SELL dono, hamesha trend ki direction me. Trend 3 me se 2 se tay hota hai: M5 EMA21/34, M15 EMA21/34, aur M1 close vs EMA50.
+- **7 entry triggers:**
+  - Holy Grail (ADX 25+)
+  - Liquidity sweep + MSS
+  - FVG 50% retest
+  - Bollinger squeeze release
+  - EMA20 pe engulfing
+  - RSI-2 dip/rip
+  - Inside-bar breakout
+- **Anti-chase:** EMA20 se 1.5 ATR se door ho to entry nahi.
+- **Pyramid:** wahi fixed lot, sirf running profit me. Break-even lock ke baad har 1 ATR(M5) pe ek add, max 8 adds.
+- **Exit (virtual, broker SL/TP nahi):**
+  - Phase 1: 2.5 ATR ka cushion, sirf M1 close pe check (wick ignore). Emergency stop 4 ATR pe.
+  - Phase 2: 1.5 ATR profit ke baad line = average price + 0.3 ATR.
+  - Phase 3: 2.5 ATR ke baad 2 ATR ka chandelier trail. Har add pe 0.15 tight hota hai, kam se kam 1 ATR.
+  - Ulta signal aaye to flip.
+  - 8 bar tak move na ho aur profit me ho to stagnation close.
+- **Max daily DD:** account equity din ki shuruaat se itna % gire to is EA ki trades band hoti hain, aur agle server din tak nayi entry nahi.
+- **Stop-out guard:** margin level broker stop-out + 50% se neeche jaye to basket band.
+- **Lot account ke liye bahut bada ho** (guard turant close kar deta) to entry bheji hi nahi jati.
+- **Kya nahi hai:** spread filter, news/session block, swing trades, sirf ek side wali strategies.
+- **Kisi ko nahi chhedta:** doosre EA, manual ya doosre symbol ki trades kabhi close ya modify nahi karta. Netting account pe agar usi symbol pe doosri position khuli ho to trade nahi karta.
+
+High risk hai, pyramiding ke saath. Gap ya spike pe nuksaan socha hua se zyada ho sakta hai. **Pehle demo pe chalao.**
