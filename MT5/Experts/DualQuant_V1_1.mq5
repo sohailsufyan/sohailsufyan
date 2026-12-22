@@ -67,7 +67,8 @@
 //|           DCA (one-sided basket, any leg) runs until the latest   |
 //|           HP signal since the basket opened is against it, then   |
 //|           hedge; an HP signal its way turns DCA back on.          |
-//|           Faster unlock: step 1 on an M1 or M5 turn, step 2 on M5 |
+//|           Faster unlock: step 1 on an M5 turn (M1 too when HMM is |
+//|           TREND), step 2 on M5                                    |
 //|           (was M15); a fresh HP signal the other way banks the    |
 //|           whole winning side at once.                             |
 //|           candle -> entry on 50% pullback; failed breakout never |
@@ -3416,12 +3417,14 @@ bool ManageFreezeLockAndUnwind(BasketState &st, const BasketInfo &b)
                        ? (e21M5 > 0.0 && c1 < e21M5 && c1 < o1)
                        : (e21M5 > 0.0 && c1 > e21M5 && c1 > o1);
 
-   // v18.45 faster: an M1 close across the M1 EMA21 (candle that way) also confirms; a fresh HP
-   // signal the other way confirms and banks the whole winning side at once
+   // v18.45 faster: in a trending market (HMM TREND) an M1 close across the M1 EMA21 (candle that
+   // way) also confirms; in a range / chop only M5 (fewer false unlocks and relocks). A fresh HP
+   // signal the other way confirms and banks the whole winning side at once.
    double e21M1 = CalcFastEma(PERIOD_M1, 21, 1);
    double m1c = iClose(_Symbol, PERIOD_M1, 1), m1o = iOpen(_Symbol, PERIOD_M1, 1);
-   bool m1Turn = (winDir > 0) ? (e21M1 > 0.0 && m1c < e21M1 && m1c < m1o)
-                              : (e21M1 > 0.0 && m1c > e21M1 && m1c > m1o);
+   bool m1Turn = (gHmmState == HMM_TRENDING) &&
+                 ((winDir > 0) ? (e21M1 > 0.0 && m1c < e21M1 && m1c < m1o)
+                               : (e21M1 > 0.0 && m1c > e21M1 && m1c > m1o));
    bool hpTurn = HpTurnAgainst(winDir);
    revConfirmed = (revConfirmed || m1Turn || hpTurn);
    if(!revConfirmed) { st.statusText = "1:1 FROZEN | WIN +$" + DoubleToString(winPL, 1); return true; }
