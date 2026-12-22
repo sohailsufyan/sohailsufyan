@@ -5,7 +5,7 @@
 //| WHAT IT DOES                                                     |
 //|  - 8 strategies, BUY and SELL, no fixed filter (no trend rule,   |
 //|    no ADX gate, no anti-chase): LEARNING decides what it takes.  |
-//|     0 Tick burst (HFT): 5 s tick momentum + 30 s micro breakout  |
+//|     0 Tick burst (HFT): 5 s tick momentum + 20 s micro breakout  |
 //|     1 Holy Grail EMA20 tag + break   2 Liquidity sweep + MSS     |
 //|     3 FVG 50% (CE) retest            4 Bollinger squeeze release |
 //|     5 Engulfing at EMA20             6 RSI-2 dip / rip           |
@@ -30,7 +30,7 @@
 //|                           until the next day (0 = off)           |
 //|                                                                  |
 //| BUILT IN                                                         |
-//|  Unit u: tick burst max(0.12 x ATR14(M1), 1.5 x spread),         |
+//|  Unit u: tick burst max(0.12 x ATR14(M1), 1 x spread),           |
 //|          M1 setups  max(0.5 x ATR14(M1), 2 x spread).            |
 //|  Exit, every tick:                                               |
 //|   - virtual stop 3u from the first entry                         |
@@ -39,11 +39,11 @@
 //|   - learned profit lock: trailing 0.5u after 80% of the arm's    |
 //|     usual run (at least 2u)                                      |
 //|   - time stop without trailing: tick burst 90 s in profit / 180 s|
-//|     M1 setups 8 min in profit / 20 min                           |
+//|     M1 setups 3 min in profit / 6 min                            |
 //|   - flip: opposite signal, trade not trailing yet, and the other |
 //|     arm has a better learned score                               |
 //|  Pyramid: trailing active, every 1.5u beyond the last add, max 5.|
-//|  Re-entry: 2 s after a close (15 s for the same arm after a loss)|
+//|  Re-entry: 1 s after a close (15 s for the same arm after a loss)|
 //|  Order pacing: at least 0.5 s between orders; 30 s pause after a |
 //|   "too many requests" reply (brokers block spammers).            |
 //|  Stop-out guard (only when this EA's own trades are losing),     |
@@ -79,10 +79,10 @@ const string EA_TAG = "HFX";
 #define TF_T1           PERIOD_M5
 const int    TICK_BUF        = 4096;  // ticks kept in memory
 const long   W_MS            = 5000;  // momentum window
-const long   R_MS            = 30000; // range window before the momentum window
+const long   R_MS            = 20000; // range window before the momentum window
 const int    MIN_TICKS_W     = 3;
 const double UNIT_ATR        = 0.12;  // tick burst: u = 0.12 x ATR(M1) ...
-const double UNIT_SPREAD     = 1.5;   // ... at least 1.5 x spread
+const double UNIT_SPREAD     = 1.0;   // ... at least 1 x spread
 const double UNIT_M1_ATR     = 0.5;   // M1 setups: u = 0.5 x ATR(M1) ...
 const double UNIT_M1_SPREAD  = 2.0;   // ... at least 2 x spread
 const int    M1_BARS         = 130;
@@ -97,18 +97,18 @@ const double L_MFE_INIT      = 2.5;   // starting guess of the usual run (u)
 const double LOCK_MFE        = 0.8;   // profit lock at 80% of the usual run
 const double LOCK_MIN_U      = 2.0;
 const double LOCK_TRAIL_U    = 0.5;
-const double ENTRY_VEL_U     = 1.0;
+const double ENTRY_VEL_U     = 0.6;
 const double STOP_U          = 3.0;
 const double TRAIL_START_U   = 1.5;
 const double TRAIL_U         = 1.0;
 const double BE_LOCK_U       = 0.3;
 const int    TIME_PROFIT_S   = 90;    // tick burst
 const int    TIME_MAX_S      = 180;
-const int    M1_TIME_PROFIT_S = 480;  // M1 setups
-const int    M1_TIME_MAX_S   = 1200;
+const int    M1_TIME_PROFIT_S = 180;  // M1 setups
+const int    M1_TIME_MAX_S   = 360;
 const double ADD_STEP_U      = 1.5;
 const int    MAX_ADDS        = 5;
-const long   REENTRY_MS      = 2000;
+const long   REENTRY_MS      = 1000;
 const long   LOSS_PAUSE_MS   = 15000;
 const long   ORDER_GAP_MS    = 500;
 const long   BUSY_PAUSE_MS   = 30000;
@@ -150,6 +150,8 @@ long     g_LossArmMs[16];
 double   g_LN[16], g_LR[16], g_LM[16];
 long     g_LMute[16];
 string   g_LastPick    = "-";
+long     g_SeenTick    = 0;     // signals seen this run (diagnostics)
+long     g_SeenM1      = 0;
 long     g_LastCloseMs = 0;
 long     g_LastOrderMs = 0;
 long     g_BusyUntil   = 0;
@@ -1133,6 +1135,8 @@ void UpdatePanel(int count, double lots, double pnl)
    s += StringFormat("Basket %s x%d (%.2f lot) | adds %d | %s | P/L %.2f\n", side, count, lots, g_Adds,
                      g_Phase == 2 ? "TRAILING" : "fresh", pnl);
    s += StringFormat("Line %s | trades this run %s\n", (g_Line > 0.0) ? DoubleToString(g_Line, _Digits) : "-", IntegerToString(g_Trades));
+   s += StringFormat("Signals seen: tick %s | M1 %s | spread %s\n", IntegerToString(g_SeenTick), IntegerToString(g_SeenM1),
+                     DoubleToString(SpreadPrice(), _Digits));
    s += "Status: " + g_Status + "\n";
    s += "Last close: " + g_LastClose + "\n";
    s += "LEARNING   with-trend (n score)   vs-trend (n score)\n";
@@ -1240,11 +1244,17 @@ void OnTick()
          g_M1Bar = bar0;
       }
       else if(EvaluateM1(g_M1Sig))
+      {
          g_M1Bar = bar0;
+         for(int s = 1; s < NSTRAT; s++) if(g_M1Sig[s] != 0) g_SeenM1++;
+      }
       else
          for(int s = 0; s < NSTRAT; s++) g_M1Sig[s] = 0;
    }
    int tickSig = (bid > 0.0 && ask > 0.0) ? TickSignal(UnitU(), now, (bid + ask) / 2.0) : 0;
+   static int s_prevTick = 0;
+   if(tickSig != 0 && tickSig != s_prevTick) g_SeenTick++;
+   s_prevTick = tickSig;
    PickSignal(tickSig, now);
 
    if(count == 0)

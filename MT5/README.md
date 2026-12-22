@@ -493,8 +493,9 @@ File: `Experts/StackFlip_HFT_X_v3_00.mq5`
 
 **Kaise chalta hai**
 - Har tick padhta hai. 8 strategies, BUY aur SELL dono. Koi fix shart nahi (trend rule, ADX gate, anti-chase nahi).
-  - 0 TickBurst (HFT): 5 sec me tick momentum + 30 sec ka micro breakout
+  - 0 TickBurst (HFT): 5 sec me tick momentum + 20 sec ka micro breakout
   - 1 HolyGrail, 2 Sweep+MSS, 3 FVG-CE, 4 Squeeze, 5 Engulf@EMA20, 6 RSI-2, 7 InsideBar (M1 closed candle)
+- Trade band hote hi 1 sec baad agla trade le sakta hai. Panel me "Signals seen" line batati hai kitne signal aaye aur live spread kitna hai.
 - **Learning:** har strategy ke 2 hisse hain: trend ke saath aur trend ke khilaaf (16 arms). Har trade ka result R me score hota hai.
   - 8+ trades ke baad score -0.20 se neeche gaya to arm 30 min band rehta hai, phir zero se dubara test hota hai.
   - 2 signal ek saath aayein to better score wala liya jaata hai. Score restart ke baad bhi yaad rehta hai.
@@ -502,7 +503,7 @@ File: `Experts/StackFlip_HFT_X_v3_00.mq5`
 - **Exits (virtual, har tick):**
   - stop 3u
   - +1.5u ke baad trailing 1u, kam se kam average + 0.3u lock
-  - time stop: tick trade 90 s / 180 s, M1 trade 8 min / 20 min
+  - time stop: tick trade 90 s / 180 s, M1 trade 3 min / 6 min
   - flip sirf fresh trade pe, aur sirf better score wale arm pe
 - **Pyramid:** trailing chalu ho to har 1.5u pe same lot add, max 5.
 - **Safety:**
