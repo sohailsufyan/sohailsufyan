@@ -49,6 +49,12 @@
 //|           trend room (ADR + liquidity) tunes trail / partial,    |
 //|           liquidity partial, session scaling, equity guard,      |
 //|           phone alerts                                           |
+//|   v18.44: no entry blocks / no lot or DD limits, DCA only in a   |
+//|           clear trend (HMM TREND + 7 of 10 TFs), else hedge      |
+//|   v18.45: basket slots: a hedged / locked basket is parked and   |
+//|           keeps its own DCA, hedge, harvest, lock and trail;     |
+//|           new signals open in a free slot (magic + 2k), so new   |
+//|           trades never stop. Only 10 main inputs, rest built in. |
 //|           candle -> entry on 50% pullback; failed breakout never |
 //|           gets DCA (hedge only); M1 pullback only in trend       |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
@@ -141,6 +147,7 @@ struct BasketState
 };
 
 #define TAG_MAX 30   // v18.42: number of tracked setups
+#define SLOT_MAX 30  // v18.45: baskets per engine (slot k magic = engine magic + 2k)
 
 struct TagStat
 {
@@ -153,65 +160,59 @@ struct TagStat
 //+------------------------------------------------------------------+
 //| INPUT PARAMETERS                                                 |
 //+------------------------------------------------------------------+
-input group "=== 1. ENGINES ==="
+input group "=== MAIN SETTINGS (everything else is built in) ==="
 input ENUM_TRADE_MODE    InpTradeMode            = TM_DUAL; // Trading Mode: Dual / Pure Scalping / Swing Only
-input bool               InpEnableScalpEngine    = true  ; // Enable M1 Fast Scalp Engine
-input bool               InpEnableSwingEngine    = true  ; // Enable Swing Quant Engine
-input ulong              InpMagicScalp           = 182001; // Magic Number: Scalp Engine
-input ulong              InpMagicSwing           = 182002; // Magic Number: Swing Engine
+const bool               InpEnableScalpEngine    = true  ; // Enable M1 Fast Scalp Engine
+const bool               InpEnableSwingEngine    = true  ; // Enable Swing Quant Engine
+const ulong              InpMagicScalp           = 182001; // Magic Number: Scalp Engine
+const ulong              InpMagicSwing           = 182002; // Magic Number: Swing Engine
 
-input group "=== 2. LOTS ==="
 input double             InpScalpBaseLot         = 0.01  ; // Scalp Base Lot (0 = Auto Risk)
 input double             InpSwingBaseLot         = 0.01  ; // Swing Base Lot (0 = Auto Risk)
-input double             InpAutoRiskPct          = 0.50  ; // Auto Lot Risk % (when BaseLot = 0)
+const double             InpAutoRiskPct          = 0.50  ; // Auto Lot Risk % (when BaseLot = 0)
 const double             InpMaxSingleLot         = 0.0   ; // FIXED (hidden): Hard Max Lot Per Order (0 = no EA cap: broker max per order, bigger lots split)
 const double             InpMaxBasketLots        = 0.0   ; // FIXED (hidden): Gross-lot cap per engine basket (0 = unlimited)
 const double             InpMaxCombinedLots      = 0.0   ; // FIXED (hidden): Gross-lot cap for both EA engines on this symbol (0 = unlimited)
 input bool               InpCompoundLots         = true  ; // Compounding: fixed base lot grows/shrinks with balance
-input double             InpCompoundMaxX         = 3.0   ; // Compounding: max lot multiple (min is 0.5x)
-input double             InpCompoundStartBal     = 0.0   ; // Compounding: start balance (0 = balance at first run)
+const double             InpCompoundMaxX         = 3.0   ; // Compounding: max lot multiple (min is 0.5x)
+const double             InpCompoundStartBal     = 0.0   ; // Compounding: start balance (0 = balance at first run)
 
-input group "=== 3. PROFIT EXIT ==="
 input double             InpScalpMinProfitUsd    = 4.0   ; // Scalp MIN Profit ($) to Arm Trail (auto-raised by ATR x lots)
 input double             InpSwingMinProfitUsd    = 12.0  ; // Swing MIN Profit ($) to Arm Trail (auto-raised by ATR x lots)
 input double             InpProfitRetracePct     = 32.0  ; // Trail Retrace % from Peak Profit
-input double             InpRunnerPartialPct     = 30.0  ; // Runner partial: book this % of lots once (0 = off, profit only)
-input double             InpRunnerPartialAtr     = 2.0   ; // Runner partial at this x ATR from average (swing M15, scalp M5)
+const double             InpRunnerPartialPct     = 30.0  ; // Runner partial: book this % of lots once (0 = off, profit only)
+const double             InpRunnerPartialAtr     = 2.0   ; // Runner partial at this x ATR from average (swing M15, scalp M5)
 const bool               InpTagAutoOff           = true  ; // FIXED (hidden): Switch off a weak setup (1 probe trade per day)
 const int                InpTagOffMinTrades      = 30    ; // FIXED (hidden): Weak setup: min trades before judging
 const double             InpTagOffWinPct         = 35.0  ; // FIXED (hidden): Weak setup: win rate % below this = off
 
-input group "=== 4. RECOVERY (DCA / HEDGE) ==="
-input ENUM_RECOVERY_MODE InpRecMode              = REC_HYBRID_DCA_HEDGE; // Recovery Mode
-input int                InpScalpStepPts         = 220   ; // Scalp MIN Recovery Step (Points); real step = 0.8 x ATR(M15)
-input int                InpSwingStepPts         = 450   ; // Swing MIN Recovery Step (Points); real step = 1.6 x ATR(M15)
-input double             InpDcaMultiplier        = 1.25  ; // DCA Multiplier (used when Smart Martingale is OFF)
-input bool               InpUseSmartMarti        = true  ; // Smart Martingale: DCA lot multiplier from setup strength
-input double             InpMartiMinMult         = 1.10  ; // Smart Martingale: multiplier on a weak setup
+const ENUM_RECOVERY_MODE InpRecMode              = REC_HYBRID_DCA_HEDGE; // Recovery Mode
+const int                InpScalpStepPts         = 220   ; // Scalp MIN Recovery Step (Points); real step = 0.8 x ATR(M15)
+const int                InpSwingStepPts         = 450   ; // Swing MIN Recovery Step (Points); real step = 1.6 x ATR(M15)
+const double             InpDcaMultiplier        = 1.25  ; // DCA Multiplier (used when Smart Martingale is OFF)
+const bool               InpUseSmartMarti        = true  ; // Smart Martingale: DCA lot multiplier from setup strength
+const double             InpMartiMinMult         = 1.10  ; // Smart Martingale: multiplier on a weak setup
 input double             InpMartiMaxMult         = 1.80  ; // Smart Martingale: multiplier on a strong setup
-input int                InpMartiSlowAfterLegs   = 4     ; // Smart Martingale: halve the extra size from this leg on
+const int                InpMartiSlowAfterLegs   = 4     ; // Smart Martingale: halve the extra size from this leg on
 const double             InpMartiMaxLegX         = 0.0   ; // FIXED (hidden): Smart Martingale: max one DCA leg = base lot x this (0 = no cap)
-input int                InpMaxDcaCount          = 0     ; // Max legs per basket (0 = unlimited)
-input bool               InpUseFreezeLock        = true  ; // Emergency 1:1 Freeze Lock + Unwind
+const int                InpMaxDcaCount          = 0     ; // Max legs per basket (0 = unlimited)
+const bool               InpUseFreezeLock        = true  ; // Emergency 1:1 Freeze Lock + Unwind
 input int                InpFreezeTriggerLegs    = 4     ; // Trigger 1:1 Freeze at N Open Legs
 
-input group "=== 5. DRAWDOWN % ==="
 const double             InpMaxDailyDDPct        = 0.0   ; // FIXED (hidden): Daily drawdown halt % (0 = off)
 const double             InpMaxPeakDDPct         = 0.0   ; // FIXED (hidden): Peak-equity drawdown halt % (0 = off)
 const double             InpThrottleDDPct        = 4.0   ; // FIXED (hidden): Drawdown % to Trigger Auto-Throttle
 const bool               InpPeakDDResetDaily     = true  ; // FIXED (hidden): Reset peak equity at each new server day
-input bool               InpFridayCloseGuard     = true  ; // Friday Guard: no new entries/DCA late Friday (Gold/FX Only)
-input bool               InpFridayProfitClose    = false ; // Friday Guard also closes baskets in profit (off = trend trail only)
-input bool               InpStagnationExit       = false ; // Scalp stagnation profit exit in a range (off = trend trail only)
+const bool               InpFridayCloseGuard     = true  ; // Friday Guard: no new entries/DCA late Friday (Gold/FX Only)
+const bool               InpFridayProfitClose    = false ; // Friday Guard also closes baskets in profit (off = trend trail only)
+const bool               InpStagnationExit       = false ; // Scalp stagnation profit exit in a range (off = trend trail only)
 
-input group "=== 6. DISPLAY ==="
-input bool               InpShowHUD              = true  ; // Show On-Chart Quant Dashboard
-input bool               InpShowOrderFlow        = true  ; // Footprint + Volume Profile + Liquidity Heatmap
-input bool               InpUseBinanceCrypto     = true  ; // Crypto: real order book + trades from Binance (WebRequest)
+const bool               InpShowHUD              = true  ; // Show On-Chart Quant Dashboard
+const bool               InpShowOrderFlow        = true  ; // Footprint + Volume Profile + Liquidity Heatmap
+const bool               InpUseBinanceCrypto     = true  ; // Crypto: real order book + trades from Binance (WebRequest)
 
-input group "=== 7. NEWS & MACRO ==="
-input bool               InpUseNewsFilter        = true  ; // Pause new entries around high-impact news
-input bool               InpUseMacroBias         = true  ; // Block entries against strong Dollar/DXY/Fed/crypto bias
+const bool               InpUseNewsFilter        = true  ; // Pause new entries around high-impact news
+const bool               InpUseMacroBias         = true  ; // Block entries against strong Dollar/DXY/Fed/crypto bias
 
 //+------------------------------------------------------------------+
 //| ADVANCED SETTINGS (v18.41: all shown as inputs, groups 8-15)    |
@@ -233,227 +234,216 @@ const string OF_HOST2         = "https://api.binance.com";
 
 // v18.28 News & macro settings
 #define MX_LIST_MAX 8
-input group "=== 8. NEWS ALERT TUNING ==="
-input int    MX_NEWS_BEFORE_MIN    = 15;     // blackout minutes before a high-impact event
-input int    MX_NEWS_AFTER_MIN     = 15;     // blackout minutes after
+const int    MX_NEWS_BEFORE_MIN    = 15;     // blackout minutes before a high-impact event
+const int    MX_NEWS_AFTER_MIN     = 15;     // blackout minutes after
 const double MX_BIAS_BLOCK         = 0.50;   // FIXED (hidden): block entries when bias against trade >= this
-input bool   MX_POPUP_ALERTS       = true;   // MT5 alert window for big news
-input bool   MX_PUSH_ALERTS        = true;   // phone push (if MetaQuotes ID is set)
+const bool   MX_POPUP_ALERTS       = true;   // MT5 alert window for big news
+const bool   MX_PUSH_ALERTS        = true;   // phone push (if MetaQuotes ID is set)
 const string MX_FAPI               = "https://fapi.binance.com";
 
-input group "=== 9. ATR / RECOVERY TUNING ==="
-input double ATR_STEP_MULT_SCALP  = 0.80;  // Recovery step = 0.80 x ATR (scalp)
-input double ATR_STEP_MULT_SWING  = 1.60;  // Recovery step = 1.60 x ATR (swing)
-input double ATR_ARM_MULT_SCALP   = 0.50;  // Trail arms at 0.50 x ATR move on open lots (scalp)
-input double ATR_ARM_MULT_SWING   = 1.00;  // Trail arms at 1.00 x ATR move on open lots (swing)
-input double ATR_RIDE_MULT_SCALP  = 0.30;  // Kalman flip buffer = 0.30 x ATR (scalp)
-input double ATR_RIDE_MULT_SWING  = 0.45;  // Kalman flip buffer = 0.45 x ATR (swing)
+const double ATR_STEP_MULT_SCALP  = 0.80;  // Recovery step = 0.80 x ATR (scalp)
+const double ATR_STEP_MULT_SWING  = 1.60;  // Recovery step = 1.60 x ATR (swing)
+const double ATR_ARM_MULT_SCALP   = 0.50;  // Trail arms at 0.50 x ATR move on open lots (scalp)
+const double ATR_ARM_MULT_SWING   = 1.00;  // Trail arms at 1.00 x ATR move on open lots (swing)
+const double ATR_RIDE_MULT_SCALP  = 0.30;  // Kalman flip buffer = 0.30 x ATR (scalp)
+const double ATR_RIDE_MULT_SWING  = 0.45;  // Kalman flip buffer = 0.45 x ATR (swing)
 // v18.29 Scalp fixes
-input group "=== 10. SCALP FILTER TUNING ==="
 const int    SCALP_CUT_FLIP_COUNT   = 6;     // FIXED (hidden): no scalp entry when >= this many of 10 TFs are against it
 const double SCALP_SPREAD_MAX_SHARE = 0.0;   // FIXED (hidden): skip scalp if spread cost > this share of scalp min profit (0 = off)
-input double SCALP_PULL_MAX_ATR     = 1.20;  // M1 pullback: close must be within 1.2 x ATR(M1) of EMA21
+const double SCALP_PULL_MAX_ATR     = 1.20;  // M1 pullback: close must be within 1.2 x ATR(M1) of EMA21
 // v18.32 recovery upgrades
-input group "=== 11. DCA GRID / EXHAUSTION / UNLOCK ==="
-input double STEP_GROW_LIN          = 0.30;  // step x (1 + 0.30(n-1) + 0.05(n-1)(n-2)): 1.0,1.3,1.7,2.2,2.8
-input double STEP_GROW_QUAD         = 0.05;
-input double DCA_FORCE_STEP_MULT    = 2.00;  // DCA without exhaustion only after 2 x step against
-input double DCA_RSI_LOW            = 30.0;  // M5 RSI exhaustion for a buy DCA
-input double DCA_RSI_HIGH           = 70.0;  // M5 RSI exhaustion for a sell DCA
-input double DCA_FLOW_PCT           = 58.0;  // 2-min buy% (sell% for sells) that shows the turn
-input double UNWIND_STAGE1_FRAC     = 0.50;  // staged unlock: bank this share of the winning side first
+const double STEP_GROW_LIN          = 0.30;  // step x (1 + 0.30(n-1) + 0.05(n-1)(n-2)): 1.0,1.3,1.7,2.2,2.8
+const double STEP_GROW_QUAD         = 0.05;
+const double DCA_FORCE_STEP_MULT    = 2.00;  // DCA without exhaustion only after 2 x step against
+const double DCA_RSI_LOW            = 30.0;  // M5 RSI exhaustion for a buy DCA
+const double DCA_RSI_HIGH           = 70.0;  // M5 RSI exhaustion for a sell DCA
+const double DCA_FLOW_PCT           = 58.0;  // 2-min buy% (sell% for sells) that shows the turn
+const double UNWIND_STAGE1_FRAC     = 0.50;  // staged unlock: bank this share of the winning side first
 // v18.37 Trend capture (re-entry, missed-move catcher, runner pyramiding)
-input group "=== 12. TREND CAPTURE (RE-ENTRY / MISSED MOVE / PYRAMID) ==="
-input int    RE_SWING_MIN         = 240;   // swing re-entry window after a profitable close (min)
-input int    RE_SCALP_MIN         = 30;    // scalp re-entry window after a profitable close (min)
-input double MISS_MOVE_ATR        = 2.0;   // missed move = 2 x ATR(M15) within MISS_BARS M5 bars
-input int    MISS_BARS            = 12;    // M5 bars looked back (1 hour)
-input int    MISS_WINDOW_MIN      = 60;    // catcher stays armed this long
-input int    MISS_MIN_MTF         = 7;     // catcher needs this many of 10 TFs in direction
-input int    SW_PYR_MAX           = 3;     // strong runner: max pyramid adds
-input double SW_PYR_STEP_ATR      = 1.0;   // add only after price moved 1 x ATR(M15) beyond the last leg
-input double SW_PYR_CUSHION_ATR   = 1.0;   // new average must stay 1 x ATR(M15) inside profit
-input double SIG_ADD_CUSHION_ATR  = 0.5;   // signal add: new average must stay this x ATR(M15) inside profit
-input double SW_PYR_LOT_FRAC      = 0.50;  // pyramid lot = base lot x this
-input double SW_TREND_BAYES_EASE  = 0.07;  // strong trend: swing Bayes threshold lowered by this (min 0.50)
+const int    RE_SWING_MIN         = 240;   // swing re-entry window after a profitable close (min)
+const int    RE_SCALP_MIN         = 30;    // scalp re-entry window after a profitable close (min)
+const double MISS_MOVE_ATR        = 2.0;   // missed move = 2 x ATR(M15) within MISS_BARS M5 bars
+const int    MISS_BARS            = 12;    // M5 bars looked back (1 hour)
+const int    MISS_WINDOW_MIN      = 60;    // catcher stays armed this long
+const int    MISS_MIN_MTF         = 7;     // catcher needs this many of 10 TFs in direction
+const int    SW_PYR_MAX           = 3;     // strong runner: max pyramid adds
+const double SW_PYR_STEP_ATR      = 1.0;   // add only after price moved 1 x ATR(M15) beyond the last leg
+const double SW_PYR_CUSHION_ATR   = 1.0;   // new average must stay 1 x ATR(M15) inside profit
+const double SIG_ADD_CUSHION_ATR  = 0.5;   // signal add: new average must stay this x ATR(M15) inside profit
+const double SW_PYR_LOT_FRAC      = 0.50;  // pyramid lot = base lot x this
+const double SW_TREND_BAYES_EASE  = 0.07;  // strong trend: swing Bayes threshold lowered by this (min 0.50)
 
 // v18.34 Strong swing runner (loose trail, profit only)
-input group "=== 13. STRONG SWING RUNNER ==="
-input double SW_STRONG_BAYES      = 0.75;  // Bayes score at entry that marks a strong swing
-input int    SW_STRONG_MTF        = 8;     // or HMM trending + this many of 10 TFs in direction
-input double SW_RUN_ATR_MULT      = 3.0;   // chandelier trail = peak price -/+ 3 x ATR(M15)
-input double SW_RUN_GIVEBACK      = 50.0;  // % of peak profit given back before exit
-input double SW_RUN_FLIP_GIVEBACK = 25.0;  // % give-back once M15 + H1 both close against EMA21
+const double SW_STRONG_BAYES      = 0.75;  // Bayes score at entry that marks a strong swing
+const int    SW_STRONG_MTF        = 8;     // or HMM trending + this many of 10 TFs in direction
+const double SW_RUN_ATR_MULT      = 3.0;   // chandelier trail = peak price -/+ 3 x ATR(M15)
+const double SW_RUN_GIVEBACK      = 50.0;  // % of peak profit given back before exit
+const double SW_RUN_FLIP_GIVEBACK = 25.0;  // % give-back once M15 + H1 both close against EMA21
 
 // v18.33 Breakout -> Sustain -> Boom candle scalp (BRK_BOOM)
-input group "=== 14. BRK_BOOM SCALP ==="
-input int    BB_RANGE_BARS          = 16;    // M5 bars that form the consolidation range
-input double BB_RANGE_MAX_ATR       = 1.50;  // range is "tight" when height <= this x ATR(M15)
-input double BB_BREAK_ATR           = 0.10;  // breakout close beyond the level by this x ATR(M5)
-input double BB_BREAK_BODY          = 0.60;  // breakout candle body >= 60% of its range
-input double BB_BREAK_RVOL          = 1.30;  // breakout candle volume >= 1.3 x average
-input double BB_BOOM_RANGE_X        = 1.50;  // boom candle range >= 1.5 x average M1 range
-input double BB_BOOM_BODY           = 0.70;  // boom candle body >= 70% of its range
-input double BB_BOOM_VOL_X          = 1.50;  // boom candle volume >= 1.5 x average
-input double BB_PULLBACK            = 0.50;  // entry at 50% of the boom candle
-input int    BB_EXPIRY_BARS         = 5;     // M1 bars to wait for that pullback
-input group "=== 15. ADVANCED (was fixed) ==="
-input bool               InpAutoCalibrateAsset   = true  ; // Auto-Calibrate Gold / Crypto / FX
-input bool               InpSwapFreeMode         = true  ; // Ignore Broker Swap in Net P/L
-input bool               InpDrawSignalArrows     = true  ; // Draw Buy/Sell Signal Arrows
-input bool               InpLogCsvJournal        = true  ; // Log Closed Trades to CSV Journal
-input double             InpTightFlipRetracePct  = 12.0  ; // Tight Profit-Only SL % on Trend Flip
-input int                InpKalmanRidePts        = 180   ; // Kalman Pullback Buffer (Points)
-input bool               InpUseSpikeAndStag      = true  ; // M1 Spike Lock + Stagnation Profit Exit
-input int                InpStagnationSec        = 420   ; // Scalp Stagnation Exit Time (Sec)
-input bool               InpPromoteScalpToSwg    = true  ; // Promote Sustained Scalp -> Swing Ride
-input bool               InpScalpPlusSwingDual   = true  ; // Open Companion Swing on Strong Sustain
+const int    BB_RANGE_BARS          = 16;    // M5 bars that form the consolidation range
+const double BB_RANGE_MAX_ATR       = 1.50;  // range is "tight" when height <= this x ATR(M15)
+const double BB_BREAK_ATR           = 0.10;  // breakout close beyond the level by this x ATR(M5)
+const double BB_BREAK_BODY          = 0.60;  // breakout candle body >= 60% of its range
+const double BB_BREAK_RVOL          = 1.30;  // breakout candle volume >= 1.3 x average
+const double BB_BOOM_RANGE_X        = 1.50;  // boom candle range >= 1.5 x average M1 range
+const double BB_BOOM_BODY           = 0.70;  // boom candle body >= 70% of its range
+const double BB_BOOM_VOL_X          = 1.50;  // boom candle volume >= 1.5 x average
+const double BB_PULLBACK            = 0.50;  // entry at 50% of the boom candle
+const int    BB_EXPIRY_BARS         = 5;     // M1 bars to wait for that pullback
+const bool               InpAutoCalibrateAsset   = true  ; // Auto-Calibrate Gold / Crypto / FX
+const bool               InpSwapFreeMode         = true  ; // Ignore Broker Swap in Net P/L
+const bool               InpDrawSignalArrows     = true  ; // Draw Buy/Sell Signal Arrows
+const bool               InpLogCsvJournal        = true  ; // Log Closed Trades to CSV Journal
+const double             InpTightFlipRetracePct  = 12.0  ; // Tight Profit-Only SL % on Trend Flip
+const int                InpKalmanRidePts        = 180   ; // Kalman Pullback Buffer (Points)
+const bool               InpUseSpikeAndStag      = true  ; // M1 Spike Lock + Stagnation Profit Exit
+const int                InpStagnationSec        = 420   ; // Scalp Stagnation Exit Time (Sec)
+const bool               InpPromoteScalpToSwg    = true  ; // Promote Sustained Scalp -> Swing Ride
+const bool               InpScalpPlusSwingDual   = true  ; // Open Companion Swing on Strong Sustain
 
-input bool               InpUseTrendPyramiding   = true  ; // Safe Trend Pyramiding on Strong Runners
-input int                InpMaxPyramidAdds       = 2     ; // Max Pyramid Adds per Runner
-input double             InpHedgeMultiplier      = 1.50  ; // Fallback Hedge Multiplier
-input bool               InpSpreadAdaptiveRec    = true  ; // Spread-Adaptive Recovery Step
-input bool               InpUsePartialPrune      = true  ; // Dynamic Partial DD Pruning
-input bool               InpUseHedgeHarvest      = true  ; // 1. Partial Liquidation / Hedge Harvesting
-input double             InpHarvestMinProfitUsd  = 6.0   ; // Min Winning Leg ($) to Trigger Harvest
-input double             InpHarvestKeepPct       = 25.0  ; // Guaranteed Net Profit % Kept per Harvest
-input int                InpHarvestCooldownSec   = 0     ; // Wait (sec) between partial harvests (0 = no wait)
-input bool               InpUseMathHedgeSize     = true  ; // 2. Exact Math-Based Hedge Sizing
-input double             InpMathTargetAtrMult    = 1.50  ; // Target Recovery Distance (x M15 ATR)
-input double             InpMathNetProfitUsd     = 5.0   ; // Target Net Profit ($) for Math Sizing
-input double             InpMathMaxMultCap       = 2.20  ; // Safety Max Multiplier Cap Over Base Lot
-input bool               InpUseStructHedge       = true  ; // 3. Anti-Whipsaw Structure Hedge Filter
-input bool               InpUseChopZoneExpand    = true  ; // Dynamic Zone Expansion in Choppy Regime
-input double             InpChopZoneExpandMult   = 1.45  ; // Zone Width Expansion Mult in Chop
+const bool               InpUseTrendPyramiding   = true  ; // Safe Trend Pyramiding on Strong Runners
+const int                InpMaxPyramidAdds       = 2     ; // Max Pyramid Adds per Runner
+const double             InpHedgeMultiplier      = 1.50  ; // Fallback Hedge Multiplier
+const bool               InpSpreadAdaptiveRec    = true  ; // Spread-Adaptive Recovery Step
+const bool               InpUsePartialPrune      = true  ; // Dynamic Partial DD Pruning
+const bool               InpUseHedgeHarvest      = true  ; // 1. Partial Liquidation / Hedge Harvesting
+const double             InpHarvestMinProfitUsd  = 6.0   ; // Min Winning Leg ($) to Trigger Harvest
+const double             InpHarvestKeepPct       = 25.0  ; // Guaranteed Net Profit % Kept per Harvest
+const int                InpHarvestCooldownSec   = 0     ; // Wait (sec) between partial harvests (0 = no wait)
+const bool               InpUseMathHedgeSize     = true  ; // 2. Exact Math-Based Hedge Sizing
+const double             InpMathTargetAtrMult    = 1.50  ; // Target Recovery Distance (x M15 ATR)
+const double             InpMathNetProfitUsd     = 5.0   ; // Target Net Profit ($) for Math Sizing
+const double             InpMathMaxMultCap       = 2.20  ; // Safety Max Multiplier Cap Over Base Lot
+const bool               InpUseStructHedge       = true  ; // 3. Anti-Whipsaw Structure Hedge Filter
+const bool               InpUseChopZoneExpand    = true  ; // Dynamic Zone Expansion in Choppy Regime
+const double             InpChopZoneExpandMult   = 1.45  ; // Zone Width Expansion Mult in Chop
 const double             InpFreezeTriggerDDPct   = 0.0   ; // FIXED (hidden): OR Trigger Freeze at Basket DD % Equity (0 = off, legs trigger only)
-input double             InpUnwindMinProfitUsd   = 10.0  ; // Min Profit ($) on Win Side to Unwind
-input double             InpUnwindRelockAtrMult  = 0.85  ; // Protective Re-Lock Distance (x M15 ATR)
-input bool               InpUseCrossRescue       = false ; // 5. Scalp-to-Swing Cross-Rescue Bank
-input double             InpCrossRescuePct       = 50.0  ; // % of Closed Scalp Profit to Rescue Bank
-input double             InpCrossRescueMinUsd    = 5.0   ; // Min Rescue Bank ($) to Trim Swing Loser
-input bool               InpUseEma21Scalp        = true  ; // Enable EMA21 Near + Structure Scalping
-input double             InpEma21TouchAtrMult    = 0.45  ; // Max Distance to EMA21 (x ATR)
-input bool               InpUseWickRangeTrend    = true  ; // Enable Wick Rejection -> Range Trend
-input double             InpMinWickRatioPct      = 38.0  ; // Min Dominant Wick % of Candle Range
-input double             InpMaxOppWickPct        = 28.0  ; // Max Opposite Wick % of Candle Range
-input bool               InpUseVolumeSuite       = true  ; // Enable CVD, Buy/Sell %, sPOC, nPOC, CMF/MFI
+const double             InpUnwindMinProfitUsd   = 10.0  ; // Min Profit ($) on Win Side to Unwind
+const double             InpUnwindRelockAtrMult  = 0.85  ; // Protective Re-Lock Distance (x M15 ATR)
+const bool               InpUseCrossRescue       = false ; // 5. Scalp-to-Swing Cross-Rescue Bank
+const double             InpCrossRescuePct       = 50.0  ; // % of Closed Scalp Profit to Rescue Bank
+const double             InpCrossRescueMinUsd    = 5.0   ; // Min Rescue Bank ($) to Trim Swing Loser
+const bool               InpUseEma21Scalp        = true  ; // Enable EMA21 Near + Structure Scalping
+const double             InpEma21TouchAtrMult    = 0.45  ; // Max Distance to EMA21 (x ATR)
+const bool               InpUseWickRangeTrend    = true  ; // Enable Wick Rejection -> Range Trend
+const double             InpMinWickRatioPct      = 38.0  ; // Min Dominant Wick % of Candle Range
+const double             InpMaxOppWickPct        = 28.0  ; // Max Opposite Wick % of Candle Range
+const bool               InpUseVolumeSuite       = true  ; // Enable CVD, Buy/Sell %, sPOC, nPOC, CMF/MFI
 const bool               InpUseTickTapeFilter    = true  ; // FIXED (hidden): Enable Live 60-Tick Tape Pressure Filter
 const bool               InpVwapScalpFilter      = true  ; // FIXED (hidden): Enable VWAP Alignment Filter for M1 Scalp
-input bool               InpUseDomOrderbook      = true  ; // Enable Broker L2 DOM Liquidity Walls
-input double             InpMinRvolThreshold     = 1.05  ; // Min Relative Volume (RVOL) Confirmation
-input bool               InpDrawPocLines         = true  ; // Draw Session POC & Prev Day nPOC Lines
-input double             InpSwingBayesThreshold  = 0.62  ; // Min Bayesian Score for Swing Entry (0-1)
-input double             InpMcMinWinProb         = 0.52  ; // Min Monte Carlo Win Probability (0-1)
-input bool               InpUseSmcObFvg          = true  ; // Enable Order Block + FVG + BPR
-input bool               InpUseCrtTrap           = true  ; // Enable CRT / C2-C3 / Stop-Hunt Traps
-input bool               InpUseClassicPA         = true  ; // Enable Pinbar, Engulfing, DT/DB
-input bool               InpUseTrendline3rd      = true  ; // Enable Trendline 3rd Touch (TL3)
-input bool               InpUseTrendlineBreak    = true  ; // Enable Trendline Breakout (TLB)
-input bool               InpUseAdaptiveWeights   = true  ; // Self-Learning Adaptive Tag Weight Pruning
-input double             InpMinFreeMarginPct     = 35.0  ; // Multi-Chart Free Margin Floor (%)
+const bool               InpUseDomOrderbook      = true  ; // Enable Broker L2 DOM Liquidity Walls
+const double             InpMinRvolThreshold     = 1.05  ; // Min Relative Volume (RVOL) Confirmation
+const bool               InpDrawPocLines         = true  ; // Draw Session POC & Prev Day nPOC Lines
+const double             InpSwingBayesThreshold  = 0.62  ; // Min Bayesian Score for Swing Entry (0-1)
+const double             InpMcMinWinProb         = 0.52  ; // Min Monte Carlo Win Probability (0-1)
+const bool               InpUseSmcObFvg          = true  ; // Enable Order Block + FVG + BPR
+const bool               InpUseCrtTrap           = true  ; // Enable CRT / C2-C3 / Stop-Hunt Traps
+const bool               InpUseClassicPA         = true  ; // Enable Pinbar, Engulfing, DT/DB
+const bool               InpUseTrendline3rd      = true  ; // Enable Trendline 3rd Touch (TL3)
+const bool               InpUseTrendlineBreak    = true  ; // Enable Trendline Breakout (TLB)
+const bool               InpUseAdaptiveWeights   = true  ; // Self-Learning Adaptive Tag Weight Pruning
+const double             InpMinFreeMarginPct     = 35.0  ; // Multi-Chart Free Margin Floor (%)
 const bool               InpUseEquityThrottle    = false ; // FIXED (hidden): Auto-Throttle Lots & Grade-B on DD (default off)
-input int                InpFridayGuardHourUTC   = 20    ; // Friday Guard Start Hour (UTC)
-input bool               InpPersistStateGV       = true  ; // VPS Restart Self-Healing (GlobalVars)
-input double             InpPanicAtrRatio        = 1.80  ; // PANIC if ATR14(M15) > this x ATR100(M15)
-input double             InpAutoSLAtrMult        = 1.50  ; // Auto lot: assumed SL = this x ATR14(M15)
+const int                InpFridayGuardHourUTC   = 20    ; // Friday Guard Start Hour (UTC)
+const bool               InpPersistStateGV       = true  ; // VPS Restart Self-Healing (GlobalVars)
+const double             InpPanicAtrRatio        = 1.80  ; // PANIC if ATR14(M15) > this x ATR100(M15)
+const double             InpAutoSLAtrMult        = 1.50  ; // Auto lot: assumed SL = this x ATR14(M15)
 
 // v18.42 SMC setup pack: every setup enters with NO SL and NO TP (normal trail / recovery manage it)
-input group "=== 16. SMC SETUP PACK (no SL / no TP) ==="
-input bool   InpUseSmcPack        = true;  // SMC pack master switch
-input bool   InpSmcSwpPoi         = true;  // SWP_POI: H1+M15 aligned, M15 OB/FVG tap + M5 CISD (swing)
-input bool   InpSmcSesSweep       = true;  // SES_SWP: killzone sweep of Asian/London range + CISD (scalp)
-input bool   InpSmcSilverBullet   = true;  // SLV_BLT: PDH/PDL sweep -> M1 CISD -> M1 FVG tap (scalp)
-input bool   InpSmcNyOrb          = true;  // NY_ORB: NY 9:30 first M15 range, breakout + retest (scalp)
-input bool   InpSmcLdnOrb         = true;  // LDN_ORB: London open first M15 range, breakout + retest (scalp)
-input bool   InpSmcOte            = true;  // OTE_FIB: 0.618-0.786 retrace + engulfing/wick (swing)
-input bool   InpSmcEqTrap         = true;  // EQL_EQH: equal lows/highs swept into an FVG (scalp)
-input bool   InpSmcH1Crt          = true;  // H1C3: H1 3-candle range sweep + M5 CISD (swing)
-input bool   InpSmcIfvg           = true;  // IFVG_M1: M15 OB/FVG tap + M1 inversion FVG (scalp)
-input bool   InpSmcNewsCont       = true;  // NEWS_CONT: news spike, then first M1 pullback (scalp)
-input bool   InpSmcNeedHtfAlign   = true;  // SWP_POI needs H1 and M15 structure in trade direction
-input bool   InpSmcSesNeedH1      = false; // SES_SWP needs H1 structure in trade direction
-input bool   InpSmcUsePD          = true;  // Buy only in discount, sell only in premium (M15 60-bar range)
-input int    InpSmcMinScore       = 2;     // Reversal score needed 0-4 (V-recovery, CISD, double sweep, volume)
-input int    InpSmcFractal        = 2;     // Swing point = N bars on each side
-input int    InpSmcPoiBars        = 40;    // M15 bars searched for OB + FVG
-input int    InpSmcObMaxAge       = 40;    // M15 OB older than this many bars is stale
-input double InpSmcFvgMinAtr      = 0.05;  // Min FVG size x ATR
+const bool   InpUseSmcPack        = true;  // SMC pack master switch
+const bool   InpSmcSwpPoi         = true;  // SWP_POI: H1+M15 aligned, M15 OB/FVG tap + M5 CISD (swing)
+const bool   InpSmcSesSweep       = true;  // SES_SWP: killzone sweep of Asian/London range + CISD (scalp)
+const bool   InpSmcSilverBullet   = true;  // SLV_BLT: PDH/PDL sweep -> M1 CISD -> M1 FVG tap (scalp)
+const bool   InpSmcNyOrb          = true;  // NY_ORB: NY 9:30 first M15 range, breakout + retest (scalp)
+const bool   InpSmcLdnOrb         = true;  // LDN_ORB: London open first M15 range, breakout + retest (scalp)
+const bool   InpSmcOte            = true;  // OTE_FIB: 0.618-0.786 retrace + engulfing/wick (swing)
+const bool   InpSmcEqTrap         = true;  // EQL_EQH: equal lows/highs swept into an FVG (scalp)
+const bool   InpSmcH1Crt          = true;  // H1C3: H1 3-candle range sweep + M5 CISD (swing)
+const bool   InpSmcIfvg           = true;  // IFVG_M1: M15 OB/FVG tap + M1 inversion FVG (scalp)
+const bool   InpSmcNewsCont       = true;  // NEWS_CONT: news spike, then first M1 pullback (scalp)
+const bool   InpSmcNeedHtfAlign   = true;  // SWP_POI needs H1 and M15 structure in trade direction
+const bool   InpSmcSesNeedH1      = false; // SES_SWP needs H1 structure in trade direction
+const bool   InpSmcUsePD          = true;  // Buy only in discount, sell only in premium (M15 60-bar range)
+const int    InpSmcMinScore       = 2;     // Reversal score needed 0-4 (V-recovery, CISD, double sweep, volume)
+const int    InpSmcFractal        = 2;     // Swing point = N bars on each side
+const int    InpSmcPoiBars        = 40;    // M15 bars searched for OB + FVG
+const int    InpSmcObMaxAge       = 40;    // M15 OB older than this many bars is stale
+const double InpSmcFvgMinAtr      = 0.05;  // Min FVG size x ATR
 const int    InpSmcMaxPerSession  = 2;     // FIXED (hidden): Max trades per SMC setup per session (0 = no cap)
-input int    InpKillzoneMin       = 180;   // Killzone length (min): from London open / from 1h before NY open
-input int    InpOrbWindowMin      = 180;   // ORB setup active this long after the open (min)
-input double InpOrbBodyAtr        = 1.3;   // ORB breakout M5 body >= this x ATR(M5)
-input double InpOteMinLegAtr      = 2.0;   // OTE impulse leg >= this x ATR(M15)
-input double InpEqTolAtr          = 0.10;  // Equal highs/lows tolerance x ATR(M15)
-input int    InpNewsContWinMin    = 90;    // NEWS_CONT window after the release (min)
-input double InpNewsSpikeAtr      = 1.5;   // News spike: first 15 min move >= this x ATR(M15)
+const int    InpKillzoneMin       = 180;   // Killzone length (min): from London open / from 1h before NY open
+const int    InpOrbWindowMin      = 180;   // ORB setup active this long after the open (min)
+const double InpOrbBodyAtr        = 1.3;   // ORB breakout M5 body >= this x ATR(M5)
+const double InpOteMinLegAtr      = 2.0;   // OTE impulse leg >= this x ATR(M15)
+const double InpEqTolAtr          = 0.10;  // Equal highs/lows tolerance x ATR(M15)
+const int    InpNewsContWinMin    = 90;    // NEWS_CONT window after the release (min)
+const double InpNewsSpikeAtr      = 1.5;   // News spike: first 15 min move >= this x ATR(M15)
 
-input group "=== 17. LEARNING / HIGH PROBABILITY / DAY LOCK ==="
-input int    InpHighProbMinSetups  = 3;    // High probability = this many setups agree on one direction
-input double InpHighProbLotMult    = 5.0;  // High probability lot = base lot x this (1 = off)
-input bool   InpHighProbNoOpp      = true; // High probability only when no setup points the other way
-input bool   InpLrnSession         = true; // Learn each setup's win rate per session (Asia / London / NY)
-input bool   InpLrnRegime          = true; // Learn each setup's win rate per regime (trend / range)
-input int    InpLrnMinTrades       = 15;   // Learning: min trades in that session/regime before judging
+const int    InpHighProbMinSetups  = 3;    // High probability = this many setups agree on one direction
+const double InpHighProbLotMult    = 5.0;  // High probability lot = base lot x this (1 = off)
+const bool   InpHighProbNoOpp      = true; // High probability only when no setup points the other way
+const bool   InpLrnSession         = true; // Learn each setup's win rate per session (Asia / London / NY)
+const bool   InpLrnRegime          = true; // Learn each setup's win rate per regime (trend / range)
+const int    InpLrnMinTrades       = 15;   // Learning: min trades in that session/regime before judging
 const double InpLrnOffWinPct       = 35.0; // FIXED (hidden): Learning: win rate % below this = setup off there
-input double InpLrnHalfLotWinPct   = 45.0; // Learning: win rate % below this = half lot there
-input bool   InpTrailSelfTune      = true; // Trail self-tune: trail % adapts to what price did after exits
-input double InpTrailTuneMin       = 20.0; // Trail self-tune: min trail %
-input double InpTrailTuneMax       = 45.0; // Trail self-tune: max trail %
-input bool   InpSignalAddWinner    = true; // Same-side signal while the basket is protected in profit: add one leg (base lot, no 5x)
-input bool   InpPromoHandover      = true; // Promoted scalp: book it, same lots continue as a swing runner (scalp engine free again)
+const double InpLrnHalfLotWinPct   = 45.0; // Learning: win rate % below this = half lot there
+const bool   InpTrailSelfTune      = true; // Trail self-tune: trail % adapts to what price did after exits
+const double InpTrailTuneMin       = 20.0; // Trail self-tune: min trail %
+const double InpTrailTuneMax       = 45.0; // Trail self-tune: max trail %
+const bool   InpSignalAddWinner    = true; // Same-side signal while the basket is protected in profit: add one leg (base lot, no 5x)
+const bool   InpPromoHandover      = true; // Promoted scalp: book it, same lots continue as a swing runner (scalp engine free again)
 const bool   InpNoEntryBlocks      = true; // FIXED (hidden): No entry filters: only the setups / votes decide (false = old filters: panic, Friday, news/macro, MTF, VWAP, tape, flow, walls, RVOL, H1+H4, ADR, learning off, vs runner)
-input double InpDailyProfitLockPct = 0.0;  // Day profit lock: no new entries after +X% trading profit today (0 = off, default)
-input double InpTesterGmtOffsetH   = 2.0;  // Strategy Tester only, FALLBACK: used only if auto-detect fails (winter GMT offset, hours)
-input bool   InpTesterUsDstShift   = true; // Strategy Tester only, FALLBACK: +1h while US summer time
+const double InpDailyProfitLockPct = 0.0;  // Day profit lock: no new entries after +X% trading profit today (0 = off, default)
+const double InpTesterGmtOffsetH   = 2.0;  // Strategy Tester only, FALLBACK: used only if auto-detect fails (winter GMT offset, hours)
+const bool   InpTesterUsDstShift   = true; // Strategy Tester only, FALLBACK: +1h while US summer time
 
-input group "=== 18. HTF BIAS / SWING H1+H4 / TREND ROOM / PROFIT PAYS LOSER ==="
 const int    InpMaxSpreadPts       = 0;     // FIXED (hidden): Emergency spread cap in points (0 = off: no spread condition)
-input bool   InpUseHtfBias         = false;  // D1/3D/W1 bias filter (default off: the panel BUY ONLY / SELL ONLY / BOTH buttons decide)
-input int    InpBiasMinAgree       = 2;     // Bias = this many of D1, 3D, W1 on one side (2 or 3)
-input bool   InpBiasUseStructure   = true;  // D1 / W1 structure against its EMA21 side = that TF counts as neutral
-input bool   InpBiasNoDcaAgainst   = true;  // Basket against the bias: no DCA (hedge / lock only)
-input int    InpScalpWaitSec       = 0;     // Scalp wait after a close (sec, 0 = no wait)
-input int    InpSwingWaitSec       = 0;     // Swing wait after a close (sec, 0 = no wait; was 60)
-input bool   InpSwingOnePerM15     = false; // Only one swing entry per M15 candle (false = no limit)
-input bool   InpTrendLooseTrail    = true;  // Trending market: loose trail, tight only when the trend flips
+const bool   InpUseHtfBias         = false;  // D1/3D/W1 bias filter (default off: the panel BUY ONLY / SELL ONLY / BOTH buttons decide)
+const int    InpBiasMinAgree       = 2;     // Bias = this many of D1, 3D, W1 on one side (2 or 3)
+const bool   InpBiasUseStructure   = true;  // D1 / W1 structure against its EMA21 side = that TF counts as neutral
+const bool   InpBiasNoDcaAgainst   = true;  // Basket against the bias: no DCA (hedge / lock only)
+const int    InpScalpWaitSec       = 0;     // Scalp wait after a close (sec, 0 = no wait)
+const int    InpSwingWaitSec       = 0;     // Swing wait after a close (sec, 0 = no wait; was 60)
+const bool   InpSwingOnePerM15     = false; // Only one swing entry per M15 candle (false = no limit)
+const bool   InpTrendLooseTrail    = true;  // Trending market: loose trail, tight only when the trend flips
 input double InpTrendTrailPct      = 50.0;  // Trending market: trail gives back at least this % of the peak profit
-input int    InpTrendMinMtf        = 7;     // Trending = HMM TREND and at least this many of 10 TFs on the trade side
-input bool   InpTrendNoPartial     = true;  // Trending market: no partial profit (whole runner rides)
-input int    InpTrendReleaseMin    = 15;    // Trend ride ends when the trend is gone this many minutes in a row (0 = only a confirmed flip ends it)
-input bool   InpTrendConfirmFlip   = true;  // Trending market: tighten only on a confirmed flip (Kalman flip + M15 close against EMA21)
-input bool   InpTrendTrailTune     = true;  // Trend trail learns its own give-back % from what price did after trend exits
-input bool   InpLrnBias            = true;  // Learn each setup's win rate with the bias / mixed bias / against the bias
-input bool   InpScalpOnePerM1      = false; // Only one scalp entry per M1 candle (false = no limit)
-input int    InpPyrWaitSec         = 0;     // Wait between two pyramid adds (sec, 0 = no wait; was 180)
-input int    InpRunPyrWaitSec      = 0;     // Wait between two strong-runner pyramid adds (sec, 0 = no wait; was 300)
-input double InpPyrStepAtr         = 0.5;   // Pyramid add only when price is this x M15 ATR beyond the last open (0 = off)
-input int    InpBiasScalpCoolSec   = 0;     // Scalp wait after a close while a bias is set (sec, 0 = no wait)
-input double InpBiasReScalpMult    = 2.0;   // Scalp re-entry window x this after a profitable close with the bias
+const int    InpTrendMinMtf        = 7;     // Trending = HMM TREND and at least this many of 10 TFs on the trade side
+const bool   InpTrendNoPartial     = true;  // Trending market: no partial profit (whole runner rides)
+const int    InpTrendReleaseMin    = 15;    // Trend ride ends when the trend is gone this many minutes in a row (0 = only a confirmed flip ends it)
+const bool   InpTrendConfirmFlip   = true;  // Trending market: tighten only on a confirmed flip (Kalman flip + M15 close against EMA21)
+const bool   InpTrendTrailTune     = true;  // Trend trail learns its own give-back % from what price did after trend exits
+const bool   InpLrnBias            = true;  // Learn each setup's win rate with the bias / mixed bias / against the bias
+const bool   InpScalpOnePerM1      = false; // Only one scalp entry per M1 candle (false = no limit)
+const int    InpPyrWaitSec         = 0;     // Wait between two pyramid adds (sec, 0 = no wait; was 180)
+const int    InpRunPyrWaitSec      = 0;     // Wait between two strong-runner pyramid adds (sec, 0 = no wait; was 300)
+const double InpPyrStepAtr         = 0.5;   // Pyramid add only when price is this x M15 ATR beyond the last open (0 = off)
+const int    InpBiasScalpCoolSec   = 0;     // Scalp wait after a close while a bias is set (sec, 0 = no wait)
+const double InpBiasReScalpMult    = 2.0;   // Scalp re-entry window x this after a profitable close with the bias
 const bool   InpSwingNeedH1H4      = true;  // FIXED (hidden): Swing entry needs H1 and H4 (EMA21) in the trade direction
-input bool   InpUseProfitPaysLoser = true;  // Profit of winning legs closes the oldest losing leg (only net plus)
-input double InpPplMinNetUsd       = 1.0;   // Profit pays loser: $ that must stay in plus after the close
-input bool   InpPplCrossEngine     = true;  // Scalp basket profit may pay the swing's oldest losing leg
-input int    InpPplCooldownSec     = 0;     // Profit pays loser: wait between two actions (sec, 0 = no wait)
-input bool   InpUseTrendRoom       = true;  // Trend room (ADR + next liquidity) adapts trail and partial
-input int    InpAdrDays            = 10;    // Trend room: ADR days
+const bool   InpUseProfitPaysLoser = true;  // Profit of winning legs closes the oldest losing leg (only net plus)
+const double InpPplMinNetUsd       = 1.0;   // Profit pays loser: $ that must stay in plus after the close
+const bool   InpPplCrossEngine     = true;  // Scalp basket profit may pay the swing's oldest losing leg
+const int    InpPplCooldownSec     = 0;     // Profit pays loser: wait between two actions (sec, 0 = no wait)
+const bool   InpUseTrendRoom       = true;  // Trend room (ADR + next liquidity) adapts trail and partial
+const int    InpAdrDays            = 10;    // Trend room: ADR days
 const double InpRoomNoEntryAdrPct  = 90.0;  // FIXED (hidden): No new entry chasing the day's move once this % of ADR is used (0 = off)
-input double InpRoomTightAtr       = 0.5;   // Room left below this x ATR(M15) = tight trail
-input double InpRoomWideAtr        = 2.0;   // Room left above this x ATR(M15) = loose trail, ATR partial waits
-input double InpRoomTrailStep      = 10.0;  // Trail % points changed by the room (tight -, loose +)
-input bool   InpLiqPartial         = true;  // Book a partial at the next liquidity level (PDH/PDL, PWH/PWL, H4/D1 swing)
-input double InpLiqPartialPct      = 30.0;  // Liquidity partial: % of the open lots (profitable legs only)
-input double InpLiqTolAtr          = 0.15;  // Liquidity partial: "at the level" = within this x ATR(M15)
-input bool   InpSessionScale       = true;  // Session strength: more scalping in London / NY first 2 h, less in Asia
-input double InpSesPrimeLotMult    = 1.25;  // London / NY first 2 hours: scalp lot x this, wait halved
-input double InpSesAsiaLotMult     = 0.60;  // Asia: scalp lot x this, wait doubled
-input bool   InpUseEquityGuard     = true;  // Equity curve guard: many losing trades -> smaller lot
-input int    InpEqgLookback        = 10;    // Equity guard: last N closed trades (max 50)
-input int    InpEqgMaxLosses       = 7;     // Equity guard: this many losses in the last N -> lot x InpEqgLotMult
-input double InpEqgLotMult         = 0.5;   // Equity guard: lot multiplier while active
-input bool   InpMobileAlerts       = true;  // Phone push + journal: HP trade, lock, day lock, recovery, bias flip
-input bool   InpEqgCountLocked     = true;  // Equity guard: a basket that reached the 1:1 freeze lock also counts as a loss
-input bool   InpOnePartialOnly     = true;  // One partial per basket: liquidity partial OR ATR partial (false = both)
-input int    InpPplPartHoldSec     = 0;     // Profit pays loser (part mode): no new DCA for this long after it acts (0 = no wait)
+const double InpRoomTightAtr       = 0.5;   // Room left below this x ATR(M15) = tight trail
+const double InpRoomWideAtr        = 2.0;   // Room left above this x ATR(M15) = loose trail, ATR partial waits
+const double InpRoomTrailStep      = 10.0;  // Trail % points changed by the room (tight -, loose +)
+const bool   InpLiqPartial         = true;  // Book a partial at the next liquidity level (PDH/PDL, PWH/PWL, H4/D1 swing)
+const double InpLiqPartialPct      = 30.0;  // Liquidity partial: % of the open lots (profitable legs only)
+const double InpLiqTolAtr          = 0.15;  // Liquidity partial: "at the level" = within this x ATR(M15)
+const bool   InpSessionScale       = true;  // Session strength: more scalping in London / NY first 2 h, less in Asia
+const double InpSesPrimeLotMult    = 1.25;  // London / NY first 2 hours: scalp lot x this, wait halved
+const double InpSesAsiaLotMult     = 0.60;  // Asia: scalp lot x this, wait doubled
+const bool   InpUseEquityGuard     = true;  // Equity curve guard: many losing trades -> smaller lot
+const int    InpEqgLookback        = 10;    // Equity guard: last N closed trades (max 50)
+const int    InpEqgMaxLosses       = 7;     // Equity guard: this many losses in the last N -> lot x InpEqgLotMult
+const double InpEqgLotMult         = 0.5;   // Equity guard: lot multiplier while active
+const bool   InpMobileAlerts       = true;  // Phone push + journal: HP trade, lock, day lock, recovery, bias flip
+const bool   InpEqgCountLocked     = true;  // Equity guard: a basket that reached the 1:1 freeze lock also counts as a loss
+const bool   InpOnePartialOnly     = true;  // One partial per basket: liquidity partial OR ATR partial (false = both)
+const int    InpPplPartHoldSec     = 0;     // Profit pays loser (part mode): no new DCA for this long after it acts (0 = no wait)
 
 // v18.38 Trading Mode switches
 bool ScalpOn()      { return InpEnableScalpEngine && InpTradeMode != TM_SWING_ONLY; }
@@ -494,8 +484,30 @@ bool        gEquityThrottled    = false;
 
 //--- Fast Basket Cache ---
 bool        gBasketCacheValid   = false;
-BasketInfo  gCacheScalpInfo;
-BasketInfo  gCacheSwingInfo;
+BasketInfo  gCacheSc[SLOT_MAX];   // v18.45: one cache entry per scalp slot
+BasketInfo  gCacheSw[SLOT_MAX];   // one per swing slot
+
+//--- v18.45 basket slots: a hedged / locked basket is parked in its slot and keeps being
+//--- managed (DCA, hedge, harvest, profit pays loser, lock, unwind, trail); new signals
+//--- open in the next free slot, so new trades never wait for a stuck basket.
+struct SlotCtx
+{
+   bool        used;
+   BasketState st;
+   bool        frz;  double rlPx; int rlDir; int uwSt;
+   double      pcl;  datetime harvT;
+   bool        partDone; double partBk; int closeDir;
+   double      brkLvl; int brkDir;
+   bool        strong; double peakPx;
+   int         entSes, entReg, entBia, entSesStr;
+   double      entRoom, lastTrl;
+   bool        hp, liqDone, wasLock;
+   int         rideDir; datetime rideOff;
+   datetime    pplLastT, pplDcaHold;
+};
+SlotCtx     gScPark[SLOT_MAX];
+SlotCtx     gSwPark[SLOT_MAX];
+int         gScAct = 0, gSwAct = 0;   // slot the engine opens new trades in
 
 //--- 5 Quant Equations State ---
 double      gKalmanPrice        = 0.0;
@@ -742,6 +754,7 @@ bool   IsBasketFreezeLocked(const BasketState &st);
 void   RecordTagOutcome(string tag, double netPL);
 void   UpdateTopSetupLabel();
 void   UpdatePanel(bool force = false);
+string SlotSummary(); // v18.45
 void   DrawSignalArrow(string tag, int dir, double price);
 double CalcFastAtr(ENUM_TIMEFRAMES tf, int period);
 int    StrongTrendDir();
@@ -1192,9 +1205,29 @@ double GetMagicOpenLots(ulong magic)
    return lots;
 }
 
+ulong SlotMagic(bool sc, int k) { return (sc ? InpMagicScalp : InpMagicSwing) + (ulong)(2 * k); } // v18.45
+string SlotTag(bool sc, int k) { return (sc ? "SCALP" : "SWING") + (k > 0 ? IntegerToString(k + 1) : ""); }
+int MagicSlot(ulong mg, bool &isSc)
+{
+   if(mg >= InpMagicScalp && ((mg - InpMagicScalp) % 2) == 0 && (mg - InpMagicScalp) / 2 < (ulong)SLOT_MAX)
+   { isSc = true;  return (int)((mg - InpMagicScalp) / 2); }
+   if(mg >= InpMagicSwing && ((mg - InpMagicSwing) % 2) == 0 && (mg - InpMagicSwing) / 2 < (ulong)SLOT_MAX)
+   { isSc = false; return (int)((mg - InpMagicSwing) / 2); }
+   return -1;
+}
+
 double GetEAOpenLots()
 {
-   return GetMagicOpenLots(InpMagicScalp) + GetMagicOpenLots(InpMagicSwing);
+   double lots = 0.0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      bool sc = false;
+      if(MagicSlot((ulong)PositionGetInteger(POSITION_MAGIC), sc) >= 0) lots += PositionGetDouble(POSITION_VOLUME);
+   }
+   return lots;
 }
 
 bool CanAddExposure(ulong magic, double lot)
@@ -1421,11 +1454,13 @@ void ZeroBasketInfo(BasketInfo &b)
 
 void RefreshBasketCache()
 {
-   ZeroBasketInfo(gCacheScalpInfo);
-   ZeroBasketInfo(gCacheSwingInfo);
-
-   double sumBuyPxSc = 0.0, sumSellPxSc = 0.0;
-   double sumBuyPxSw = 0.0, sumSellPxSw = 0.0;
+   double sBuy[2][SLOT_MAX], sSell[2][SLOT_MAX];
+   for(int k = 0; k < SLOT_MAX; k++)
+   {
+      ZeroBasketInfo(gCacheSc[k]);
+      ZeroBasketInfo(gCacheSw[k]);
+      sBuy[0][k] = 0.0; sBuy[1][k] = 0.0; sSell[0][k] = 0.0; sSell[1][k] = 0.0;
+   }
 
    int total = PositionsTotal();
    for(int i = 0; i < total; i++)
@@ -1433,12 +1468,13 @@ void RefreshBasketCache()
       ulong tk = PositionGetTicket(i);
       if(tk == 0) continue;
       if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
-      ulong mg = (ulong)PositionGetInteger(POSITION_MAGIC);
-      if(mg != InpMagicScalp && mg != InpMagicSwing) continue;
+      bool isSc = false;
+      int  k = MagicSlot((ulong)PositionGetInteger(POSITION_MAGIC), isSc); // v18.45: every slot
+      if(k < 0) continue;
+      int e = isSc ? 0 : 1;
 
-      bool isSc = (mg == InpMagicScalp);
       BasketInfo b;
-      if(isSc) b = gCacheScalpInfo; else b = gCacheSwingInfo;
+      if(isSc) b = gCacheSc[k]; else b = gCacheSw[k];
 
       int      pt    = (int)PositionGetInteger(POSITION_TYPE);
       double   vol   = PositionGetDouble(POSITION_VOLUME);
@@ -1455,13 +1491,13 @@ void RefreshBasketCache()
       {
          b.buyCount++;
          b.buyLots += vol;
-         if(isSc) sumBuyPxSc += openP * vol; else sumBuyPxSw += openP * vol;
+         sBuy[e][k] += openP * vol;
       }
       else
       {
          b.sellCount++;
          b.sellLots += vol;
-         if(isSc) sumSellPxSc += openP * vol; else sumSellPxSw += openP * vol;
+         sSell[e][k] += openP * vol;
       }
 
       if(b.firstOpenTime == 0 || oTime < b.firstOpenTime) b.firstOpenTime = oTime;
@@ -1475,13 +1511,16 @@ void RefreshBasketCache()
       if(pt == POSITION_TYPE_BUY  && oTime >= b.lastBuyTime)  { b.lastBuyTime  = oTime; b.lastBuyPx  = openP; }
       if(pt == POSITION_TYPE_SELL && oTime >= b.lastSellTime) { b.lastSellTime = oTime; b.lastSellPx = openP; }
 
-      if(isSc) gCacheScalpInfo = b; else gCacheSwingInfo = b;
+      if(isSc) gCacheSc[k] = b; else gCacheSw[k] = b;
    }
 
-   if(gCacheScalpInfo.buyLots  > 0.0) gCacheScalpInfo.avgBuyPrice  = sumBuyPxSc  / gCacheScalpInfo.buyLots;
-   if(gCacheScalpInfo.sellLots > 0.0) gCacheScalpInfo.avgSellPrice = sumSellPxSc / gCacheScalpInfo.sellLots;
-   if(gCacheSwingInfo.buyLots  > 0.0) gCacheSwingInfo.avgBuyPrice  = sumBuyPxSw  / gCacheSwingInfo.buyLots;
-   if(gCacheSwingInfo.sellLots > 0.0) gCacheSwingInfo.avgSellPrice = sumSellPxSw / gCacheSwingInfo.sellLots;
+   for(int k = 0; k < SLOT_MAX; k++)
+   {
+      if(gCacheSc[k].buyLots  > 0.0) gCacheSc[k].avgBuyPrice  = sBuy[0][k]  / gCacheSc[k].buyLots;
+      if(gCacheSc[k].sellLots > 0.0) gCacheSc[k].avgSellPrice = sSell[0][k] / gCacheSc[k].sellLots;
+      if(gCacheSw[k].buyLots  > 0.0) gCacheSw[k].avgBuyPrice  = sBuy[1][k]  / gCacheSw[k].buyLots;
+      if(gCacheSw[k].sellLots > 0.0) gCacheSw[k].avgSellPrice = sSell[1][k] / gCacheSw[k].sellLots;
+   }
 
    gBasketCacheValid = true;
 }
@@ -1489,8 +1528,11 @@ void RefreshBasketCache()
 void GetBasketInfo(ulong magic, BasketInfo &out)
 {
    if(!gBasketCacheValid) RefreshBasketCache();
-   if(magic == InpMagicScalp) out = gCacheScalpInfo;
-   else                       out = gCacheSwingInfo;
+   bool isSc = false;
+   int  k = MagicSlot(magic, isSc);
+   if(k < 0) { ZeroBasketInfo(out); return; }
+   if(isSc) out = gCacheSc[k];
+   else     out = gCacheSw[k];
 }
 
 void ReconstructZoneState(BasketState &st)
@@ -3916,7 +3958,7 @@ bool ManageProfitPaysLoser(BasketState &st)
    else if(!st.isScalp && InpPplCrossEngine && gScalp.trailArmed)
    {
       BasketInfo sc;
-      GetBasketInfo(InpMagicScalp, sc);
+      GetBasketInfo(gScalp.magic, sc);
       int scDir = (sc.buyLots > 0.0) ? 1 : -1;
       bool oneSide = (sc.buyLots <= 0.0 || sc.sellLots <= 0.0);
       if(sc.totalCount > 0 && oneSide && sc.netPL >= minNet * 3.0 + cush + SlipCushionUsd(sc.buyLots + sc.sellLots) && RoomAtr(scDir) <= InpRoomWideAtr &&
@@ -3925,7 +3967,7 @@ bool ManageProfitPaysLoser(BasketState &st)
          gPplLastT[ix] = TimeCurrent();
          gLastCloseRealized = 0.0;
          CloseBasketSafe(gScalp, "PROFIT PAYS SWING LOSER");
-         GetBasketInfo(InpMagicScalp, sc);
+         GetBasketInfo(gScalp.magic, sc);
          if(sc.totalCount > 0) return true;                                // close retrying, pay later
          booked = gLastCloseRealized;                                      // v18.43: real booked $ from deal history (slippage included)
          if(booked <= minNet + cush) { st.statusText = "PROFIT PAYS LOSER: SCALP BOOKED $" + DoubleToString(booked, 2) + ", TOO LITTLE"; return true; }
@@ -3953,14 +3995,14 @@ void TryOpenCompanionSwing(int dir, string tag)
    if(MxBlocksEntry(dir) || FriEntryBlock()) return; // v18.28 / v18.30, v18.44
    if(!BiasAllows(dir) || !H1H4Ok(dir) || !SideAllowed(dir)) return; // v18.43
    BasketInfo sw;
-   GetBasketInfo(InpMagicSwing, sw);
+   GetBasketInfo(gSwing.magic, sw);
    if(sw.totalCount > 0) return;
 
    double lot = ScaleLot(CalcBaseLot(false), EqgLotMult()); // v18.43 equity guard
    ENUM_ORDER_TYPE oType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
-   if(!HasEnoughMargin(oType, lot) || !CanAddExposure(InpMagicSwing, lot)) return;
+   if(!HasEnoughMargin(oType, lot) || !CanAddExposure(gSwing.magic, lot)) return;
 
-   trade.SetExpertMagicNumber(InpMagicSwing);
+   trade.SetExpertMagicNumber(gSwing.magic);
    SetAutoFilling(_Symbol);
    string cmt = "SWG_CO_" + tag;
    double gotLot = SendSplitMarket(dir, lot, cmt); // v18.44: big lot -> several orders
@@ -3995,7 +4037,7 @@ bool TryPromoHandover(BasketState &st, const BasketInfo &b)
    if(!SideAllowed(dir) || MxBlocksEntry(dir)) return false;
    if(b.netPL < MathMax(InpScalpMinProfitUsd * 1.6, 2.0 * SlipCushionUsd(lots))) return false;
    BasketInfo sw;
-   GetBasketInfo(InpMagicSwing, sw);
+   GetBasketInfo(gSwing.magic, sw);
    if(sw.totalCount > 0)
    {
       if(sw.buyLots > 0.0 && sw.sellLots > 0.0) return false;                // hedged swing: no hand-over
@@ -4004,7 +4046,7 @@ bool TryPromoHandover(BasketState &st, const BasketInfo &b)
       if(gSwing.trailArmed && gSwing.peakProfit > 0.0 && sw.netPL - SlipCushionUsd(lots) < gSwing.peakProfit * 0.75) return false;
    }
    ENUM_ORDER_TYPE oType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
-   if(!HasEnoughMargin(oType, lots) || !CanAddExposure(InpMagicSwing, lots)) return false;
+   if(!HasEnoughMargin(oType, lots) || !CanAddExposure(gSwing.magic, lots)) return false;
 
    string tag = st.entryTag;
    gLastCloseRealized = 0.0;
@@ -4018,7 +4060,7 @@ bool TryPromoHandover(BasketState &st, const BasketInfo &b)
    if(closed < stepLot * 0.5) return true;                                    // close retrying next tick
    double booked = gLastCloseRealized;
 
-   trade.SetExpertMagicNumber(InpMagicSwing);
+   trade.SetExpertMagicNumber(gSwing.magic);
    SetAutoFilling(_Symbol);
    double filled = SendSplitMarket(dir, closed, "SWG_PROMO_" + tag + (dir > 0 ? "_B" : "_S"));
    gBasketCacheValid = false;
@@ -4670,8 +4712,8 @@ void DetectMissedTrend()
    if(dir == 0) return;
 
    BasketInfo sc, sw;
-   GetBasketInfo(InpMagicScalp, sc);
-   GetBasketInfo(InpMagicSwing, sw);
+   GetBasketInfo(gScalp.magic, sc);
+   GetBasketInfo(gSwing.magic, sw);
    bool inScalp = (sc.totalCount > 0 && ((dir > 0 && sc.buyLots > sc.sellLots) || (dir < 0 && sc.sellLots > sc.buyLots)));
    bool inSwing = (sw.totalCount > 0 && ((dir > 0 && sw.buyLots > sw.sellLots) || (dir < 0 && sw.sellLots > sw.buyLots)));
    if(inScalp || inSwing) return;
@@ -5422,7 +5464,7 @@ void ExecuteScalpEntry()
    if(iBars(_Symbol, PERIOD_M1) < 60) return;
 
    BasketInfo b;
-   GetBasketInfo(InpMagicScalp, b);
+   GetBasketInfo(gScalp.magic, b);
    bool addMode = (b.totalCount > 0);                // v18.43 signal add
    if(addMode && !SigAddBasketOk(gScalp, b)) return;
    if(!addMode && (TimeCurrent() - gScalp.lastCloseTime) < ScalpWaitSec()) return; // v18.43: bias / session wait
@@ -5480,7 +5522,7 @@ void ExecuteScalpEntry()
    int runDir = 0;
    {
       BasketInfo swr;
-      GetBasketInfo(InpMagicSwing, swr);
+      GetBasketInfo(gSwing.magic, swr);
       if(gSwingStrong && swr.totalCount > 0 && (swr.buyLots <= 0.0 || swr.sellLots <= 0.0))
          runDir = (swr.buyLots > 0.0) ? 1 : -1;
    }
@@ -5589,16 +5631,16 @@ void ExecuteScalpEntry()
       return;
    }
    ENUM_ORDER_TYPE oType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
-   if(!HasEnoughMargin(oType, lot) || !CanAddExposure(InpMagicScalp, lot))
+   if(!HasEnoughMargin(oType, lot) || !CanAddExposure(gScalp.magic, lot))
    {
       // v18.42: high-probability lot does not fit the caps -> fall back to the base lot
-      if(lot > baseLot && HasEnoughMargin(oType, baseLot) && CanAddExposure(InpMagicScalp, baseLot)) { lot = baseLot; hp = false; }
+      if(lot > baseLot && HasEnoughMargin(oType, baseLot) && CanAddExposure(gScalp.magic, baseLot)) { lot = baseLot; hp = false; }
       else { NoteBlock("SCALP LOT/MARGIN CAP"); return; }
    }
    gHpText = (hp ? "HIGH PROB x" + DoubleToString(InpHighProbLotMult, 1) + " " : "") + tag + " " + IntegerToString(hpCount) + " setups";
 
    if(!SideAllowed(dir)) { NoteBlock("SIDE OFF (" + SideName() + ")"); return; } // v18.43 panel
-   trade.SetExpertMagicNumber(InpMagicScalp);
+   trade.SetExpertMagicNumber(gScalp.magic);
    SetAutoFilling(_Symbol);
    string cmt = "SCALP_" + tag + (dir > 0 ? "_B" : "_S") + (hp ? "_HP" : "");
    double gotLot = SendSplitMarket(dir, lot, cmt); // v18.44: big lot -> several orders
@@ -5636,7 +5678,7 @@ void ExecuteSwingEntry()
    if((TimeCurrent() - gLastOrderFailTime) < 10) return;
 
    BasketInfo b;
-   GetBasketInfo(InpMagicSwing, b);
+   GetBasketInfo(gSwing.magic, b);
    bool addMode = (b.totalCount > 0);                // v18.43 signal add
    if(addMode && !SigAddBasketOk(gSwing, b)) return;
    if(!addMode && InpSwingWaitSec > 0 && (TimeCurrent() - gSwing.lastCloseTime) < InpSwingWaitSec) return; // v18.43: 0 = no wait
@@ -5706,15 +5748,15 @@ void ExecuteSwingEntry()
    double baseLot = CalcBaseLot(false);
    double lot = ScaleLot(baseLot, LrnLotFactor(tag, dir) * (hp ? InpHighProbLotMult : 1.0) * EqgLotMult()); // v18.42, v18.43
    ENUM_ORDER_TYPE oType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
-   if(!HasEnoughMargin(oType, lot) || !CanAddExposure(InpMagicSwing, lot))
+   if(!HasEnoughMargin(oType, lot) || !CanAddExposure(gSwing.magic, lot))
    {
-      if(lot > baseLot && HasEnoughMargin(oType, baseLot) && CanAddExposure(InpMagicSwing, baseLot)) { lot = baseLot; hp = false; }
+      if(lot > baseLot && HasEnoughMargin(oType, baseLot) && CanAddExposure(gSwing.magic, baseLot)) { lot = baseLot; hp = false; }
       else { NoteBlock("SWING LOT/MARGIN CAP"); return; }
    }
    gHpText = (hp ? "HIGH PROB x" + DoubleToString(InpHighProbLotMult, 1) + " " : "") + tag + " " + IntegerToString(hpCount) + " setups";
 
    if(!SideAllowed(dir)) { NoteBlock("SIDE OFF (" + SideName() + ")"); return; } // v18.43 panel
-   trade.SetExpertMagicNumber(InpMagicSwing);
+   trade.SetExpertMagicNumber(gSwing.magic);
    SetAutoFilling(_Symbol);
    string cmt = "SWING_" + tag + (dir > 0 ? "_B" : "_S") + (hp ? "_HP" : "");
    double gotLot = SendSplitMarket(dir, lot, cmt); // v18.44: big lot -> several orders
@@ -5870,8 +5912,8 @@ void ManageAccountGuards()
    if(InpFridayProfitClose && IsFridayGuardWindow()) // v18.35: optional
    {
       BasketInfo sc, sw;
-      GetBasketInfo(InpMagicScalp, sc);
-      GetBasketInfo(InpMagicSwing, sw);
+      GetBasketInfo(gScalp.magic, sc);
+      GetBasketInfo(gSwing.magic, sw);
       if(sc.totalCount > 0 && sc.netPL > 0.50) CloseBasketSafe(gScalp, "FRIDAY PROFIT LOCK");
       if(sw.totalCount > 0 && sw.netPL > 0.50) CloseBasketSafe(gSwing, "FRIDAY PROFIT LOCK");
    }
@@ -5926,8 +5968,8 @@ void UpdatePanel(bool force = false)
    gLastUiUpdate = TimeCurrent();
 
    BasketInfo sc, sw;
-   GetBasketInfo(InpMagicScalp, sc);
-   GetBasketInfo(InpMagicSwing, sw);
+   GetBasketInfo(gScalp.magic, sc);
+   GetBasketInfo(gSwing.magic, sw);
 
    int x = 12, y = 18, w = 445, h = 390;
    CreateRect(gPrefix + "BG", x, y, w, h, C'16,20,28', C'55,80,120');
@@ -5974,7 +6016,7 @@ void UpdatePanel(bool force = false)
                (sw.netPL >= 0.0) ? clrLime : clrSalmon, 8);
 
    CreateLabel(gPrefix + "L8", x + 10, y + 158,
-               "Harvested:+$" + DoubleToString(gHarvestNetBank, 2) + " | Status: " + gStatusText, C'200,220,245', 8);
+               "Harvested:+$" + DoubleToString(gHarvestNetBank, 2) + SlotSummary() + " | Status: " + gStatusText, C'200,220,245', 8);
 
    // v18.27 Order flow lines
    bool realFlow = (gOfRealTime > 0 && TimeCurrent() - gOfRealTime < 30);
@@ -7313,12 +7355,311 @@ void MxDrawPanel()
 //+------------------------------------------------------------------+
 //| MT5 LIFECYCLE EVENTS                                             |
 //+------------------------------------------------------------------+
+//+------------------------------------------------------------------+
+//| v18.45 BASKET SLOTS                                              |
+//| A basket that is hedged (both sides open), 1:1 locked or         |
+//| unwinding is parked in its slot. It keeps the same management    |
+//| (DCA, hedge, harvest, profit pays loser, lock, unwind, trail).   |
+//| The engine then opens new trades in the next free slot, so new   |
+//| signals never wait for a stuck basket. Nothing is closed in loss.|
+//+------------------------------------------------------------------+
+void CopyBasket(BasketState &d, const BasketState &s)
+{
+   d.magic = s.magic; d.tag = s.tag; d.isScalp = s.isScalp; d.promotedToSwing = s.promotedToSwing;
+   d.trailArmed = s.trailArmed; d.peakProfit = s.peakProfit; d.peakKalmanBuy = s.peakKalmanBuy; d.peakKalmanSell = s.peakKalmanSell;
+   d.zoneUpper = s.zoneUpper; d.zoneLower = s.zoneLower; d.zoneInitDir = s.zoneInitDir;
+   d.pruneArmed = s.pruneArmed; d.prunePeakNet = s.prunePeakNet;
+   d.lastEntryTime = s.lastEntryTime; d.lastCloseTime = s.lastCloseTime;
+   d.lastRecoveryTime = s.lastRecoveryTime; d.lastPyramidTime = s.lastPyramidTime;
+   d.entryTag = s.entryTag; d.statusText = s.statusText;
+}
+
+// engine state -> slot
+void CtxSave(bool sc, SlotCtx &c)
+{
+   int ix = sc ? 0 : 1;
+   if(sc)
+   {
+      CopyBasket(c.st, gScalp);
+      c.frz = gScalpFreezeLocked; c.rlPx = gScalpFreezeRelockPx; c.rlDir = gScalpFreezeRelockDir; c.uwSt = gScalpUnwindStage;
+      c.pcl = gPendingClosePLScalp; c.harvT = gLastHarvestScalpTime;
+      c.partDone = gScPartDone; c.partBk = gScPartBooked; c.closeDir = gScCloseDir;
+      c.brkLvl = gScalpBrkLevel; c.brkDir = gScalpBrkDir;
+      c.entSes = gScEntSes; c.entReg = gScEntReg; c.entBia = gScEntBia;
+      c.hp = gScHp; c.liqDone = gScLiqDone; c.wasLock = gScWasLock;
+      c.rideDir = gScRideDir; c.rideOff = gScRideOff;
+   }
+   else
+   {
+      CopyBasket(c.st, gSwing);
+      c.frz = gSwingFreezeLocked; c.rlPx = gSwingFreezeRelockPx; c.rlDir = gSwingFreezeRelockDir; c.uwSt = gSwingUnwindStage;
+      c.pcl = gPendingClosePLSwing; c.harvT = gLastHarvestSwingTime;
+      c.partDone = gSwPartDone; c.partBk = gSwPartBooked; c.closeDir = gSwCloseDir;
+      c.strong = gSwingStrong; c.peakPx = gSwingPeakPx;
+      c.entSes = gSwEntSes; c.entReg = gSwEntReg; c.entBia = gSwEntBia;
+      c.hp = gSwHp; c.liqDone = gSwLiqDone; c.wasLock = gSwWasLock;
+      c.rideDir = gSwRideDir; c.rideOff = gSwRideOff;
+   }
+   c.entRoom = gEntRoom[ix]; c.entSesStr = gEntSesStr[ix]; c.lastTrl = gLastTrailPct[ix];
+   c.pplLastT = gPplLastT[ix]; c.pplDcaHold = gPplDcaHold[ix];
+}
+
+// slot -> engine state
+void CtxLoad(bool sc, const SlotCtx &c)
+{
+   int ix = sc ? 0 : 1;
+   if(sc)
+   {
+      CopyBasket(gScalp, c.st);
+      gScalpFreezeLocked = c.frz; gScalpFreezeRelockPx = c.rlPx; gScalpFreezeRelockDir = c.rlDir; gScalpUnwindStage = c.uwSt;
+      gPendingClosePLScalp = c.pcl; gLastHarvestScalpTime = c.harvT;
+      gScPartDone = c.partDone; gScPartBooked = c.partBk; gScCloseDir = c.closeDir;
+      gScalpBrkLevel = c.brkLvl; gScalpBrkDir = c.brkDir;
+      gScEntSes = c.entSes; gScEntReg = c.entReg; gScEntBia = c.entBia;
+      gScHp = c.hp; gScLiqDone = c.liqDone; gScWasLock = c.wasLock;
+      gScRideDir = c.rideDir; gScRideOff = c.rideOff;
+   }
+   else
+   {
+      CopyBasket(gSwing, c.st);
+      gSwingFreezeLocked = c.frz; gSwingFreezeRelockPx = c.rlPx; gSwingFreezeRelockDir = c.rlDir; gSwingUnwindStage = c.uwSt;
+      gPendingClosePLSwing = c.pcl; gLastHarvestSwingTime = c.harvT;
+      gSwPartDone = c.partDone; gSwPartBooked = c.partBk; gSwCloseDir = c.closeDir;
+      gSwingStrong = c.strong; gSwingPeakPx = c.peakPx;
+      gSwEntSes = c.entSes; gSwEntReg = c.entReg; gSwEntBia = c.entBia;
+      gSwHp = c.hp; gSwLiqDone = c.liqDone; gSwWasLock = c.wasLock;
+      gSwRideDir = c.rideDir; gSwRideOff = c.rideOff;
+   }
+   gEntRoom[ix] = c.entRoom; gEntSesStr[ix] = c.entSesStr; gLastTrailPct[ix] = c.lastTrl;
+   gPplLastT[ix] = c.pplLastT; gPplDcaHold[ix] = c.pplDcaHold;
+   gBasketCacheValid = false;
+}
+
+void CtxClear(SlotCtx &c, bool sc, int k)
+{
+   c.used = false;
+   c.frz = false; c.rlPx = 0.0; c.rlDir = 0; c.uwSt = 0; c.pcl = 0.0; c.harvT = 0;
+   c.partDone = false; c.partBk = 0.0; c.closeDir = 0; c.brkLvl = 0.0; c.brkDir = 0;
+   c.strong = false; c.peakPx = 0.0; c.entSes = -1; c.entReg = -1; c.entBia = -1; c.entSesStr = 0;
+   c.entRoom = 0.0; c.lastTrl = 0.0; c.hp = false; c.liqDone = false; c.wasLock = false;
+   c.rideDir = 0; c.rideOff = 0; c.pplLastT = 0; c.pplDcaHold = 0;
+   InitBasketState(c.st, SlotMagic(sc, k), SlotTag(sc, k), sc);
+}
+
+// short GV keys: CoreGvKey + "PC12XX" stays under MT5's 63-char limit
+string SlotKey(bool sc, int k, string f) { return CoreGvKey("P" + (sc ? "C" : "W") + IntegerToString(k) + f); }
+
+void SaveSlotFields(bool sc, int k, const SlotCtx &c)
+{
+   if(!InpPersistStateGV) return;
+   GlobalVariableSet(CoreGvKey(sc ? "SC_ACT" : "SW_ACT"), (double)(sc ? gScAct : gSwAct));
+   GlobalVariableSet(SlotKey(sc, k, "U"), c.used ? 1.0 : 0.0);
+   if(!c.used) return;
+   GlobalVariableSet(SlotKey(sc, k, "ZU"), c.st.zoneUpper);
+   GlobalVariableSet(SlotKey(sc, k, "ZD"), c.st.zoneLower);
+   GlobalVariableSet(SlotKey(sc, k, "PR"), c.st.promotedToSwing ? 1.0 : 0.0);
+   GlobalVariableSet(SlotKey(sc, k, "PK"), c.st.trailArmed ? c.st.peakProfit : 0.0);
+   GlobalVariableSet(SlotKey(sc, k, "FZ"), c.frz ? 1.0 : 0.0);
+   GlobalVariableSet(SlotKey(sc, k, "RP"), c.rlPx);
+   GlobalVariableSet(SlotKey(sc, k, "RD"), (double)c.rlDir);
+   GlobalVariableSet(SlotKey(sc, k, "UW"), (double)c.uwSt);
+   GlobalVariableSet(SlotKey(sc, k, "PL"), c.pcl);
+   GlobalVariableSet(SlotKey(sc, k, "PD"), c.partDone ? 1.0 : 0.0);
+   GlobalVariableSet(SlotKey(sc, k, "PB"), c.partBk);
+   GlobalVariableSet(SlotKey(sc, k, "HP"), c.hp ? 1.0 : 0.0);
+   GlobalVariableSet(SlotKey(sc, k, "LQ"), c.liqDone ? 1.0 : 0.0);
+   GlobalVariableSet(SlotKey(sc, k, "RI"), (double)c.rideDir);
+   GlobalVariableSet(SlotKey(sc, k, "WL"), c.wasLock ? 1.0 : 0.0);
+   GlobalVariableSet(SlotKey(sc, k, "ST"), c.strong ? 1.0 : 0.0);
+   GlobalVariableSet(SlotKey(sc, k, "PX"), c.peakPx);
+}
+
+void SaveSlotGV(bool sc, int k)
+{
+   if(sc) SaveSlotFields(true, k, gScPark[k]);
+   else   SaveSlotFields(false, k, gSwPark[k]);
+}
+
+double SlotGv(bool sc, int k, string f, double def)
+{
+   string key = SlotKey(sc, k, f);
+   return GlobalVariableCheck(key) ? GlobalVariableGet(key) : def;
+}
+
+void LoadSlotFields(bool sc, int k, SlotCtx &c)
+{
+   CtxClear(c, sc, k);
+   c.used = false;
+   if(!InpPersistStateGV || SlotGv(sc, k, "U", 0.0) < 0.5) return;
+   c.used = true;
+   c.st.zoneUpper       = MathMax(0.0, SlotGv(sc, k, "ZU", 0.0));
+   c.st.zoneLower       = MathMax(0.0, SlotGv(sc, k, "ZD", 0.0));
+   c.st.promotedToSwing = (SlotGv(sc, k, "PR", 0.0) > 0.5);
+   c.st.peakProfit      = SlotGv(sc, k, "PK", 0.0);
+   c.st.trailArmed      = (c.st.peakProfit > 0.0);
+   c.frz      = (SlotGv(sc, k, "FZ", 0.0) > 0.5);
+   c.rlPx     = MathMax(0.0, SlotGv(sc, k, "RP", 0.0));
+   c.rlDir    = (int)MathRound(SlotGv(sc, k, "RD", 0.0));
+   c.uwSt     = (int)MathRound(SlotGv(sc, k, "UW", 0.0));
+   c.pcl      = SlotGv(sc, k, "PL", 0.0);
+   c.partDone = (SlotGv(sc, k, "PD", 0.0) > 0.5);
+   c.partBk   = SlotGv(sc, k, "PB", 0.0);
+   c.hp       = (SlotGv(sc, k, "HP", 0.0) > 0.5);
+   c.liqDone  = (SlotGv(sc, k, "LQ", 0.0) > 0.5);
+   c.rideDir  = (int)MathRound(SlotGv(sc, k, "RI", 0.0));
+   c.wasLock  = (SlotGv(sc, k, "WL", 0.0) > 0.5);
+   c.strong   = (SlotGv(sc, k, "ST", 0.0) > 0.5);
+   c.peakPx   = SlotGv(sc, k, "PX", 0.0);
+   c.st.statusText = "RESTORED (PARKED)";
+}
+
+// restart: restore parked slots; any slot with open trades is parked even without saved state
+void LoadSlotsGV(bool sc)
+{
+   int act = sc ? gScAct : gSwAct;
+   for(int k = 0; k < SLOT_MAX; k++)
+   {
+      if(k == act) continue;
+      if(sc) LoadSlotFields(true, k, gScPark[k]); else LoadSlotFields(false, k, gSwPark[k]);
+      BasketInfo b;
+      GetBasketInfo(SlotMagic(sc, k), b);
+      if(sc) gScPark[k].used = (b.totalCount > 0); else gSwPark[k].used = (b.totalCount > 0);
+      SaveSlotGV(sc, k);
+   }
+}
+
+// management a parked basket gets every tick (the same as the engine's own basket)
+void RunSlotMgmt(BasketState &st)
+{
+   if(gDailyHalted) HaltLockBasket(st);
+   if(InpFridayProfitClose && IsFridayGuardWindow())
+   {
+      BasketInfo fb;
+      GetBasketInfo(st.magic, fb);
+      if(fb.totalCount > 0 && fb.netPL > 0.50) CloseBasketSafe(st, "FRIDAY PROFIT LOCK");
+   }
+   ManageUnlimitedTrendExit(st);
+   if(!ManageProfitPaysLoser(st)) ManageDynamicPartialPruning(st);
+   ManageSmartRecovery(st);
+}
+
+// mode 0 = manage, 1 = manual close all, 2 = restart reconcile
+void ManageParkedSlots(bool sc, int mode)
+{
+   SlotCtx keep;
+   bool any = false;
+   int act = sc ? gScAct : gSwAct;
+   for(int k = 0; k < SLOT_MAX; k++)
+   {
+      if(k == act) continue;
+      if(!(sc ? gScPark[k].used : gSwPark[k].used)) continue;
+      if(!any) { CtxClear(keep, sc, act); CtxSave(sc, keep); any = true; }
+      if(sc) CtxLoad(true, gScPark[k]); else CtxLoad(false, gSwPark[k]);
+      if(sc)
+      {
+         if(mode == 1)      CloseBasketSafe(gScalp, "MANUAL CLOSE ALL");
+         else if(mode == 2) { ReconstructZoneState(gScalp); ReconcilePersistedBasketState(gScalp); }
+         else               RunSlotMgmt(gScalp);
+      }
+      else
+      {
+         if(mode == 1)      CloseBasketSafe(gSwing, "MANUAL CLOSE ALL");
+         else if(mode == 2) { ReconstructZoneState(gSwing); ReconcilePersistedBasketState(gSwing); }
+         else               RunSlotMgmt(gSwing);
+      }
+      gBasketCacheValid = false;
+      BasketInfo b;
+      GetBasketInfo(SlotMagic(sc, k), b);
+      bool still = (b.totalCount > 0);
+      if(sc) { CtxSave(true, gScPark[k]);  gScPark[k].used = still; }
+      else   { CtxSave(false, gSwPark[k]); gSwPark[k].used = still; }
+      SaveSlotGV(sc, k);
+   }
+   if(!any) return;
+   CtxLoad(sc, keep); // back to the engine's own basket; rewrite its saved state
+   SaveCoreStateGV();
+   SaveAdvHedgeStateGV();
+   if(sc) SaveTrailPeakGV(gScalp); else SaveTrailPeakGV(gSwing);
+}
+
+// the engine's basket is hedged / locked / unwinding -> park it, new trades use a free slot
+void SlotParkIfBusy(bool sc)
+{
+   if(sc ? !ScalpOn() : !SwingOn()) return;
+   int act = sc ? gScAct : gSwAct;
+   BasketInfo b;
+   GetBasketInfo(SlotMagic(sc, act), b);
+   if(b.totalCount <= 0) return;
+   bool busy = (b.buyLots > 0.0 && b.sellLots > 0.0);
+   if(sc) busy = busy || IsBasketFreezeLocked(gScalp) || GetUnwindStage(gScalp) > 0;
+   else   busy = busy || IsBasketFreezeLocked(gSwing) || GetUnwindStage(gSwing) > 0;
+   if(!busy) return;
+
+   int nk = -1;
+   for(int k = 0; k < SLOT_MAX && nk < 0; k++)
+   {
+      if(k == act) continue;
+      if(sc ? gScPark[k].used : gSwPark[k].used) continue;
+      BasketInfo fb;
+      GetBasketInfo(SlotMagic(sc, k), fb);
+      if(fb.totalCount == 0) nk = k;
+   }
+   if(nk < 0) return; // every slot busy: this basket stays, new trades wait
+
+   SlotCtx fresh;
+   CtxClear(fresh, sc, nk);
+   fresh.used = false;
+   if(sc)
+   {
+      fresh.st.lastEntryTime = gScalp.lastEntryTime;
+      fresh.st.lastCloseTime = gScalp.lastCloseTime;
+      gScalp.statusText = "PARKED (" + SlotTag(true, act) + ")";
+      CtxSave(true, gScPark[act]);
+      gScPark[act].used = true;
+      gScAct = nk;
+      CtxLoad(true, fresh);
+      gScalp.statusText = "READY (" + SlotTag(true, nk) + ")";
+   }
+   else
+   {
+      fresh.st.lastEntryTime = gSwing.lastEntryTime;
+      fresh.st.lastCloseTime = gSwing.lastCloseTime;
+      gSwing.statusText = "PARKED (" + SlotTag(false, act) + ")";
+      CtxSave(false, gSwPark[act]);
+      gSwPark[act].used = true;
+      gSwAct = nk;
+      CtxLoad(false, fresh);
+      gSwing.statusText = "READY (" + SlotTag(false, nk) + ")";
+   }
+   SaveSlotGV(sc, act);
+   SaveCoreStateGV();
+   SaveAdvHedgeStateGV();
+   if(sc) SaveTrailPeakGV(gScalp); else SaveTrailPeakGV(gSwing);
+   Print("[", SlotTag(sc, act), "] hedged/locked basket parked; new ", (sc ? "scalp" : "swing"), " trades use ", SlotTag(sc, nk));
+}
+
+// panel: parked baskets per engine
+string SlotSummary()
+{
+   int nSc = 0, nSw = 0;
+   double plSc = 0.0, plSw = 0.0;
+   for(int k = 0; k < SLOT_MAX; k++)
+   {
+      BasketInfo b;
+      if(k != gScAct && gScPark[k].used) { GetBasketInfo(SlotMagic(true, k), b);  nSc++; plSc += b.netPL; }
+      if(k != gSwAct && gSwPark[k].used) { GetBasketInfo(SlotMagic(false, k), b); nSw++; plSw += b.netPL; }
+   }
+   if(nSc + nSw == 0) return "";
+   return " | PARKED SC " + IntegerToString(nSc) + " $" + DoubleToString(plSc, 0) +
+          " SW " + IntegerToString(nSw) + " $" + DoubleToString(plSw, 0);
+}
+
 int OnInit()
 {
    CalibrateAssetProfile();
    if(InpUseFreezeLock && !gIsHedgingAccount && InpRecMode != REC_DCA_ONLY)
       Print("WARNING: Netting account detected. Freeze-lock/independent hedge legs are unavailable; recovery must operate without position hedging.");
-   if(InpMagicScalp == InpMagicSwing || InpMaxSingleLot < 0.0 ||
+   if(InpMagicScalp == InpMagicSwing || (((long)InpMagicSwing - (long)InpMagicScalp) % 2) == 0 || InpMaxSingleLot < 0.0 ||
       InpMaxBasketLots < 0.0 || InpMaxCombinedLots < 0.0 ||
       InpMaxDailyDDPct < 0.0 || InpMaxPeakDDPct < 0.0 ||
       InpDcaMultiplier < 1.0 || InpHedgeMultiplier <= 0.0 || InpMaxDcaCount < 0)
@@ -7377,8 +7718,15 @@ int OnInit()
    ArrayInitialize(gTtT, 0);
    gOrbNy.day  = -1;
    gOrbLdn.day = -1;
-   InitBasketState(gScalp, InpMagicScalp, "SCALP", true);
-   InitBasketState(gSwing, InpMagicSwing, "SWING", false);
+   // v18.45: engine slots (slot k magic = engine magic + 2k); restore the slot new trades use
+   for(int sk = 0; sk < SLOT_MAX; sk++) { gScPark[sk].used = false; gSwPark[sk].used = false; }
+   gScAct = 0; gSwAct = 0;
+   if(InpPersistStateGV && GlobalVariableCheck(CoreGvKey("SC_ACT"))) gScAct = (int)MathRound(GlobalVariableGet(CoreGvKey("SC_ACT")));
+   if(InpPersistStateGV && GlobalVariableCheck(CoreGvKey("SW_ACT"))) gSwAct = (int)MathRound(GlobalVariableGet(CoreGvKey("SW_ACT")));
+   if(gScAct < 0 || gScAct >= SLOT_MAX) gScAct = 0;
+   if(gSwAct < 0 || gSwAct >= SLOT_MAX) gSwAct = 0;
+   InitBasketState(gScalp, SlotMagic(true,  gScAct), SlotTag(true,  gScAct), true);
+   InitBasketState(gSwing, SlotMagic(false, gSwAct), SlotTag(false, gSwAct), false);
    InitAdaptiveTagWeights();
 
    ArrayInitialize(gTickDirs, 0);
@@ -7419,6 +7767,10 @@ int OnInit()
    ReconstructZoneState(gSwing);
    ReconcilePersistedBasketState(gScalp);
    ReconcilePersistedBasketState(gSwing);
+   LoadSlotsGV(true);  // v18.45: parked baskets of earlier runs
+   LoadSlotsGV(false);
+   ManageParkedSlots(true, 2);
+   ManageParkedSlots(false, 2);
    SaveCoreStateGV();
    SaveAdvHedgeStateGV();
 
@@ -7464,6 +7816,8 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
       CloseBasketSafe(gScalp, "MANUAL CLOSE ALL");
       CloseBasketSafe(gSwing, "MANUAL CLOSE ALL");
+      ManageParkedSlots(true, 1);  // v18.45: parked baskets too
+      ManageParkedSlots(false, 1);
       UpdatePanel(true);
    }
    else if(sparam == gPrefix + "BTN_BUYONLY" || sparam == gPrefix + "BTN_SELLONLY" || sparam == gPrefix + "BTN_BOTH")
@@ -7554,6 +7908,13 @@ void OnTick()
    ManageUnlimitedTrendExit(gSwing);
    if(!ManageProfitPaysLoser(gSwing)) ManageDynamicPartialPruning(gSwing); // v18.43
    ManageSmartRecovery(gSwing);
+
+   // v18.45: parked (hedged / locked) baskets keep their full management
+   ManageParkedSlots(true, 0);
+   ManageParkedSlots(false, 0);
+   // a basket that is now hedged or locked moves to its slot; new trades use a free slot
+   SlotParkIfBusy(true);
+   SlotParkIfBusy(false);
 
    // 2) Hunt New Entries
    ExecuteScalpEntry();
