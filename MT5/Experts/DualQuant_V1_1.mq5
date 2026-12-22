@@ -59,8 +59,10 @@
 //|           close keeps the lock even); account loss >= 25% -> a    |
 //|           losing basket locks 1:1 instead of adding legs.         |
 //|           High probability: lot x and extra legs are inputs; the  |
-//|           HP trade adds legs in profit, no partials, loose trail  |
-//|           until a confirmed flip.                                 |
+//|           HP trade adds legs on 0.5 ATR steps, no partials; exit  |
+//|           = price trail 2 ATR (3 in a trend, 1 after a confirmed  |
+//|           flip), profit only. HP signal adds the HP lot to a      |
+//|           same-side basket in profit.                             |
 //|           candle -> entry on 50% pullback; failed breakout never |
 //|           gets DCA (hedge only); M1 pullback only in trend       |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
@@ -390,6 +392,9 @@ input double InpHighProbLotMult    = 5.0;  // High probability: lot = base lot x
 input int    InpHighProbLegs       = 3;    // High probability: extra legs added while the trade runs in profit (0 = off)
 const double HP_ADD_LOT_FRAC       = 0.50; // v18.45: each extra leg = half the high-probability lot
 const double HP_ADD_STEP_ATR       = 0.50; // next leg only after a fresh 0.5 ATR extension (scalp ATR M5, swing ATR M15)
+const double HP_TRAIL_ATR          = 2.0;  // v18.45 HP exit: price comes back this x ATR from its best -> close (profit only)
+const double HP_TRAIL_TREND_ATR    = 3.0;  // while the trend rides (looser)
+const double HP_TRAIL_FLIP_ATR     = 1.0;  // after a confirmed flip: Kalman flip + M15 closed against EMA21 (tight)
 const bool   InpHighProbNoOpp      = true; // High probability only when no setup points the other way
 const bool   InpLrnSession         = true; // Learn each setup's win rate per session (Asia / London / NY)
 const bool   InpLrnRegime          = true; // Learn each setup's win rate per regime (trend / range)
@@ -4145,6 +4150,64 @@ bool TryPromoHandover(BasketState &st, const BasketInfo &b)
    return true;
 }
 
+// v18.45 HP PRICE TRAIL: a high-probability basket exits on price, not on a % of its $ peak.
+// Stop = best price since the newest leg -/+ k x ATR (scalp ATR M5, swing ATR M15):
+// k = 2 normal, 3 while the trend rides, 1 after a confirmed flip (Kalman flip + M15 closed
+// against EMA21). Closes only in profit; no SL, no TP.
+void HpPriceTrail(BasketState &st, const BasketInfo &b)
+{
+   int    dir     = (b.buyLots > 0.0) ? 1 : -1;
+   bool   asSwing = (!st.isScalp || st.promotedToSwing);
+   double atr     = asSwing ? GetAtrM15() : CalcFastAtr(PERIOD_M5, 14);
+   double bid     = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double ask     = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double cur     = (dir > 0) ? bid : ask;
+   if(atr <= 0.0 || cur <= 0.0) return;
+
+   // best price since the newest leg on the basket side (M1 bars, so it survives restarts)
+   datetime t0 = (dir > 0) ? b.lastBuyTime : b.lastSellTime;
+   if(t0 <= 0) t0 = b.lastOpenTime;
+   int nb = iBars(_Symbol, PERIOD_M1);
+   int sh = (t0 > 0) ? iBarShift(_Symbol, PERIOD_M1, t0, false) : 0;
+   if(sh < 0 || sh >= nb) sh = MathMax(0, MathMin(nb - 1, 1440));
+   double best = cur;
+   if(dir > 0)
+   {
+      int ix = iHighest(_Symbol, PERIOD_M1, MODE_HIGH, sh + 1, 0);
+      if(ix >= 0) best = MathMax(best, iHigh(_Symbol, PERIOD_M1, ix));
+   }
+   else
+   {
+      int ix = iLowest(_Symbol, PERIOD_M1, MODE_LOW, sh + 1, 0);
+      if(ix >= 0)
+      {
+         double lo = iLow(_Symbol, PERIOD_M1, ix);
+         if(lo > 0.0) best = MathMin(best, lo + (ask - bid)); // bars are bid; a sell closes at ask
+      }
+   }
+
+   // confirmed flip = Kalman flip + M15 closed against EMA21
+   if(dir > 0) { if(st.peakKalmanBuy  <= 0.0 || gKalmanPrice > st.peakKalmanBuy)  st.peakKalmanBuy  = gKalmanPrice; }
+   else        { if(st.peakKalmanSell <= 0.0 || gKalmanPrice < st.peakKalmanSell) st.peakKalmanSell = gKalmanPrice; }
+   double rideBuf = GetAtrM15() * (asSwing ? ATR_RIDE_MULT_SWING : ATR_RIDE_MULT_SCALP);
+   bool kFlip = (rideBuf > 0.0) &&
+                ((dir > 0 && st.peakKalmanBuy  > 0.0 && gKalmanPrice < st.peakKalmanBuy  - rideBuf) ||
+                 (dir < 0 && st.peakKalmanSell > 0.0 && gKalmanPrice > st.peakKalmanSell + rideBuf));
+   bool flip = (kFlip && gMtfEmaDir[3] == -dir);
+   if(flip) RideClear(st);
+   bool riding = (!flip && BasketRiding(st, dir));
+   double k    = flip ? HP_TRAIL_FLIP_ATR : (riding ? HP_TRAIL_TREND_ATR : HP_TRAIL_ATR);
+   double stop = (dir > 0) ? best - k * atr : best + k * atr;
+
+   if(b.netPL > 0.50 && ((dir > 0 && cur <= stop) || (dir < 0 && cur >= stop)))
+   {
+      CloseBasketSafe(st, flip ? "HP FLIP TRAIL" : "HP ATR TRAIL");
+      return;
+   }
+   st.statusText = "HP TRAIL " + DoubleToString(k, 0) + "xATR stop " + DoubleToString(stop, _Digits) +
+                   (flip ? " FLIP" : (riding ? " TREND" : ""));
+}
+
 void ManageUnlimitedTrendExit(BasketState &st)
 {
    BasketInfo b;
@@ -4202,7 +4265,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
    if(st.isScalp && st.promotedToSwing && TryPromoHandover(st, b)) return; // v18.43 (B)
 
    // M1 Stagnation Profit Exit
-   if(InpStagnationExit && st.isScalp && !st.promotedToSwing && InpUseSpikeAndStag && b.totalCount == 1 && b.netPL >= 0.50)
+   if(InpStagnationExit && st.isScalp && !st.promotedToSwing && !gScHp && InpUseSpikeAndStag && b.totalCount == 1 && b.netPL >= 0.50)
    {
       if((TimeCurrent() - b.firstOpenTime) >= InpStagnationSec && gHmmState == HMM_RANGING)
       {
@@ -4321,6 +4384,9 @@ void ManageUnlimitedTrendExit(BasketState &st)
          }
       }
    }
+
+   // v18.45: a one-sided HP basket exits on the price trail only (no $ trail, no partials)
+   if(isHp && (b.buyLots <= 0.0 || b.sellLots <= 0.0)) { HpPriceTrail(st, b); return; }
 
    // Arm & Trail Unlimited Profit Runner (No Fixed TP / Profit-Only Tight SL on Trend Flip)
    // v18.26: arm level = ATR move on the open (net) lots; the $ input is the minimum.
@@ -4484,7 +4550,6 @@ void ManageUnlimitedTrendExit(BasketState &st)
                         (domDir < 0 && st.peakKalmanSell > 0.0 && gKalmanPrice > st.peakKalmanSell + rideBuf);
       bool wickFlip   = (gWickConsensusDir != 0 && gWickConsensusDir != domDir);
       bool ridingNow  = BasketRiding(st, domDir); // v18.43 latched
-      if(isHp && oneSided) ridingNow = true;      // v18.45: HP trade rides loose until a confirmed flip
       // v18.43: while the trend runs, only a confirmed flip tightens (Kalman flip + M15 closed against EMA21)
       bool trendFlipped = (ridingNow && InpTrendConfirmFlip) ? (kalmanFlip && gMtfEmaDir[3] == -domDir) : (kalmanFlip || wickFlip);
       if(trendFlipped) RideClear(st);
@@ -5561,6 +5626,43 @@ bool SendSignalAdd(BasketState &st, const BasketInfo &b, int dir, string tag, do
    return true;
 }
 
+// v18.45: an HP signal may add the HP lot to a same-side basket that is in profit (one HP add per basket;
+// after that the HP extra legs do the adding). Not on a hedged / locked basket.
+bool HpAddBasketOk(const BasketState &st, const BasketInfo &b)
+{
+   if(InpHighProbLotMult <= 1.0 || b.totalCount <= 0) return false;
+   if(b.buyLots > 0.0 && b.sellLots > 0.0) return false;
+   if(IsBasketFreezeLocked(st) || GetBasketRelockPrice(st) > 0.0) return false;
+   if(st.isScalp ? gScHp : gSwHp) return false;
+   return (b.netPL > 0.0);
+}
+
+// Sends the HP add; false = not sent for margin (the caller may still try the base-lot signal add).
+// The basket must stay in profit after the add: its profit has to cover the new lot's spread.
+bool SendHpAdd(BasketState &st, const BasketInfo &b, int dir, string tag, double lot, int setups)
+{
+   if(lot <= 0.0) return false;
+   if(!SideAllowed(dir)) { NoteBlock("SIDE OFF (" + SideName() + ")"); return true; }
+   if(b.netPL <= SlipCushionUsd(lot)) { NoteBlock(st.tag + " HP ADD: PROFIT < SPREAD"); return true; }
+   ENUM_ORDER_TYPE aType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   if(!HasEnoughMargin(aType, lot) || !CanAddExposure(st.magic, lot)) { NoteBlock(st.tag + " HP ADD LOT/MARGIN CAP"); return false; }
+   trade.SetExpertMagicNumber(st.magic);
+   SetAutoFilling(_Symbol);
+   double got = SendSplitMarket(dir, lot, st.tag + "_HP_" + tag + (dir > 0 ? "_B" : "_S"));
+   gBasketCacheValid = false;
+   if(got <= 0.0) { gLastOrderFailTime = TimeCurrent(); return true; }
+   if(st.isScalp) gScHp = true; else gSwHp = true; // basket now runs as HP: extra legs + price trail
+   ResetTrailPeaks(st);
+   SaveCoreStateGV();
+   st.lastPyramidTime = TimeCurrent();
+   st.statusText = "HP ADD " + tag + " +" + DoubleToString(got, 2) + "L";
+   gStatusText   = "[" + st.tag + "] " + st.statusText;
+   double px = (dir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   DrawSignalArrow("HPADD", dir, px);
+   EaNotify("HIGH PROB ADD " + st.tag + " " + (dir > 0 ? "BUY " : "SELL ") + DoubleToString(got, 2) + "L (" + IntegerToString(setups) + " setups)");
+   return true;
+}
+
 void ExecuteScalpEntry()
 {
    if(!ScalpOn() || gTradingPaused) return;
@@ -5571,8 +5673,10 @@ void ExecuteScalpEntry()
 
    BasketInfo b;
    GetBasketInfo(gScalp.magic, b);
-   bool addMode = (b.totalCount > 0);                // v18.43 signal add
-   if(addMode && !SigAddBasketOk(gScalp, b)) return;
+   bool addMode  = (b.totalCount > 0);                // v18.43 signal add
+   bool sigAddOk = addMode && SigAddBasketOk(gScalp, b);
+   bool hpAddOk  = addMode && HpAddBasketOk(gScalp, b);  // v18.45 HP signal: add the HP lot to a same-side basket in profit
+   if(addMode && !sigAddOk && !hpAddOk) return;
    if(!addMode && (TimeCurrent() - gScalp.lastCloseTime) < ScalpWaitSec()) return; // v18.43: bias / session wait
    if(InpScalpOnePerM1 && gScalp.lastEntryTime >= iTime(_Symbol, PERIOD_M1, 0)) return; // v18.30, now optional
    if(!InpNoEntryBlocks && gHmmState == HMM_PANIC) { NoteBlock("HMM PANIC"); return; }
@@ -5723,6 +5827,8 @@ void ExecuteScalpEntry()
    if(addMode) // v18.43 signal add: same side only, base lot (no 5x)
    {
       if(dir != ((b.buyLots > 0.0) ? 1 : -1)) return;
+      if(hp && hpAddOk && SendHpAdd(gScalp, b, dir, tag, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * InpHighProbLotMult * SesLotMult() * EqgLotMult()), hpCount)) return; // v18.45
+      if(!sigAddOk) return;
       SendSignalAdd(gScalp, b, dir, tag, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * SesLotMult() * EqgLotMult()));
       return;
    }
@@ -5785,8 +5891,10 @@ void ExecuteSwingEntry()
 
    BasketInfo b;
    GetBasketInfo(gSwing.magic, b);
-   bool addMode = (b.totalCount > 0);                // v18.43 signal add
-   if(addMode && !SigAddBasketOk(gSwing, b)) return;
+   bool addMode  = (b.totalCount > 0);                // v18.43 signal add
+   bool sigAddOk = addMode && SigAddBasketOk(gSwing, b);
+   bool hpAddOk  = addMode && HpAddBasketOk(gSwing, b);  // v18.45 HP signal: add the HP lot to a same-side basket in profit
+   if(addMode && !sigAddOk && !hpAddOk) return;
    if(!addMode && InpSwingWaitSec > 0 && (TimeCurrent() - gSwing.lastCloseTime) < InpSwingWaitSec) return; // v18.43: 0 = no wait
    if(InpSwingOnePerM15 && gSwing.lastEntryTime >= iTime(_Symbol, PERIOD_M15, 0)) return;     // v18.30, now optional
    if(!InpNoEntryBlocks && gHmmState == HMM_PANIC) { NoteBlock("HMM PANIC"); return; }
@@ -5848,6 +5956,8 @@ void ExecuteSwingEntry()
    if(addMode) // v18.43 signal add: same side only, base lot (no 5x)
    {
       if(dir != ((b.buyLots > 0.0) ? 1 : -1)) return;
+      if(hp && hpAddOk && SendHpAdd(gSwing, b, dir, tag, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * InpHighProbLotMult * EqgLotMult()), hpCount)) return; // v18.45
+      if(!sigAddOk) return;
       SendSignalAdd(gSwing, b, dir, tag, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * EqgLotMult()));
       return;
    }
