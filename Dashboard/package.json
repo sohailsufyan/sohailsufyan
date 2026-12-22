@@ -1,0 +1,24 @@
+{
+  "name": "trading-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "commonjs",
+  "dependencies": {
+    "ccxt": "^4.5.98",
+    "d3": "^7.9.2",
+    "echarts": "^6.1.0",
+    "klinecharts": "^10.1.1",
+    "lightweight-charts": "^5.4.0",
+    "motion": "^15.0.3",
+    "plotly.js-dist-min": "^4.3.1",
+    "three": "^0.188.0",
+    "uplot": "^1.6.32"
+  },
+  "overrides": {
+    "ws": ">=8.22.3 <9"
+  },
+  "scripts": {
+    "vendor": "node vendor.js",
+    "start": "node vendor.js && python3 -m http.server 8080 --bind 127.0.0.1"
+  }
+}
