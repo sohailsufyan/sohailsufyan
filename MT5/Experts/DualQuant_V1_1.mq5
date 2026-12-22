@@ -60,8 +60,8 @@
 //|           losing basket locks 1:1 instead of adding legs.         |
 //|           High probability: lot x and extra legs are inputs; the  |
 //|           HP trade adds legs on 0.5 ATR steps, no partials; exit  |
-//|           = price trail 2 ATR (3 in a trend, 1 after a confirmed  |
-//|           flip), profit only. HP signal adds the HP lot to a      |
+//|           = price trail 2 ATR (3 in a trend, 1 after an opposite  |
+//|           HP signal), profit only. HP signal adds the HP lot to a |
 //|           same-side basket in profit; with a losing, hedged or    |
 //|           opposite basket the HP trade opens in a new slot.       |
 //|           candle -> entry on 50% pullback; failed breakout never |
@@ -395,7 +395,7 @@ const double HP_ADD_LOT_FRAC       = 0.50; // v18.45: each extra leg = half the 
 const double HP_ADD_STEP_ATR       = 0.50; // next leg only after a fresh 0.5 ATR extension (scalp ATR M5, swing ATR M15)
 const double HP_TRAIL_ATR          = 2.0;  // v18.45 HP exit: price comes back this x ATR from its best -> close (profit only)
 const double HP_TRAIL_TREND_ATR    = 3.0;  // while the trend rides (looser)
-const double HP_TRAIL_FLIP_ATR     = 1.0;  // after a confirmed flip: Kalman flip + M15 closed against EMA21 (tight)
+const double HP_TRAIL_FLIP_ATR     = 1.0;  // after an opposite high-probability signal (tight)
 const bool   InpHighProbNoOpp      = true; // High probability only when no setup points the other way
 const bool   InpLrnSession         = true; // Learn each setup's win rate per session (Asia / London / NY)
 const bool   InpLrnRegime          = true; // Learn each setup's win rate per regime (trend / range)
@@ -531,6 +531,7 @@ datetime    gSlotPayT    = 0;
 ulong       gPayFixTk = 0, gPayFixMagic = 0; // second half of a pair close still to do
 double      gPayFixLots = 0.0;
 int         gPayFixTries = 0;
+datetime    gHpSigTimeB = 0, gHpSigTimeS = 0; // v18.45: last high-probability BUY / SELL signal (either engine)
 
 //--- 5 Quant Equations State ---
 double      gKalmanPrice        = 0.0;
@@ -4152,10 +4153,20 @@ bool TryPromoHandover(BasketState &st, const BasketInfo &b)
    return true;
 }
 
+// v18.45: remember the last high-probability signal per side (an opposite one tightens HP trades)
+void NoteHpSignal(int dir)
+{
+   if(dir == 0) return;
+   datetime now = TimeCurrent();
+   if(dir > 0) { if(now == gHpSigTimeB) return; gHpSigTimeB = now; }
+   else        { if(now == gHpSigTimeS) return; gHpSigTimeS = now; }
+   if(InpPersistStateGV) GlobalVariableSet(CoreGvKey(dir > 0 ? "HPS_B" : "HPS_S"), (double)now);
+}
+
 // v18.45 HP PRICE TRAIL: a high-probability basket exits on price, not on a % of its $ peak.
 // Stop = best price since the newest leg -/+ k x ATR (scalp ATR M5, swing ATR M15):
-// k = 2 normal, 3 while the trend rides, 1 after a confirmed flip (Kalman flip + M15 closed
-// against EMA21). Closes only in profit; no SL, no TP.
+// k = 2 normal, 3 while the trend rides, 1 once a high-probability signal the other way came
+// after the newest leg. Closes only in profit; no SL, no TP.
 void HpPriceTrail(BasketState &st, const BasketInfo &b)
 {
    int    dir     = (b.buyLots > 0.0) ? 1 : -1;
@@ -4188,14 +4199,9 @@ void HpPriceTrail(BasketState &st, const BasketInfo &b)
       }
    }
 
-   // confirmed flip = Kalman flip + M15 closed against EMA21
-   if(dir > 0) { if(st.peakKalmanBuy  <= 0.0 || gKalmanPrice > st.peakKalmanBuy)  st.peakKalmanBuy  = gKalmanPrice; }
-   else        { if(st.peakKalmanSell <= 0.0 || gKalmanPrice < st.peakKalmanSell) st.peakKalmanSell = gKalmanPrice; }
-   double rideBuf = GetAtrM15() * (asSwing ? ATR_RIDE_MULT_SWING : ATR_RIDE_MULT_SCALP);
-   bool kFlip = (rideBuf > 0.0) &&
-                ((dir > 0 && st.peakKalmanBuy  > 0.0 && gKalmanPrice < st.peakKalmanBuy  - rideBuf) ||
-                 (dir < 0 && st.peakKalmanSell > 0.0 && gKalmanPrice > st.peakKalmanSell + rideBuf));
-   bool flip = (kFlip && gMtfEmaDir[3] == -dir);
+   // tight only after a high-probability signal the other way (after the newest leg; stays tight)
+   datetime oppT = (dir > 0) ? gHpSigTimeS : gHpSigTimeB;
+   bool flip = (oppT > 0 && t0 > 0 && oppT >= t0);
    if(flip) RideClear(st);
    bool riding = (!flip && BasketRiding(st, dir));
    double k    = flip ? HP_TRAIL_FLIP_ATR : (riding ? HP_TRAIL_TREND_ATR : HP_TRAIL_ATR);
@@ -4203,11 +4209,11 @@ void HpPriceTrail(BasketState &st, const BasketInfo &b)
 
    if(b.netPL > 0.50 && ((dir > 0 && cur <= stop) || (dir < 0 && cur >= stop)))
    {
-      CloseBasketSafe(st, flip ? "HP FLIP TRAIL" : "HP ATR TRAIL");
+      CloseBasketSafe(st, flip ? "HP OPPOSITE HP TRAIL" : "HP ATR TRAIL");
       return;
    }
    st.statusText = "HP TRAIL " + DoubleToString(k, 0) + "xATR stop " + DoubleToString(stop, _Digits) +
-                   (flip ? " FLIP" : (riding ? " TREND" : ""));
+                   (flip ? " OPP HP" : (riding ? " TREND" : ""));
 }
 
 void ManageUnlimitedTrendExit(BasketState &st)
@@ -5799,6 +5805,7 @@ void ExecuteScalpEntry()
    if(ActiveBias() == dir) hpOpp = 0; // v18.43: against-bias setups are ignored
    if(gSideMode == dir) hpOpp = 0;     // v18.43: switched-off side is ignored
    bool hp = (InpHighProbLotMult > 1.0 && hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0));
+   if(hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0)) NoteHpSignal(dir); // v18.45 (tightens opposite HP trades)
    // v18.37: while a strong swing runner is open, no scalp against it
    if(!InpNoEntryBlocks && runDir != 0 && dir == -runDir) { gScalp.statusText = "NO SCALP VS SWING RUNNER"; return; }
    if(!BiasAllows(dir)) { gScalp.statusText = "AGAINST HTF BIAS " + BiasName(ActiveBias()); NoteBlock("AGAINST HTF BIAS"); return; } // v18.43
@@ -5975,6 +5982,7 @@ void ExecuteSwingEntry()
    if(ActiveBias() == dir) hpOpp = 0; // v18.43: against-bias setups are ignored
    if(gSideMode == dir) hpOpp = 0;     // v18.43: switched-off side is ignored
    bool hp = (InpHighProbLotMult > 1.0 && hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0));
+   if(hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0)) NoteHpSignal(dir); // v18.45 (tightens opposite HP trades)
    if(!BiasAllows(dir)) { gSwing.statusText = "AGAINST HTF BIAS " + BiasName(ActiveBias()); NoteBlock("SWING AGAINST HTF BIAS"); return; } // v18.43
    if(!H1H4Ok(dir)) { gSwing.statusText = "WAIT H1+H4 " + (dir > 0 ? "BUY" : "SELL"); NoteBlock("SWING H1/H4 NOT ALIGNED"); return; }
    if(RoomBlocksEntry(dir)) { gSwing.statusText = "ADR " + DoubleToString(gAdrUsedPct, 0) + "% NO CHASE"; NoteBlock("ADR USED / NO CHASE"); return; }
@@ -8136,6 +8144,8 @@ int OnInit()
    ReconcilePersistedBasketState(gScalp);
    ReconcilePersistedBasketState(gSwing);
    if(InpPersistStateGV && GlobalVariableCheck(CoreGvKey("SLOT_BANK"))) gSlotPayBank = MathMax(0.0, GlobalVariableGet(CoreGvKey("SLOT_BANK")));
+   if(InpPersistStateGV && GlobalVariableCheck(CoreGvKey("HPS_B"))) gHpSigTimeB = (datetime)GlobalVariableGet(CoreGvKey("HPS_B"));
+   if(InpPersistStateGV && GlobalVariableCheck(CoreGvKey("HPS_S"))) gHpSigTimeS = (datetime)GlobalVariableGet(CoreGvKey("HPS_S"));
    LoadSlotsGV(true);  // v18.45: parked baskets of earlier runs
    LoadSlotsGV(false);
    ManageParkedSlots(true, 2);
