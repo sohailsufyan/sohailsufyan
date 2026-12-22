@@ -20,8 +20,13 @@ button{font:inherit;color:inherit;background:#1c1c1f;border:0;border-radius:12px
 button:hover{background:#29292d}
 :focus-visible{outline:2px solid #f2b88d;outline-offset:2px}
 #right{margin-left:auto;display:flex;gap:8px}
-#assets{display:flex;background:#1c1c1f;border-radius:12px}
-#assets button[aria-pressed=true]{background:#f4f2ef;color:#141416}
+#assets,#mode{display:flex;background:#1c1c1f;border-radius:12px}
+#mode{width:max-content;margin-top:12px}
+#mode[hidden]{display:none}
+#assets button[aria-pressed=true],#mode button[aria-pressed=true]{background:#f4f2ef;color:#141416}
+#news{flex-basis:100%;font-size:14px;color:#c9c7c4}
+#news:empty{display:none}
+#news.soon{color:#f2b88d;font-weight:500}
 #state{flex-basis:100%;color:#a9a7a4;font-size:14px;font-variant-numeric:tabular-nums}
 #state p{margin:6px 0 0;color:#f2b88d;max-width:75ch}
 #state button{margin-top:8px}
@@ -53,9 +58,9 @@ tr.b td:first-child,tr.b td:last-child{color:#f2b88d}
 </head>
 <body>
 <main>
-  <header><h1>Market chart wall</h1><div id="px"></div><div id="right"><div id="assets" role="group" aria-label="Market"><button type="button" data-a="btc">BTC</button><button type="button" data-a="gold">Gold</button></div><button id="pause" type="button">Pause</button></div><div id="state" role="status"></div></header>
+  <header><h1>Market chart wall</h1><div id="px"></div><div id="right"><div id="assets" role="group" aria-label="Market"><button type="button" data-a="btc">BTC</button><button type="button" data-a="gold">Gold</button></div><button id="pause" type="button">Pause</button></div><div id="news"></div><div id="state" role="status"></div></header>
   <nav id="wall" aria-label="Charts"></nav>
-  <footer>Price aur volume TradingView se. Order book aur trades Crypto.com se, funding, liquidations aur options TextToQuant se, kyunki TradingView ye data nahi deta. Har chart kholne par uska source likha hai.</footer>
+  <footer>Live candles VT Markets se; wo na mile to TradingView se. Open interest, exchanges ke price aur daily data TradingView se. Order book aur trades Crypto.com se, funding, liquidations aur options TextToQuant se. Har chart kholne par uska source likha hai.</footer>
 </main>
 <dialog id="dlg" aria-labelledby="name">
   <div id="top"><h2 id="name" tabindex="-1" autofocus></h2>
@@ -64,6 +69,7 @@ tr.b td:first-child,tr.b td:last-child{color:#f2b88d}
     <button id="close" type="button" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
   <p id="about"></p>
   <p id="src"></p>
+  <div id="mode" role="group" aria-label="Data" hidden><button type="button" data-r="">Live</button><button type="button" data-r="1">Sab exchanges (purana)</button></div>
   <div id="chart"></div>
 </dialog>
 <script src="vendor/d3.js"></script>
@@ -83,10 +89,10 @@ const running = () => !paused && !document.hidden, moving = () => running() && !
   wall.innerHTML = TILES.map(t => `<a href="#${t.id}"><canvas aria-hidden="true"></canvas><span></span></a>`).join('');
   const cells = [...wall.children].map((a, i) => ({ t: TILES[i], cv: a.firstChild, name: a.lastChild, seen: true }));
   const io = new IntersectionObserver(es => es.forEach(e => { const c = cells.find(c => c.cv === e.target); c.seen = e.isIntersecting; if (c.seen) paint(c); }));
-  const SERVER = { TradingView: 'TradingView MCP', 'Crypto.com': 'Crypto.com', TextToQuant: 'TEXT TO QUANT' }, WHY = {
+  const SERVER = { 'VT Markets': 'VT Markets Custome MCP', TradingView: 'TradingView MCP', 'Crypto.com': 'Crypto.com', TextToQuant: 'TEXT TO QUANT' }, WHY = {
     no_page_access: 'Live data sirf Claude ke andar chalta hai. Ye page Claude app ya claude.ai me signed-in hokar kholo.',
     needs_reauth: 'ka login khatam ho gaya. Claude ki connector settings me dobara connect karo.', server_not_connected: 'connect nahi hai. Claude ki connector settings me connect karo.',
-    approval_required: 'ko ijazat nahi mili. Dobara try karo aur Allow dabao.', blocked_by_policy: 'organization ne band kiya hua hai.', quota: 'ki limit khatam ho gayi. Page har 30 minute me khud ek baar check karega, ya thodi der baad kholo. Order book aur trades chalte rahenge.', rate_limited: 'ki limit aa gayi, thodi der me khud try hoga.' };
+    approval_required: 'ko ijazat nahi mili. Dobara try karo aur Allow dabao.', blocked_by_policy: 'organization ne band kiya hua hai.', quota: 'ki limit khatam ho gayi. Page har 30 minute me khud ek baar check karega, ya thodi der baad kholo. Baaki live data chalta rahega.', rate_limited: 'ki limit aa gayi, thodi der me khud try hoga.' };
   const broken = t => { const s = SERVER[Object.keys(SERVER).find(k => t.source().startsWith(k))]; return Object.values(M.G.errors).some(e => !e.server || e.server === s); };
   const wait = t => broken(t) ? 'Data nahi mila' : 'Load ho raha hai…';
   let clock = 0;
@@ -98,11 +104,18 @@ const running = () => !paused && !document.hidden, moving = () => running() && !
     if (c.t.ready()) { c.t.draw(g, w, h, clock); return; }
     g.fillStyle = '#a9a7a4'; g.font = '12px Inter,system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(wait(c.t), w / 2, h / 2);
   }
+  const NEWS = { cpi: 'CPI', ppi: 'PPI', nfp: 'NFP (jobs)', jolts: 'JOLTS', gdp: 'GDP', pce: 'PCE', fomc: 'FOMC rate decision', fomc_press: 'FOMC press conference', fomc_minutes: 'FOMC minutes' };
+  function news() { // stays up for 15 minutes after the release
+    const now = Date.now(), a = M.G.news.filter(e => e.at > now - 15 * 60e3).sort((x, y) => x.at - y.at), el = $('news'); if (!a.length) { el.textContent = ''; return; }
+    const at = a[0].at, m = Math.ceil((at - now) / 60e3), h = Math.floor(m / 60), left = m <= 0 ? 'abhi aayi hai' : h >= 24 ? `${Math.floor(h / 24)} din ${h % 24} ghante me` : h ? `${h} ghante ${m % 60} minute me` : `${m} minute me`;
+    el.textContent = `Agli US news: ${a.filter(e => e.at === at).map(e => NEWS[e.type] || e.title).join(' + ')}, ${new Date(at).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} (${left})`; el.className = m <= 30 ? 'soon' : '';
+  }
   function status() {
-    const lv = M.live(), p = lv ?? M.price(), d = M.change(), b = M.D().bars, age = b.length ? Date.now() / 1000 - b[b.length - 1].time : 0;
-    $('px').innerHTML = p == null ? '' : `${M.A().name} ${d3.format(',.' + M.A().dp + 'f')(p)}${d == null ? '' : `<span>${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(2)}% aaj</span>`}<span>${lv == null ? 'TradingView' : 'Crypto.com perp'}</span>`;
+    news();
+    const px = M.price(), p = px.v, live = px.from !== 'TradingView', d = M.change(), b = M.D().bars, age = b.length ? Date.now() / 1000 - b[b.length - 1].time : 0;
+    $('px').innerHTML = p == null ? '' : `${M.A().name} ${d3.format(',.' + M.A().dp + 'f')(p)}${d == null ? '' : `<span>${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(2)}% aaj</span>`}<span>${px.from}</span>`;
     const errs = Object.values(M.G.errors), by = new Map(errs.map(e => [e.server, e.code])), at = M.G.at ? new Date(M.G.at).toLocaleTimeString() : '';
-    const head = by.has('') ? '' : paused ? `Ruka hua hai${at && ', last update ' + at}` : !at ? (by.size ? '' : 'Live data se connect ho raha hai. Claude pooche to Allow dabao.') : age > 900 ? `Market band lag raha hai. Aakhri price ${new Date(b[b.length - 1].time * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })} ka hai` : Date.now() - M.G.at > 420e3 ? `TradingView data purana hai, last update ${at}` : `TradingView charts ${at} tak ke, har 5 minute me refresh${M.live() == null ? '' : `. Live price ${new Date(M.liveAt()).toLocaleTimeString()}`}`;
+    const head = by.has('') ? '' : paused ? `Ruka hua hai${at && ', last update ' + at}` : !at ? (by.size ? '' : 'Live data se connect ho raha hai. Claude pooche to Allow dabao.') : age > 900 ? `Market band lag raha hai. Aakhri price ${new Date(b[b.length - 1].time * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })} ka hai` : Date.now() - M.G.at > (M.D().src === 'vt' ? 60e3 : 420e3) ? `Candles purane hain, last update ${at}` : M.D().src === 'vt' ? `Live, last update ${at}` : `Candles TradingView se, har 5 minute me, last ${at}${live ? `. Live price ${new Date(px.at).toLocaleTimeString()}` : ''}`;
     const html = `${head}${[...by].map(([s, code]) => `<p>${s === '' ? WHY[code] : `${s} ${WHY[code] || 'se kuch data abhi nahi aa raha, khud dobara try hoga.'}`}</p>`).join('')}${by.size ? '<button type="button" id="retry">Dobara try karo</button>' : ''}`;
     if (html !== status.last) { $('state').innerHTML = status.last = html; if ($('retry')) $('retry').onclick = () => M.start(); }
   }
@@ -126,11 +139,15 @@ const running = () => !paused && !document.hidden, moving = () => running() && !
   const pick = () => $('assets').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.a === M.G.asset));
   $('assets').onclick = e => { const a = e.target.dataset.a; if (!a) return; M.setAsset(a); try { localStorage.asset = a; } catch {} pick(); };
 
+  const RECORDED = ['delta', 'cumulative-delta', 'whale-prints', 'book-shape'];
+  $('mode').onclick = e => { const r = e.target.dataset.r; if (r == null) return; M.G.rec = !!r; show(); };
   let opening = false;
   async function show() {
     const i = TILES.findIndex(t => '#' + t.id === location.hash), me = ++token;
     opening = false; view?.destroy(); view = null; $('chart').replaceChildren();
     if (i < 0) { if (dlg.open) dlg.close(); return; }
+    const both = M.G.asset === 'btc' && RECORDED.includes(TILES[i].id); $('mode').hidden = !both; if (!both) M.G.rec = false;
+    $('mode').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', !!b.dataset.r === M.G.rec));
     const t = TILES[i], el = document.createElement('div'); $('name').textContent = t.name(); $('about').textContent = t.about(); $('src').textContent = 'Source: ' + t.source();
     if (!dlg.open) { dlg.showModal(); if (!still) Motion.animate(dlg, { opacity: [0, 1], scale: [.96, 1] }, { duration: .25 }); }
     if (!t.ready()) { const p = document.createElement('p'); p.textContent = wait(t); $('chart').append(p); return; }
@@ -141,7 +158,7 @@ const running = () => !paused && !document.hidden, moving = () => running() && !
   }
   const go = d => { const i = TILES.findIndex(t => '#' + t.id === location.hash); location.hash = TILES[(i + d + TILES.length) % TILES.length].id; };
   $('prev').onclick = () => go(-1); $('next').onclick = () => go(1); $('close').onclick = () => dlg.close();
-  dlg.addEventListener('close', () => { if (location.hash.length > 1) location.hash = ''; cells.forEach(paint); });
+  dlg.addEventListener('close', () => { M.G.rec = false; if (location.hash.length > 1) location.hash = ''; cells.forEach(paint); });
   dlg.addEventListener('click', e => { if (e.target === dlg && (e.offsetX < 0 || e.offsetY < 0 || e.offsetX > dlg.clientWidth || e.offsetY > dlg.clientHeight)) dlg.close(); });
   dlg.addEventListener('keydown', e => { if (e.key === 'ArrowLeft') go(-1); if (e.key === 'ArrowRight') go(1); });
   addEventListener('hashchange', show);

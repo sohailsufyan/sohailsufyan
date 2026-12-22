@@ -1,26 +1,26 @@
 // Live market store. Everything on the wall is read through the viewer's own Claude connectors:
-// TradingView MCP (prices, volume, open interest, exchanges), Crypto.com (order book, trades), TEXT TO QUANT (funding, liquidations, options).
+// VT Markets (live 1-minute candles), TradingView MCP (candles as a fallback, open interest, exchanges), Crypto.com (order book, trades), TEXT TO QUANT (funding, liquidations, options).
 const M = (() => {
-  const TV = 'TradingView MCP', CC = 'Crypto.com', TQ = 'TEXT TO QUANT';
+  const TV = 'TradingView MCP', CC = 'Crypto.com', TQ = 'TEXT TO QUANT', VT = 'VT Markets Custome MCP';
   const OHLCV = 'mcp-tv-get-ohlcv', QUOTES = 'mcp-tv-get-symbol-data-batch';
   const ASSETS = {
     btc: {
-      name: 'BTC', unit: 'BTC', spot: 'BINANCE:BTCUSDT', perp: 'BINANCE:BTCUSDT.P', book: 'BTCUSD-PERP', coin: 'BTC', dp: 1, home: 'BTC',
+      name: 'BTC', vt: 'BTCUSD', unit: 'BTC', spot: 'BINANCE:BTCUSDT', perp: 'BINANCE:BTCUSDT.P', book: 'BTCUSD-PERP', coin: 'BTC', dp: 1, home: 'BTC',
       venues: [['Binance', 'BINANCE:BTCUSDT', 'USDT'], ['Binance', 'BINANCE:BTCUSDC', 'USDC'], ['Bybit', 'BYBIT:BTCUSDT', 'USDT'], ['OKX', 'OKX:BTCUSDT', 'USDT'], ['Coinbase', 'COINBASE:BTCUSD', 'USD'], ['Kraken', 'KRAKEN:BTCUSD', 'USD'], ['Kraken', 'KRAKEN:BTCEUR', 'EUR'], ['Bitstamp', 'BITSTAMP:BTCUSD', 'USD'], ['Bitget', 'BITGET:BTCUSDT', 'USDT'], ['Gate', 'GATE:BTCUSDT', 'USDT'], ['Crypto.com', 'CRYPTOCOM:BTCUSD', 'USD'], ['KuCoin', 'KUCOIN:BTCUSDT', 'USDT']],
       share: [['Bitcoin', 'CRYPTOCAP:BTC.D'], ['Ethereum', 'CRYPTOCAP:ETH.D'], ['USDT', 'CRYPTOCAP:USDT.D'], ['USDC', 'CRYPTOCAP:USDC.D'], ['BNB', 'CRYPTOCAP:BNB.D']],
       routes: [['Direct', [['BINANCE:BTCUSDT', 1]]], ['ETH', [['BINANCE:ETHUSDT', 1], ['BINANCE:ETHBTC', -1]]], ['SOL', [['BINANCE:SOLUSDT', 1], ['BINANCE:SOLBTC', -1]]], ['BNB', [['BINANCE:BNBUSDT', 1], ['BINANCE:BNBBTC', -1]]]], routeTo: 'BTC',
     },
     gold: {
-      name: 'Gold', unit: 'oz', spot: 'OANDA:XAUUSD', perp: 'BINANCE:XAUUSDT.P', book: 'XAUUSD-PERP', coin: 'PAXG', dp: 2, home: 'Gold',
+      name: 'Gold', vt: 'XAUUSD', unit: 'oz', spot: 'OANDA:XAUUSD', perp: 'BINANCE:XAUUSDT.P', book: 'XAUUSD-PERP', coin: 'PAXG', dp: 2, home: 'Gold',
       venues: [['Binance', 'BINANCE:XAUUSDT.P', 'Gold perp'], ['Bitget', 'BITGET:XAUUSDT.P', 'Gold perp'], ['Bybit', 'BYBIT:XAUUSDT.P', 'Gold perp'], ['Binance', 'BINANCE:XAUTUSDT', 'XAUT token'], ['OKX', 'OKX:XAUTUSDT', 'XAUT token'], ['Bybit', 'BYBIT:XAUTUSDT', 'XAUT token'], ['Bitfinex', 'BITFINEX:XAUTUSD', 'XAUT token'], ['Binance', 'BINANCE:PAXGUSDT', 'PAXG token'], ['Coinbase', 'COINBASE:PAXGUSD', 'PAXG token'], ['Kraken', 'KRAKEN:PAXGUSD', 'PAXG token']],
       share: [['GLD', 'AMEX:GLD'], ['GLDM', 'AMEX:GLDM'], ['IAU', 'AMEX:IAU'], ['SGOL', 'AMEX:SGOL']],
       routes: [['Direct', [['BINANCE:PAXGUSDT', 1]]], ['BTC', [['BINANCE:BTCUSDT', 1], ['BINANCE:PAXGBTC', 1]]]], routeTo: 'PAXG',
     },
   };
   const DAILY = [['BTC', 'BINANCE:BTCUSDT'], ['ETH', 'BINANCE:ETHUSDT'], ['SOL', 'BINANCE:SOLUSDT'], ['Gold', 'OANDA:XAUUSD'], ['Silver', 'OANDA:XAGUSD'], ['Oil', 'TVC:USOIL'], ['NDX', 'NASDAQ:NDX'], ['DXY', 'TVC:DXY'], ['XRP', 'BINANCE:XRPUSDT'], ['EUR', 'OANDA:EURUSD'], ['GBP', 'OANDA:GBPUSD'], ['JPY', 'OANDA:USDJPY']];
-  const blank = () => ({ bars: [], trades: [], book: null, liq: [], spread: [], oi: [], basis: [], quotes: {}, funding: [], liqs: [], vol: [], hourly: [] });
+  const blank = () => ({ bars: [], trades: [], book: null, liq: [], spread: [], oi: [], basis: [], quotes: {}, funding: [], liqs: [], vol: [], hourly: [], src: '', vtAt: 0, tvAt: 0, flow: [], big: [], deep: null });
   const store = { btc: blank(), gold: blank() }, daily = {};
-  const G = { asset: 'btc', rev: 0, slow: 0, at: 0, errors: {} };
+  const G = { asset: 'btc', news: [], rec: false, rev: 0, slow: 0, at: 0, errors: {} };
   const A = () => ASSETS[G.asset], D = () => store[G.asset];
   const touch = slow => { G.rev++; if (slow) G.slow++; };
   const nice = v => { const p = 10 ** Math.floor(Math.log10(v)), m = v / p; return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p; };
@@ -47,14 +47,29 @@ const M = (() => {
   const ohlcv = async (symbol, interval, count, cache) => cols(await call(TV, OHLCV, { symbol, interval, count, format: 'columns' }, cache));
 
   const FATAL = /needs_reauth|server_not_connected|blocked_by_policy|approval_required|not_in_manifest|selection_required|not_granted|capability|consent_required|server_not_found|self_only|user_changed/; // only the viewer can fix these
+  const tab = x => (x?.rows || []).map(r => Object.fromEntries(x.columns.map((c, i) => [c, r[i]]))), PCT = [.1, .2, .5, 1, 2, 3, 4, 5];
   const jobs = {
-    bars: [TV, 300e3, async (a, d) => { d.bars = await ohlcv(a.spot, '1m', 300, { staleTime: 240e3 }); }],
+    bars: [VT, 5e3, async (a, d) => {
+      const last = d.bars[d.bars.length - 1], full = d.src !== 'vt' || Date.now() - d.vtAt > 180e3, symbols = [...new Set([a.vt, 'BTCUSD'])];
+      const h = (await call(VT, 'get_price_history', { symbols, period: 1, size: full ? 300 : 5 })).histories || [], of = s => h.find(x => x.symbol === s)?.candles || [];
+      const btc = of('BTCUSD'), raw = of(a.vt); if (!raw.length || !btc.length) throw { code: 'upstream_error', message: 'No candles' };
+      // Candles are stamped in broker server time. Bitcoin never closes, so its newest candle shows how far that is from UTC
+      const off = Math.round((btc[btc.length - 1].timestamp - Date.now() / 1000) / 1800) * 1800;
+      const n = raw.map(b => ({ time: b.timestamp - off, o: +b.open, h: +b.high, l: +b.low, c: +b.close, v: +b.volume || 0 })).sort((x, y) => x.time - y.time);
+      if (!full && n[0].time > last.time) { d.vtAt = 0; return; } // a gap: the next round loads everything again
+      d.bars = full ? n : [...d.bars.filter(b => b.time < n[0].time), ...n].slice(-300);
+      d.src = 'vt'; d.vtAt = G.at = Date.now();
+    }],
+    tvbars: [TV, 300e3, async (a, d) => { // only while the live candles are missing
+      if (Date.now() - d.vtAt < 120e3) return;
+      d.bars = await ohlcv(a.spot, '1m', 300, { staleTime: 240e3 }); d.src = 'tv'; d.tvAt = G.at = Date.now();
+    }],
     quotes: [TV, 300e3, async (a, d) => {
       const symbols = [...new Set([a.spot, a.perp, ...a.venues.map(v => v[1]), ...a.share.map(s => s[1]), ...a.routes.flatMap(r => r[1].map(l => l[0])), 'OANDA:EURUSD'])];
       const p = await call(TV, QUOTES, { symbols, columns: ['close', 'bid', 'ask', 'volume', 'change'] }, { staleTime: 240e3 });
       d.quotes = p.data || {};
     }],
-    book: [CC, 10e3, async (a, d) => {
+    book: [CC, 5e3, async (a, d) => {
       const p = await call(CC, 'get_book', { instrument_name: a.book, depth: 50 }), f = s => s.map(x => [+x.price, +x.qty]);
       d.book = { bids: f(p.bids), asks: f(p.asks) };
       if (!d.book.bids.length || !d.book.asks.length) { d.book = null; return; }
@@ -63,7 +78,7 @@ const M = (() => {
       d.live = mid; d.liveAt = Date.now();
       mark(d, d.book.bids[0][0], d.book.asks[0][0]);
     }],
-    trades: [CC, 10e3, async (a, d) => {
+    trades: [CC, 5e3, async (a, d) => {
       const p = await call(CC, 'get_trades', { instrument_name: a.book, count: 150 });
       const n = p.data.map(x => ({ time: Date.parse(x.timestamp) / 1000, p: +x.price, q: +x.qty, buy: String(x.side).toLowerCase() === 'buy' })).reverse();
       if (!n.length) return;
@@ -75,11 +90,26 @@ const M = (() => {
     deriv: [TQ, 600e3, async (a, d) => {
       const from = new Date(Date.now() - 49 * 3600e3).toISOString().slice(0, 14) + '00:00Z', metrics = ['funding', 'liquidations', ...(a === ASSETS.btc ? ['vol_surface'] : [])];
       const p = await call(TQ, 'get_futures_data', { coin: a.coin, interval: '1h', metrics, from, now: false }, { staleTime: 540e3 }), m = p.metrics;
-      const tab = x => (x?.rows || []).map(r => Object.fromEntries(x.columns.map((c, i) => [c, r[i]])));
       d.funding = tab(m.funding).filter(r => r.weighted != null).map(r => ({ time: r.t / 1000, v: r.weighted * 100 }));
       d.liqs = tab(m.liquidations).map(r => ({ time: r.t / 1000, long: r.longs || 0, short: r.shorts || 0 }));
       d.vol = tab(m.vol_surface).filter(r => r.atm_30d != null);
       touch(true);
+    }],
+    // Recorded across exchanges and released once an hour, so it runs one to two hours behind
+    taker: [TQ, 600e3, async (a, d) => {
+      if (a !== ASSETS.btc) return;
+      const ago = h => new Date(Math.floor(Date.now() / 3600e3 - h) * 3600e3).toISOString(), ask = (metrics, h) => call(TQ, 'get_futures_data', { coin: 'BTC', interval: '5m', metrics, from: ago(h), now: false }, { staleTime: 540e3 });
+      const m = (await ask(['cvd', 'large_trades'], 13)).metrics;
+      d.flow = tab(m.cvd).map(r => ({ time: r.t / 1000, v: r.delta })); d.big = tab(m.large_trades).map(r => ({ time: r.t / 1000, n: r.count, buy: r.buyUsd || 0, sell: r.sellUsd || 0 }));
+      const S = Object.values((await ask(['orderbook'], 2)).metrics.orderbook?.series || {}).map(tab).filter(x => x.length), t = d3.max(S, x => x[x.length - 1].t), now = S.map(x => x[x.length - 1]).filter(r => t - r.t <= 600e3);
+      // A book that does not reach a distance keeps its last known total, so far distances are minimums
+      const sum = side => { const out = PCT.map(() => 0); for (const r of now) { let last = 0; PCT.forEach((p, i) => { last = r[side + String(p).replace('.', '')] ?? last; out[i] += last; }); } return out; };
+      if (now.length) d.deep = { time: t / 1000, n: now.length, bid: sum('bid'), ask: sum('ask') };
+      touch(true);
+    }],
+    news: [TQ, 21600e3, async () => {
+      const p = await call(TQ, 'get_futures_data', { coin: 'BTC', interval: '1d', metrics: ['context'], from: new Date(Date.now() - 864e5).toISOString().slice(0, 10), now: false }, { staleTime: 21000e3, gcTime: 864e5 });
+      G.news = (p.metrics.context?.macroCalendar?.upcoming || []).map(e => ({ type: e.type, title: String(e.title), at: Date.parse(e.at) })).filter(e => e.at);
     }],
     hourly: [TV, 21600e3, async (a, d) => { if (a === ASSETS.gold) { d.hourly = await ohlcv(a.spot, '1h', 1400, { staleTime: 21000e3, gcTime: 864e5 }); touch(true); } }],
     daily: [TV, 43200e3, async () => {
@@ -101,7 +131,7 @@ const M = (() => {
       let ms = every;
       try {
         await job(a, d); wait = every; retried = false; delete G.errors[name];
-        if (alive()) { if (server === TV && every <= 300e3) G.at = Date.now(); touch(); onChange(); }
+        if (alive()) { touch(); onChange(); }
       } catch (e) {
         const code = e?.code || 'upstream_error'; console.warn(name, code, e?.message);
         G.errors[name] = { server, code };
@@ -119,14 +149,15 @@ const M = (() => {
     // The first call on each connector may ask the viewer for permission, so connectors start one after another
     const first = async n => {
       const server = jobs[n][0];
-      try { await jobs[n][2](ASSETS[asset], store[asset]); if (id === epoch) { if (server === TV) G.at = Date.now(); touch(); onChange(); } }
+      try { await jobs[n][2](ASSETS[asset], store[asset]); if (id === epoch) { touch(); onChange(); } }
       catch (e) { if (id === epoch) { G.errors[n] = { server, code: e?.code || 'upstream_error' }; onChange(); } if (FATAL.test(e?.code)) return false; }
       return id === epoch;
     };
     const go = names => names.forEach(n => runner(n, asset, id));
-    if (await first('bars')) go(['bars', 'quotes', 'oi', 'basis', 'daily', 'hourly']);
+    if (await first('bars')) go(['bars']);
     if (id === epoch && await first('book')) go(['book', 'trades']);
-    if (id === epoch) go(['deriv']);
+    if (id === epoch && await first('quotes')) go(['tvbars', 'quotes', 'oi', 'basis', 'daily', 'hourly']);
+    if (id === epoch) go(['deriv', 'taker', 'news']);
   }
 
   // ---- derived series ----
@@ -162,6 +193,7 @@ const M = (() => {
   // Candle feeds carry no buy/sell split, so it is estimated from where each minute closed inside its range
   const buyShare = b => b.h > b.l ? (b.c - b.l) / (b.h - b.l) : .5;
   const delta = memo(() => D().bars.map(b => b.v * (2 * buyShare(b) - 1)));
+  const taker = memo(() => { let s = 0; return D().flow.map(x => ({ ...x, sum: s += x.v })); });
   const cvd = memo(() => { let s = 0; return delta().map(v => s += v); });
   const profile = memo(() => {
     const bars = D().bars; if (!bars.length) return []; const lo = d3.min(bars, b => b.l), hi = d3.max(bars, b => b.h), S = nice(Math.max((hi - lo) / 32, 1e-6)), base = Math.floor(lo / S), n = Math.floor(hi / S) - base + 1, out = d3.range(n).map(i => ({ p: (base + i) * S, b: 0, s: 0 }));
@@ -248,9 +280,14 @@ const M = (() => {
   }, true);
 
   return {
-    G, A, D, start, step, heikin, renko, range, vwap, boll, delta, cvd, profile, ladder, cum, shape, flow, foot, whales, heat, venues, byVenue, share, routes, closes, strat, equity, drawdown, rollVol, mc, corr, graph, smile, surface,
-    live: () => { const d = D(); return Date.now() - d.liveAt < 60e3 ? d.live : null; }, liveAt: () => D().liveAt || 0,
-    price: () => { const q = num(D().quotes[A().spot]?.close), b = D().bars; return q ?? (b.length ? b[b.length - 1].c : null); },
+    G, A, D, start, step, heikin, renko, range, vwap, boll, delta, cvd, taker, PCT, profile, ladder, cum, shape, flow, foot, whales, heat, venues, byVenue, share, routes, closes, strat, equity, drawdown, rollVol, mc, corr, graph, smile, surface,
+    // Best price available now: live candle, then the middle of the live order book, then TradingView
+    price: () => {
+      const d = D(), b = d.bars, now = Date.now(), c = b.length ? b[b.length - 1].c : null;
+      if (d.src === 'vt' && now - d.vtAt < 60e3) return { v: c, from: 'VT Markets', at: d.vtAt };
+      if (now - d.liveAt < 60e3) return { v: d.live, from: 'Crypto.com perp', at: d.liveAt };
+      return { v: num(d.quotes[A().spot]?.close) ?? c, from: 'TradingView', at: d.tvAt };
+    },
     change: () => num(D().quotes[A().spot]?.change),
     setAsset(a) { if (a !== G.asset) { G.asset = a; return start(); } },
     listen(f, isLive) { onChange = f; live = isLive; },
