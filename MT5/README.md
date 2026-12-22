@@ -482,3 +482,35 @@ Sirf 2 inputs: **Lot size** (fixed) aur **Max daily DD %**. Baaki sab andar buil
 - **Kisi ko nahi chhedta:** doosre EA, manual ya doosre symbol ki trades kabhi close ya modify nahi karta. Netting account pe agar usi symbol pe doosri position khuli ho to trade nahi karta.
 
 High risk hai, pyramiding ke saath. Gap ya spike pe nuksaan socha hua se zyada ho sakta hai. **Pehle demo pe chalao.**
+
+## StackFlip HFT X v3.00 (tick scalper + learning, any symbol)
+
+File: `Experts/StackFlip_HFT_X_v3_00.mq5`
+
+**Inputs (sirf 2):** `InpLotSize` (fix lot, har entry aur har pyramid add) aur `InpMaxDailyDDPct` (0 = off).
+
+**Kaise chalta hai**
+- Har tick padhta hai. 8 strategies, BUY aur SELL dono. Koi fix shart nahi (trend rule, ADX gate, anti-chase nahi).
+  - 0 TickBurst (HFT): 5 sec me tick momentum + 30 sec ka micro breakout
+  - 1 HolyGrail, 2 Sweep+MSS, 3 FVG-CE, 4 Squeeze, 5 Engulf@EMA20, 6 RSI-2, 7 InsideBar (M1 closed candle)
+- **Learning:** har strategy ke 2 hisse hain: trend ke saath aur trend ke khilaaf (16 arms). Har trade ka result R me score hota hai.
+  - 8+ trades ke baad score -0.20 se neeche gaya to arm 30 min band rehta hai, phir zero se dubara test hota hai.
+  - 2 signal ek saath aayein to better score wala liya jaata hai. Score restart ke baad bhi yaad rehta hai.
+- **Profit exit (learned):** har arm yaad rakhta hai ki uske trade aam taur pe kitna chalte hain (MFE). Uske 80% pe trailing 0.5u tight ho jaati hai: "PROFIT LOCK".
+- **Exits (virtual, har tick):**
+  - stop 3u
+  - +1.5u ke baad trailing 1u, kam se kam average + 0.3u lock
+  - time stop: tick trade 90 s / 180 s, M1 trade 8 min / 20 min
+  - flip sirf fresh trade pe, aur sirf better score wale arm pe
+- **Pyramid:** trailing chalu ho to har 1.5u pe same lot add, max 5.
+- **Safety:**
+  - orders me 0.5 s gap; broker "too many requests" bole to 30 s ruk jaata hai
+  - stop-out guard, margin check, max lot split, filling auto, market band ho to order nahi
+  - 1 symbol = 1 chart, magic symbol se banta hai
+
+**Dhyan rahe**
+- Ye exchange wala HFT nahi hai. MT5 retail me 10–200 ms latency hoti hai.
+- Har trade pe spread aur commission lagta hai, isliye result cost pe tika hai. Kam spread aur ECN wala account chahiye.
+- Kuch broker seconds wale trades allow nahi karte aur profit cancel kar sakte hain. Apne broker ke rules dekho.
+- Tester me "Every tick based on real ticks" hi use karo.
+- Pehle demo. Profit ka koi promise nahi.
