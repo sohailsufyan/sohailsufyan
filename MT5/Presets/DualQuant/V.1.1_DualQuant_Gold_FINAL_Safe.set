@@ -1,4 +1,4 @@
-; V.1.1 Dual Quant (V.1.1_ULTIMATE_QUANT_SMC_v18.24.mq5) - XAUUSD - FINAL Safe (lot 10, HP 5x = 50 lot, compounding off): chhota martingale 1.0-1.3x, freeze at 3, DD 3%/8% - legs and lot caps unlimited (0), watch manually
+; V.1.1 Dual Quant (DualQuant_V1_1.mq5) - XAUUSD - FINAL Safe (lot 10, HP 5x = 50 lot, compounding off): chhota martingale 1.0-1.3x, freeze at 3, DD 3%/8% - legs and lot caps unlimited (0), watch manually
 ; Load on a XAUUSD chart. Max single lot 50: keep it at or below the broker's max volume per order.
 InpTradeMode=0
 InpEnableScalpEngine=true

@@ -1,4 +1,4 @@
-; V.1.1 Dual Quant (V.1.1_ULTIMATE_QUANT_SMC_v18.24.mq5) - XAUUSD - FINAL: lot 10, high probability 5x = 50 lot, legs and lot caps unlimited (0), compounding off - watch manually
+; V.1.1 Dual Quant (DualQuant_V1_1.mq5) - XAUUSD - FINAL: lot 10, high probability 5x = 50 lot, legs and lot caps unlimited (0), compounding off - watch manually
 ; Load on a XAUUSD chart. Max single lot 50: keep it at or below the broker's max volume per order.
 InpTradeMode=0
 InpEnableScalpEngine=true

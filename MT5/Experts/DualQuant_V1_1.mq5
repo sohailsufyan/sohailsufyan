@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//|                            V.1.1_ULTIMATE_QUANT_SMC_v18.24.mq5   |
+//|                            DualQuant_V1_1.mq5                   |
 //|   v18.24 Fix Build (on top of v18.23)                            |
 //|   FIX1 PANIC regime = ATR spike ratio (was inverted on gold)     |
 //|   FIX2 Prune / Cross-Rescue never break an active 1:1 lock       |
