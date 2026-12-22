@@ -4497,7 +4497,7 @@ void ManageSmartRecovery(BasketState &st)
       if(b.totalCount == 1)
       {
          int domDir = (b.buyLots >= b.sellLots) ? 1 : -1;
-         bool trendIntact = !failedBrk && ((domDir > 0 && gMtfBullCount >= 5) || (domDir < 0 && gMtfBearCount >= 5));
+         bool trendIntact = !failedBrk && gHmmState == HMM_TRENDING && ((domDir > 0 && gMtfBullCount >= InpTrendMinMtf) || (domDir < 0 && gMtfBearCount >= InpTrendMinMtf)); // v18.44: DCA only in a clear trend (HMM TREND + 7 of 10 TFs), else hedge
          if(domDir > 0 && bid <= st.zoneLower)
          {
             if(trendIntact) { wantDir = 1;  isHedge = false; }
