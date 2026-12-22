@@ -93,6 +93,7 @@ const int    BASE_DEV        = 30;    // base slippage (points)
 const int    CLOSE_RETRY_SEC = 2;
 const int    ENTRY_TRIES     = 3;     // send attempts per M1 bar
 const int    M1_BARS         = 130;
+const int    LATE_SEC        = 30;    // a bar first seen later than this is not traded (stale signal)
 
 CTrade g_Trade;
 ulong  g_Magic = 0;
@@ -581,9 +582,10 @@ bool BBAt(const MqlRates &r[], int j, double &mid, double &up, double &dn)
 //+------------------------------------------------------------------+
 //| Signal engine (closed M1 bar = index 1)                          |
 //+------------------------------------------------------------------+
-int EvaluateSignal(string &name)
+int EvaluateSignal(string &name, bool &ready)
 {
    name = "-";
+   ready = false;
    MqlRates m[];
    ArraySetAsSeries(m, true);
    if(CopyRates(_Symbol, TF_ENTRY, 0, M1_BARS, m) < M1_BARS) return 0;
@@ -600,6 +602,9 @@ int EvaluateSignal(string &name)
    if(a1 <= 0.0 || A <= 0.0 || BufVal(hATR5, 1) <= 0.0) return 0;   // ATRs ready
 
    double e50 = BufVal(hE50, 1);
+   if(e50 <= 0.0 || BufVal(hE21_5, 1) <= 0.0 || BufVal(hE34_5, 1) <= 0.0 ||
+      BufVal(hE21_15, 1) <= 0.0 || BufVal(hE34_15, 1) <= 0.0) return 0;   // HTF data still loading
+   ready = true;                                                        // from here a 0 means "no setup"
    g_Trend = TrendDir(m[1].close, e50);
    double adx = 0.0;
    if(CalcADX(TF_T1, 14, adx)) g_Adx = adx;
@@ -1062,14 +1067,22 @@ void OnTick()
    }
 
    datetime bar0 = iTime(_Symbol, TF_ENTRY, 0);
-   bool newBar = (bar0 != 0 && bar0 != g_LastBar);
-   if(newBar)
+   bool newBar = (bar0 != 0 && bar0 != g_LastBar);      // basket management: once per bar
+   if(newBar) g_LastBar = bar0;
+   if(bar0 != 0 && g_SigBar != bar0)                    // signal of this bar not read yet
    {
-      g_LastBar = bar0;
-      string nm = "-";
-      g_Sig = EvaluateSignal(nm);
-      g_SigName = nm;
-      g_SigBar = bar0;
+      if(TimeCurrent() - bar0 > LATE_SEC)
+      {
+         g_Sig = 0; g_SigName = "late bar (skipped)"; g_SigBar = bar0;
+      }
+      else
+      {
+         string nm = "-";
+         bool ready = false;
+         int sg = EvaluateSignal(nm, ready);
+         g_Sig = 0;
+         if(ready) { g_Sig = sg; g_SigName = nm; g_SigBar = bar0; }   // not ready: try again next tick
+      }
    }
    double close1 = iClose(_Symbol, TF_ENTRY, 1);
 
