@@ -64,6 +64,9 @@
 //|           HP signal), profit only. HP signal adds the HP lot to a |
 //|           same-side basket in profit; with a losing, hedged or    |
 //|           opposite basket the HP trade opens in a new slot.       |
+//|           DCA (one-sided basket, any leg) runs until the latest   |
+//|           HP signal since the basket opened is against it, then   |
+//|           hedge; an HP signal its way turns DCA back on.          |
 //|           candle -> entry on 50% pullback; failed breakout never |
 //|           gets DCA (hedge only); M1 pullback only in trend       |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
@@ -4163,6 +4166,14 @@ void NoteHpSignal(int dir)
    if(InpPersistStateGV) GlobalVariableSet(CoreGvKey(dir > 0 ? "HPS_B" : "HPS_S"), (double)now);
 }
 
+// v18.45: the latest high-probability signal since the basket opened points against it
+bool HpAgainstBasket(const BasketInfo &b, int domDir)
+{
+   datetime oppT  = (domDir > 0) ? gHpSigTimeS : gHpSigTimeB;
+   datetime sameT = (domDir > 0) ? gHpSigTimeB : gHpSigTimeS;
+   return (oppT > 0 && oppT >= b.firstOpenTime && oppT > sameT);
+}
+
 // v18.45 HP PRICE TRAIL: a high-probability basket exits on price, not on a % of its $ peak.
 // Stop = best price since the newest leg -/+ k x ATR (scalp ATR M5, swing ATR M15):
 // k = 2 normal, 3 while the trend rides, 1 once a high-probability signal the other way came
@@ -4715,19 +4726,22 @@ void ManageSmartRecovery(BasketState &st)
    }
    else // REC_HYBRID_DCA_HEDGE: 1st recovery = Smart DCA if trend still favors; else Zone Hedge
    {
-      if(b.totalCount == 1)
+      if(b.buyLots <= 0.0 || b.sellLots <= 0.0) // v18.45: one-sided basket (any leg count)
       {
          int domDir = (b.buyLots >= b.sellLots) ? 1 : -1;
-         bool trendIntact = !failedBrk && gHmmState == HMM_TRENDING && ((domDir > 0 && gMtfBullCount >= InpTrendMinMtf) || (domDir < 0 && gMtfBearCount >= InpTrendMinMtf)); // v18.44: DCA only in a clear trend (HMM TREND + 7 of 10 TFs), else hedge
+         // v18.45: DCA goes on until a high-probability signal says the market turned against the
+         // basket (the latest HP signal since it opened is the other way) -> hedge instead. A new HP
+         // signal the basket's way turns DCA back on. (Replaces the HMM + 7 TF trend rule.)
+         bool dcaOn = !HpAgainstBasket(b, domDir);
          if(domDir > 0 && bid <= st.zoneLower)
          {
-            if(trendIntact) { wantDir = 1;  isHedge = false; }
-            else            { wantDir = -1; isHedge = true;  }
+            if(dcaOn) { wantDir = 1;  isHedge = false; }
+            else      { wantDir = -1; isHedge = true;  }
          }
          else if(domDir < 0 && ask >= st.zoneUpper)
          {
-            if(trendIntact) { wantDir = -1; isHedge = false; }
-            else            { wantDir = 1;  isHedge = true;  }
+            if(dcaOn) { wantDir = -1; isHedge = false; }
+            else      { wantDir = 1;  isHedge = true;  }
          }
       }
       else
@@ -5697,7 +5711,7 @@ void ExecuteScalpEntry()
    bool addMode  = (b.totalCount > 0);                // v18.43 signal add
    bool sigAddOk = addMode && SigAddBasketOk(gScalp, b);
    bool hpAddOk  = addMode && HpAddBasketOk(gScalp, b);  // v18.45 HP signal: add the HP lot to a same-side basket in profit
-   bool hpSlotOk = addMode && InpHighProbLotMult > 1.0; // v18.45 HP signal may park this basket and open in a new slot
+   bool hpSlotOk = addMode; // v18.45 scan stays on: HP signals are noted (DCA stop, HP trail) and may open in a new slot
    if(addMode && !sigAddOk && !hpAddOk && !hpSlotOk) return;
    if(!addMode && (TimeCurrent() - gScalp.lastCloseTime) < ScalpWaitSec()) return; // v18.43: bias / session wait
    if(InpScalpOnePerM1 && gScalp.lastEntryTime >= iTime(_Symbol, PERIOD_M1, 0)) return; // v18.30, now optional
@@ -5927,7 +5941,7 @@ void ExecuteSwingEntry()
    bool addMode  = (b.totalCount > 0);                // v18.43 signal add
    bool sigAddOk = addMode && SigAddBasketOk(gSwing, b);
    bool hpAddOk  = addMode && HpAddBasketOk(gSwing, b);  // v18.45 HP signal: add the HP lot to a same-side basket in profit
-   bool hpSlotOk = addMode && InpHighProbLotMult > 1.0; // v18.45 HP signal may park this basket and open in a new slot
+   bool hpSlotOk = addMode; // v18.45 scan stays on: HP signals are noted (DCA stop, HP trail) and may open in a new slot
    if(addMode && !sigAddOk && !hpAddOk && !hpSlotOk) return;
    if(!addMode && InpSwingWaitSec > 0 && (TimeCurrent() - gSwing.lastCloseTime) < InpSwingWaitSec) return; // v18.43: 0 = no wait
    if(InpSwingOnePerM15 && gSwing.lastEntryTime >= iTime(_Symbol, PERIOD_M15, 0)) return;     // v18.30, now optional
