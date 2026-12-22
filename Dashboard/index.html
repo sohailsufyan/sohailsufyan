@@ -86,7 +86,7 @@ const running = () => !paused && !document.hidden, moving = () => running() && !
   const SERVER = { TradingView: 'TradingView MCP', 'Crypto.com': 'Crypto.com', TextToQuant: 'TEXT TO QUANT' }, WHY = {
     no_page_access: 'Live data sirf Claude ke andar chalta hai. Ye page Claude app ya claude.ai me signed-in hokar kholo.',
     needs_reauth: 'ka login khatam ho gaya. Claude ki connector settings me dobara connect karo.', server_not_connected: 'connect nahi hai. Claude ki connector settings me connect karo.',
-    approval_required: 'ko ijazat nahi mili. Dobara try karo aur Allow dabao.', blocked_by_policy: 'organization ne band kiya hua hai.', rate_limited: 'ki limit aa gayi, thodi der me khud try hoga.' };
+    approval_required: 'ko ijazat nahi mili. Dobara try karo aur Allow dabao.', blocked_by_policy: 'organization ne band kiya hua hai.', quota: 'ki limit khatam ho gayi. Page har 30 minute me khud ek baar check karega, ya thodi der baad kholo. Order book aur trades chalte rahenge.', rate_limited: 'ki limit aa gayi, thodi der me khud try hoga.' };
   const broken = t => { const s = SERVER[Object.keys(SERVER).find(k => t.source().startsWith(k))]; return Object.values(M.G.errors).some(e => !e.server || e.server === s); };
   const wait = t => broken(t) ? 'Data nahi mila' : 'Load ho raha hai…';
   let clock = 0;
@@ -99,10 +99,10 @@ const running = () => !paused && !document.hidden, moving = () => running() && !
     g.fillStyle = '#a9a7a4'; g.font = '12px Inter,system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(wait(c.t), w / 2, h / 2);
   }
   function status() {
-    const p = M.price(), d = M.change(), b = M.D().bars, age = b.length ? Date.now() / 1000 - b[b.length - 1].time : 0;
-    $('px').innerHTML = p == null ? '' : `${M.A().name} ${d3.format(',.' + M.A().dp + 'f')(p)}${d == null ? '' : `<span>${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(2)}% aaj</span>`}`;
+    const lv = M.live(), p = lv ?? M.price(), d = M.change(), b = M.D().bars, age = b.length ? Date.now() / 1000 - b[b.length - 1].time : 0;
+    $('px').innerHTML = p == null ? '' : `${M.A().name} ${d3.format(',.' + M.A().dp + 'f')(p)}${d == null ? '' : `<span>${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(2)}% aaj</span>`}<span>${lv == null ? 'TradingView' : 'Crypto.com perp'}</span>`;
     const errs = Object.values(M.G.errors), by = new Map(errs.map(e => [e.server, e.code])), at = M.G.at ? new Date(M.G.at).toLocaleTimeString() : '';
-    const head = by.has('') ? '' : paused ? `Ruka hua hai${at && ', last update ' + at}` : !at ? (by.size ? '' : 'Live data se connect ho raha hai. Claude pooche to Allow dabao.') : age > 900 ? `Market band lag raha hai. Aakhri price ${new Date(b[b.length - 1].time * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })} ka hai` : Date.now() - M.G.at > 60e3 ? `Data purana hai, last update ${at}` : `Live, last update ${at}`;
+    const head = by.has('') ? '' : paused ? `Ruka hua hai${at && ', last update ' + at}` : !at ? (by.size ? '' : 'Live data se connect ho raha hai. Claude pooche to Allow dabao.') : age > 900 ? `Market band lag raha hai. Aakhri price ${new Date(b[b.length - 1].time * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })} ka hai` : Date.now() - M.G.at > 420e3 ? `TradingView data purana hai, last update ${at}` : `TradingView charts ${at} tak ke, har 5 minute me refresh${M.live() == null ? '' : `. Live price ${new Date(M.liveAt()).toLocaleTimeString()}`}`;
     const html = `${head}${[...by].map(([s, code]) => `<p>${s === '' ? WHY[code] : `${s} ${WHY[code] || 'se kuch data abhi nahi aa raha, khud dobara try hoga.'}`}</p>`).join('')}${by.size ? '<button type="button" id="retry">Dobara try karo</button>' : ''}`;
     if (html !== status.last) { $('state').innerHTML = status.last = html; if ($('retry')) $('retry').onclick = () => M.start(); }
   }

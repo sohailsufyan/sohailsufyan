@@ -19,7 +19,7 @@ Koi API key page me nahi hai.
 - TradingView order book aur individual trades nahi deta, isliye wo Crypto.com se hain.
 - Crypto.com ka gold perp kam trade hota hai, uske trades der se aate hain.
 - Delta, Cumulative Delta aur Volume Profile ka buy/sell batwara candle ke close se **andaaza** hai.
-- Price har 5 second, candles har 15 second, funding aur options har 10 minute me refresh hote hain.
+- Upar wala price, order book aur trades (Crypto.com) har 10 second me refresh hote hain. TradingView charts har 5 minute me, kyunki TradingView ek din me limited calls deta hai. Funding aur options har 10 minute me.
 
 ## Local chalana
 

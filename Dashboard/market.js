@@ -28,8 +28,16 @@ const M = (() => {
 
   // ---- fetching ----
   let mcp = null;
+  // TradingView allows only a limited number of calls a day, so its answers are cached and a used-up limit stops all its calls for a while
+  let tvUntil = 0; try { tvUntil = +localStorage.tvUntil || 0; } catch {}
+  const quota = () => ({ code: 'quota', message: 'TradingView call limit used up' });
   const call = async (server, tool, input, cache) => {
-    const r = await mcp.callTool(server, tool, input, cache ? { cache } : { cache: { staleTime: 0, refresh: true } });
+    if (server === TV && Date.now() < tvUntil) throw quota();
+    const r = await mcp.callTool(server, tool, input, { cache: cache || { staleTime: 0, refresh: true } }).catch(e => {
+      if (server !== TV || !(e?.code === 'rate_limited' || /quota|usage limit|cooldown/i.test(e?.message || ''))) throw e;
+      tvUntil = Date.now() + 30 * 60e3; try { localStorage.tvUntil = tvUntil; } catch {}
+      throw quota();
+    });
     let p = r.payload;
     if (typeof p === 'string') p = JSON.parse(p);
     if (!p) throw { code: 'upstream_error', message: 'Empty answer' };
@@ -40,37 +48,30 @@ const M = (() => {
 
   const FATAL = /needs_reauth|server_not_connected|blocked_by_policy|approval_required|not_in_manifest|selection_required|not_granted|capability|consent_required|server_not_found|self_only|user_changed/; // only the viewer can fix these
   const jobs = {
-    bars: [TV, 15e3, async (a, d) => { d.bars = await ohlcv(a.spot, '1m', 300); }],
-    quotes: [TV, 5e3, async (a, d) => {
+    bars: [TV, 300e3, async (a, d) => { d.bars = await ohlcv(a.spot, '1m', 300, { staleTime: 240e3 }); }],
+    quotes: [TV, 300e3, async (a, d) => {
       const symbols = [...new Set([a.spot, a.perp, ...a.venues.map(v => v[1]), ...a.share.map(s => s[1]), ...a.routes.flatMap(r => r[1].map(l => l[0])), 'OANDA:EURUSD'])];
-      const p = await call(TV, QUOTES, { symbols, columns: ['close', 'bid', 'ask', 'volume', 'change'] });
+      const p = await call(TV, QUOTES, { symbols, columns: ['close', 'bid', 'ask', 'volume', 'change'] }, { staleTime: 240e3 });
       d.quotes = p.data || {};
-      const q = d.quotes[a.spot], b = d.bars[d.bars.length - 1], now = Math.floor(Date.now() / 60000) * 60;
-      if (q && b && num(q.close)) {
-        const c = +q.close;
-        if (now > b.time && now - b.time < 180) d.bars.push({ time: now, o: b.c, h: Math.max(b.c, c), l: Math.min(b.c, c), c, v: 0 });
-        else if (now === b.time) { b.c = c; b.h = Math.max(b.h, c); b.l = Math.min(b.l, c); }
-        if (d.bars.length > 300) d.bars.shift();
-      }
-      if (G.asset === 'gold' && a === ASSETS.gold && q?.bid && q?.ask) mark(d, +q.bid, +q.ask);
     }],
-    book: [CC, 5e3, async (a, d) => {
+    book: [CC, 10e3, async (a, d) => {
       const p = await call(CC, 'get_book', { instrument_name: a.book, depth: 50 }), f = s => s.map(x => [+x.price, +x.qty]);
       d.book = { bids: f(p.bids), asks: f(p.asks) };
       if (!d.book.bids.length || !d.book.asks.length) { d.book = null; return; }
       const mid = (d.book.bids[0][0] + d.book.asks[0][0]) / 2;
       d.liq.push({ time: Math.floor(Date.now() / 1000), mid, v: [...d.book.bids, ...d.book.asks] }); if (d.liq.length > 120) d.liq.shift();
-      if (a === ASSETS.btc) mark(d, d.book.bids[0][0], d.book.asks[0][0]);
+      d.live = mid; d.liveAt = Date.now();
+      mark(d, d.book.bids[0][0], d.book.asks[0][0]);
     }],
-    trades: [CC, 5e3, async (a, d) => {
+    trades: [CC, 10e3, async (a, d) => {
       const p = await call(CC, 'get_trades', { instrument_name: a.book, count: 150 });
       const n = p.data.map(x => ({ time: Date.parse(x.timestamp) / 1000, p: +x.price, q: +x.qty, buy: String(x.side).toLowerCase() === 'buy' })).reverse();
       if (!n.length) return;
       const t0 = n[0].time, same = x => x.time === t0, old = d.trades.filter(same), fresh = n.filter(same); // no trade ids: a new batch replaces everything it covers
       d.trades = [...d.trades.filter(x => x.time < t0), ...(old.length > fresh.length ? old : fresh), ...n.filter(x => x.time > t0)].slice(-3000);
     }],
-    oi: [TV, 30e3, async (a, d) => { d.oi = await ohlcv(a.perp + '_OI', '5m', 200); }],
-    basis: [TV, 30e3, async (a, d) => { d.basis = (await ohlcv(a.perp + '_PREMIUM', '1m', 240)).map(b => ({ time: b.time, v: b.c * 100 })); }],
+    oi: [TV, 900e3, async (a, d) => { d.oi = await ohlcv(a.perp + '_OI', '5m', 200, { staleTime: 840e3 }); }],
+    basis: [TV, 900e3, async (a, d) => { d.basis = (await ohlcv(a.perp + '_PREMIUM', '1m', 240, { staleTime: 840e3 })).map(b => ({ time: b.time, v: b.c * 100 })); }],
     deriv: [TQ, 600e3, async (a, d) => {
       const from = new Date(Date.now() - 49 * 3600e3).toISOString().slice(0, 14) + '00:00Z', metrics = ['funding', 'liquidations', ...(a === ASSETS.btc ? ['vol_surface'] : [])];
       const p = await call(TQ, 'get_futures_data', { coin: a.coin, interval: '1h', metrics, from, now: false }, { staleTime: 540e3 }), m = p.metrics;
@@ -80,11 +81,11 @@ const M = (() => {
       d.vol = tab(m.vol_surface).filter(r => r.atm_30d != null);
       touch(true);
     }],
-    hourly: [TV, 900e3, async (a, d) => { if (a === ASSETS.gold) { d.hourly = await ohlcv(a.spot, '1h', 1400, { staleTime: 840e3 }); touch(true); } }],
-    daily: [TV, 3600e3, async () => {
+    hourly: [TV, 21600e3, async (a, d) => { if (a === ASSETS.gold) { d.hourly = await ohlcv(a.spot, '1h', 1400, { staleTime: 21000e3, gcTime: 864e5 }); touch(true); } }],
+    daily: [TV, 43200e3, async () => {
       let bad;
       for (let i = 0; i < DAILY.length; i += 3) await Promise.all(DAILY.slice(i, i + 3).map(async ([k, s]) => {
-        try { daily[k] = (await ohlcv(s, '1D', 366, { staleTime: 3500e3, gcTime: 864e5 })).map(b => ({ day: new Date((b.time + 10800) * 1000).toISOString().slice(0, 10), c: b.c })); touch(true); } catch (e) { bad = e; }
+        try { daily[k] = (await ohlcv(s, '1D', 366, { staleTime: 43000e3, gcTime: 864e5 })).map(b => ({ day: new Date((b.time + 10800) * 1000).toISOString().slice(0, 10), c: b.c })); touch(true); } catch (e) { bad = e; }
       }));
       if (bad) throw bad;
     }],
@@ -100,12 +101,12 @@ const M = (() => {
       let ms = every;
       try {
         await job(a, d); wait = every; retried = false; delete G.errors[name];
-        if (alive()) { if (server === TV && every < 60e3) G.at = Date.now(); touch(); onChange(); }
+        if (alive()) { if (server === TV && every <= 300e3) G.at = Date.now(); touch(); onChange(); }
       } catch (e) {
         const code = e?.code || 'upstream_error'; console.warn(name, code, e?.message);
         G.errors[name] = { server, code };
         if (FATAL.test(code)) { if (alive()) onChange(); return; }
-        wait = Math.min(120e3, wait * 2); ms = e?.retryable && !retried ? (e.retryAfterMs || 1500 + Math.random() * 1500) : wait; retried = true;
+        wait = Math.min(120e3, wait * 2); ms = e?.retryable && !retried ? (e.retryAfterMs || 1500 + Math.random() * 1500) : code === 'quota' ? Math.max(1e3, tvUntil - Date.now()) : wait; retried = true;
         if (alive()) onChange();
       }
       const end = Date.now() + ms; while (alive() && Date.now() < end) await nap(Math.min(500, end - Date.now()));
@@ -248,6 +249,7 @@ const M = (() => {
 
   return {
     G, A, D, start, step, heikin, renko, range, vwap, boll, delta, cvd, profile, ladder, cum, shape, flow, foot, whales, heat, venues, byVenue, share, routes, closes, strat, equity, drawdown, rollVol, mc, corr, graph, smile, surface,
+    live: () => { const d = D(); return Date.now() - d.liveAt < 60e3 ? d.live : null; }, liveAt: () => D().liveAt || 0,
     price: () => { const q = num(D().quotes[A().spot]?.close), b = D().bars; return q ?? (b.length ? b[b.length - 1].c : null); },
     change: () => num(D().quotes[A().spot]?.change),
     setAsset(a) { if (a !== G.asset) { G.asset = a; return start(); } },

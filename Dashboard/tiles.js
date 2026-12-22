@@ -48,7 +48,7 @@ const TILES = (() => {
 
     ['bid-ladder', 'Bid Ladder', 'Current price ke neeche har level par waiting buy orders.', CDC, book, ladder('bids')],
     ['ask-ladder', 'Ask Ladder', 'Current price ke upar har level par waiting sell orders.', CDC, book, ladder('asks')],
-    ['spread', 'Spread', 'Best bid aur best ask ka gap, basis points me. Kam gap matlab sasti entry. Page khulne ke baad se record hota hai.', by('Crypto.com BTC perpetual', 'TradingView, OANDA XAUUSD'), () => M.D().spread.length > 0, (c, w, h) => {
+    ['spread', 'Spread', 'Best bid aur best ask ka gap, basis points me. Kam gap matlab sasti entry. Page khulne ke baad se record hota hai.', CDC, () => M.D().spread.length > 0, (c, w, h) => {
       const s = M.D().spread.slice(-50).map(x => x.v); text(c, s[s.length - 1].toFixed(2) + ' bp', w / 2, 7); if (s.length < 2) return;
       const y = sc(s, h - 18, 5); c.save(); c.translate(0, 16); dot(c, ...curve(c, s, w, h, C.w, 1.5, y).pop()); c.restore(); }],
     ['depth', 'Depth', 'Top 50 bid aur ask orders ka cumulative total. Unchi deewar matlab mazboot level.', CDC, book, (c, w, h) => {
