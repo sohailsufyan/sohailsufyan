@@ -164,7 +164,7 @@ input group "=== 2. LOTS ==="
 input double             InpScalpBaseLot         = 0.01  ; // Scalp Base Lot (0 = Auto Risk)
 input double             InpSwingBaseLot         = 0.01  ; // Swing Base Lot (0 = Auto Risk)
 input double             InpAutoRiskPct          = 0.50  ; // Auto Lot Risk % (when BaseLot = 0)
-input double             InpMaxSingleLot         = 2.00  ; // Hard Max Lot Per Order
+input double             InpMaxSingleLot         = 0.0   ; // Hard Max Lot Per Order (0 = no EA cap: broker max per order, bigger lots split)
 input double             InpMaxBasketLots        = 0.0   ; // Gross-lot cap per engine basket (0 = unlimited)
 input double             InpMaxCombinedLots      = 0.0   ; // Gross-lot cap for both EA engines on this symbol (0 = unlimited)
 input bool               InpCompoundLots         = true  ; // Compounding: fixed base lot grows/shrinks with balance
@@ -190,14 +190,14 @@ input bool               InpUseSmartMarti        = true  ; // Smart Martingale: 
 input double             InpMartiMinMult         = 1.10  ; // Smart Martingale: multiplier on a weak setup
 input double             InpMartiMaxMult         = 1.80  ; // Smart Martingale: multiplier on a strong setup
 input int                InpMartiSlowAfterLegs   = 4     ; // Smart Martingale: halve the extra size from this leg on
-input double             InpMartiMaxLegX         = 8.0   ; // Smart Martingale: max one DCA leg = base lot x this
+input double             InpMartiMaxLegX         = 0.0   ; // Smart Martingale: max one DCA leg = base lot x this (0 = no cap)
 input int                InpMaxDcaCount          = 0     ; // Max legs per basket (0 = unlimited)
 input bool               InpUseFreezeLock        = true  ; // Emergency 1:1 Freeze Lock + Unwind
 input int                InpFreezeTriggerLegs    = 4     ; // Trigger 1:1 Freeze at N Open Legs
 
 input group "=== 5. DRAWDOWN % ==="
-input double             InpMaxDailyDDPct        = 5.0   ; // Hard Daily Drawdown Limit (%)
-input double             InpMaxPeakDDPct         = 12.0  ; // Peak-equity drawdown halt; rechecked every tick
+input double             InpMaxDailyDDPct        = 0.0   ; // Daily drawdown halt % (0 = off)
+input double             InpMaxPeakDDPct         = 0.0   ; // Peak-equity drawdown halt % (0 = off)
 input double             InpThrottleDDPct        = 4.0   ; // Drawdown % to Trigger Auto-Throttle
 input bool               InpPeakDDResetDaily     = true  ; // Reset peak equity at each new server day
 input bool               InpFridayCloseGuard     = true  ; // Friday Guard: no new entries/DCA late Friday (Gold/FX Only)
@@ -325,7 +325,7 @@ input double             InpMathMaxMultCap       = 2.20  ; // Safety Max Multipl
 input bool               InpUseStructHedge       = true  ; // 3. Anti-Whipsaw Structure Hedge Filter
 input bool               InpUseChopZoneExpand    = true  ; // Dynamic Zone Expansion in Choppy Regime
 input double             InpChopZoneExpandMult   = 1.45  ; // Zone Width Expansion Mult in Chop
-input double             InpFreezeTriggerDDPct   = 5.0   ; // OR Trigger Freeze at Basket DD % Equity
+input double             InpFreezeTriggerDDPct   = 0.0   ; // OR Trigger Freeze at Basket DD % Equity (0 = off, legs trigger only)
 input double             InpUnwindMinProfitUsd   = 10.0  ; // Min Profit ($) on Win Side to Unwind
 input double             InpUnwindRelockAtrMult  = 0.85  ; // Protective Re-Lock Distance (x M15 ATR)
 input bool               InpUseCrossRescue       = false ; // 5. Scalp-to-Swing Cross-Rescue Bank
@@ -351,7 +351,7 @@ input bool               InpUseTrendline3rd      = true  ; // Enable Trendline 3
 input bool               InpUseTrendlineBreak    = true  ; // Enable Trendline Breakout (TLB)
 input bool               InpUseAdaptiveWeights   = true  ; // Self-Learning Adaptive Tag Weight Pruning
 input double             InpMinFreeMarginPct     = 35.0  ; // Multi-Chart Free Margin Floor (%)
-input bool               InpUseEquityThrottle    = true  ; // Auto-Throttle Lots & Grade-B on DD
+input bool               InpUseEquityThrottle    = false ; // Auto-Throttle Lots & Grade-B on DD (default off)
 input int                InpFridayGuardHourUTC   = 20    ; // Friday Guard Start Hour (UTC)
 input bool               InpPersistStateGV       = true  ; // VPS Restart Self-Healing (GlobalVars)
 input double             InpPanicAtrRatio        = 1.80  ; // PANIC if ATR14(M15) > this x ATR100(M15)
@@ -401,6 +401,7 @@ input double InpTrailTuneMin       = 20.0; // Trail self-tune: min trail %
 input double InpTrailTuneMax       = 45.0; // Trail self-tune: max trail %
 input bool   InpSignalAddWinner    = true; // Same-side signal while the basket is protected in profit: add one leg (base lot, no 5x)
 input bool   InpPromoHandover      = true; // Promoted scalp: book it, same lots continue as a swing runner (scalp engine free again)
+input bool   InpNoEntryBlocks      = true; // No entry filters: only the setups / votes decide (false = old filters: panic, Friday, news/macro, MTF, VWAP, tape, flow, walls, RVOL, H1+H4, ADR, learning off, vs runner)
 input double InpDailyProfitLockPct = 0.0;  // Day profit lock: no new entries after +X% trading profit today (0 = off, default)
 input double InpTesterGmtOffsetH   = 2.0;  // Strategy Tester only, FALLBACK: used only if auto-detect fails (winter GMT offset, hours)
 input bool   InpTesterUsDstShift   = true; // Strategy Tester only, FALLBACK: +1h while US summer time
@@ -819,6 +820,13 @@ int GetLotDigits()
    return 8;
 }
 
+// v18.44: per-order cap; InpMaxSingleLot 0 = broker max only
+double MaxOrdLot()
+{
+   double vMax = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   return (InpMaxSingleLot > 0.0) ? MathMin(vMax, InpMaxSingleLot) : vMax;
+}
+
 double NormalizeLot(double rawLot, bool isRecovery)
 {
    double minLot  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
@@ -827,7 +835,7 @@ double NormalizeLot(double rawLot, bool isRecovery)
    if(stepLot <= 0.0) stepLot = 0.01;
    if(minLot  <= 0.0) minLot  = stepLot;
 
-   double hardMax = MathMin(maxLot, InpMaxSingleLot);
+   double hardMax = MaxOrdLot();
    double lot = rawLot;
    if(!isRecovery && gEquityThrottled)
       lot *= 0.50;
@@ -856,7 +864,7 @@ double NormalizeLotTotal(double rawLot)
 // v18.43: sends 'lot' in orders of at most the per-order cap; returns the lots really filled
 double SendSplitMarket(int dir, double lot, string cmt)
 {
-   double maxOrd = MathMin(SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX), InpMaxSingleLot);
+   double maxOrd = MaxOrdLot();
    double stepLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
    if(stepLot <= 0.0) stepLot = 0.01;
    double done = 0.0;
@@ -1117,6 +1125,10 @@ long SrvGmtOffsetSec()
 }
 
 // v18.30: Friday evening (gold/FX): no new entries and no DCA before the weekend gap.
+// v18.44: Friday guard for new entries / adds only (DCA keeps its own Friday pause)
+bool IsFridayGuardWindow();
+bool FriEntryBlock() { return (!InpNoEntryBlocks && IsFridayGuardWindow()); }
+
 bool IsFridayGuardWindow()
 {
    if(!InpFridayCloseGuard || gIsCrypto) return false;
@@ -1956,7 +1968,7 @@ void LrnTrailCheck()
 double ScaleLot(double base, double m)
 {
    if(base <= 0.0 || MathAbs(m - 1.0) < 1e-9) return base;
-   double mx = MathMin(SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX), InpMaxSingleLot);
+   double mx = (InpMaxSingleLot > 0.0) ? MaxOrdLot() : MaxOrdLot() * 50.0; // v18.44: no cap -> split orders
    double v  = FloorLotToStep(MathMin(mx, base * m));
    return (v > 0.0) ? v : base;
 }
@@ -3066,7 +3078,7 @@ bool ExecuteEmergencyFreezeLock(BasketState &st, const BasketInfo &b, string rea
    int lockDir = (diff > 0.0) ? -1 : 1;
    // Freeze is a risk-neutralization order: bypass equity throttle, but never bypass hard caps.
    // v18.43: a net bigger than one order's max lot is locked in several orders (each <= max lot).
-   double maxOrd = MathMin(SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX), InpMaxSingleLot);
+   double maxOrd = MaxOrdLot();
    double minOrd = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
    double needLot = MathRound(MathAbs(diff) / stepLot) * stepLot;
    if(maxOrd < stepLot || needLot < MathMax(minOrd, stepLot) - 1e-9)
@@ -3577,7 +3589,7 @@ void SideDailyReset()
    Print("Side switch reset to BOTH at the daily market close");
    EaNotify("Side switch back to BOTH (daily close)");
 }
-bool H1H4Ok(int dir)     { return (!InpSwingNeedH1H4 || (gMtfEmaDir[5] == dir && gMtfEmaDir[6] == dir)); }
+bool H1H4Ok(int dir)     { return (InpNoEntryBlocks || !InpSwingNeedH1H4 || (gMtfEmaDir[5] == dir && gMtfEmaDir[6] == dir)); }
 // Trend still running in 'dir': loose trail, no partial, no room tightening
 bool TrendRiding(int dir) { return (InpTrendLooseTrail && dir != 0 && gHmmState == HMM_TRENDING && MtfInDir(dir) >= InpTrendMinMtf); }
 // v18.43 latch: once a basket rides a trend it stays loose (HMM flicker / one TF less does not tighten it)
@@ -3728,7 +3740,7 @@ double RoomTrailAdj(int dir)
 // Most of today's ADR is used and price sits in the top (bottom) quarter of the day: do not chase.
 bool RoomBlocksEntry(int dir)
 {
-   if(!InpUseTrendRoom || InpRoomNoEntryAdrPct <= 0.0 || gAdr <= 0.0 || gAdrUsedPct < InpRoomNoEntryAdrPct) return false;
+   if(InpNoEntryBlocks || !InpUseTrendRoom || InpRoomNoEntryAdrPct <= 0.0 || gAdr <= 0.0 || gAdrUsedPct < InpRoomNoEntryAdrPct) return false;
    double rng = gDayHi - gDayLo;
    if(rng <= 0.0) return false;
    double px = (dir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID);
@@ -3938,7 +3950,7 @@ bool ManageProfitPaysLoser(BasketState &st)
 void TryOpenCompanionSwing(int dir, string tag)
 {
    if(!SwingOn() || !InpScalpPlusSwingDual || gTradingPaused || gDayProfitLocked || !IsTradeExecutionAllowed()) return;
-   if(MxBlocksEntry(dir) || IsFridayGuardWindow()) return; // v18.28 / v18.30
+   if(MxBlocksEntry(dir) || FriEntryBlock()) return; // v18.28 / v18.30, v18.44
    if(!BiasAllows(dir) || !H1H4Ok(dir) || !SideAllowed(dir)) return; // v18.43
    BasketInfo sw;
    GetBasketInfo(InpMagicSwing, sw);
@@ -3951,9 +3963,10 @@ void TryOpenCompanionSwing(int dir, string tag)
    trade.SetExpertMagicNumber(InpMagicSwing);
    SetAutoFilling(_Symbol);
    string cmt = "SWG_CO_" + tag;
-   bool ok = (dir > 0) ? trade.Buy(lot, _Symbol, 0.0, 0.0, 0.0, cmt)
-                       : trade.Sell(lot, _Symbol, 0.0, 0.0, 0.0, cmt);
-   if(ok && TradeRetcodeSuccessful())
+   double gotLot = SendSplitMarket(dir, lot, cmt); // v18.44: big lot -> several orders
+   bool ok = (gotLot > 0.0);
+   if(ok) lot = gotLot;
+   if(ok)
    {
       gBasketCacheValid = false;
       gSwing.entryTag      = "CO_" + tag;
@@ -3976,7 +3989,7 @@ bool TryPromoHandover(BasketState &st, const BasketInfo &b)
    if(!InpPromoHandover || !st.isScalp || !st.promotedToSwing || !SwingOn()) return false;
    if(b.totalCount <= 0 || (b.buyLots > 0.0 && b.sellLots > 0.0) || IsBasketFreezeLocked(st)) return false;
    if((TimeCurrent() - gLastOrderFailTime) < 10) return false;
-   if(gTradingPaused || IsFridayGuardWindow() || !IsTradeExecutionAllowed() || !IsSpreadAcceptable()) return false;
+   if(gTradingPaused || FriEntryBlock() || !IsTradeExecutionAllowed() || !IsSpreadAcceptable()) return false;
    int    dir  = (b.buyLots > 0.0) ? 1 : -1;
    double lots = (dir > 0) ? b.buyLots : b.sellLots;
    if(!SideAllowed(dir) || MxBlocksEntry(dir)) return false;
@@ -4114,7 +4127,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
                        (stAtr > 0.0 && stRef > 0.0 &&
                         ((domDir > 0 && stPx >= stRef + InpPyrStepAtr * stAtr) ||
                          (domDir < 0 && stPx <= stRef - InpPyrStepAtr * stAtr)));
-      if(strongDir && pyrStepOk && BiasAllows(domDir) && SideAllowed(domDir) && !RoomBlocksEntry(domDir) && !gTradingPaused && !gDayProfitLocked && !IsFridayGuardWindow() && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
+      if(strongDir && pyrStepOk && BiasAllows(domDir) && SideAllowed(domDir) && !RoomBlocksEntry(domDir) && !gTradingPaused && !gDayProfitLocked && !FriEntryBlock() && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
       {
          double pyrLot = NormalizeLot(CalcBaseLot(st.isScalp) * 0.50, false);
          ENUM_ORDER_TYPE oType = (domDir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
@@ -4134,7 +4147,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
    if(InpUseTrendPyramiding && !st.isScalp && gSwingStrong && (b.buyLots <= 0.0 || b.sellLots <= 0.0) &&
       b.totalCount < 1 + SW_PYR_MAX && b.netPL > 0.0 && (TimeCurrent() - st.lastPyramidTime) >= InpRunPyrWaitSec &&
       (TimeCurrent() - gLastOrderFailTime) >= 10 &&
-      !gTradingPaused && !gDayProfitLocked && !IsFridayGuardWindow() && IsTradeExecutionAllowed() && IsSpreadAcceptable())
+      !gTradingPaused && !gDayProfitLocked && !FriEntryBlock() && IsTradeExecutionAllowed() && IsSpreadAcceptable())
    {
       int pd = (b.buyLots > 0.0) ? 1 : -1;
       double atrP = GetAtrM15();
@@ -4420,9 +4433,9 @@ void ManageSmartRecovery(BasketState &st)
    {
       double eq = AccountInfoDouble(ACCOUNT_EQUITY);
       double basketDDPct = (eq > 0.0) ? ((-b.netPL / eq) * 100.0) : 0.0;
-      if((!relockGuard && b.totalCount >= InpFreezeTriggerLegs) || basketDDPct >= InpFreezeTriggerDDPct)
+      if((!relockGuard && b.totalCount >= InpFreezeTriggerLegs) || (InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct))
       {
-         string rsn = (basketDDPct >= InpFreezeTriggerDDPct)
+         string rsn = (InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct)
                       ? ("DD " + DoubleToString(basketDDPct, 1) + "%")
                       : ("LEGS " + IntegerToString(b.totalCount));
          if(ExecuteEmergencyFreezeLock(st, b, rsn)) EaNotify(st.tag + " 1:1 FREEZE LOCK (" + rsn + ") DD $" + DoubleToString(b.netPL, 2));
@@ -5045,7 +5058,7 @@ void SmcVote(bool swingClass, int d, string t)
 {
    if(d == 0) return;
    string why = "";
-   if(LrnBlocked(t, why, d)) return; // v18.42: silent (EngVote reports blocks at entry time)
+   if(!InpNoEntryBlocks && LrnBlocked(t, why, d)) return; // v18.42: silent (EngVote reports blocks at entry time), v18.44
    if(swingClass)
    {
       if(d > 0) { gSmcSwB++; if(gSmcSwTagB == "") gSmcSwTagB = t; }
@@ -5336,7 +5349,7 @@ void EngVote(int d, string t, int &vB, int &vS, string &tB, string &tS)
 {
    if(d == 0 || t == "") return;
    string why = "";
-   if(LrnBlocked(t, why, d)) { NoteBlock(why); return; }
+   if(!InpNoEntryBlocks && LrnBlocked(t, why, d)) { NoteBlock(why); return; } // v18.44: learning keeps the lot factor
    if(d > 0) { vB++; if(tB == "") tB = t; }
    else      { vS++; if(tS == "") tS = t; }
 }
@@ -5414,8 +5427,8 @@ void ExecuteScalpEntry()
    if(addMode && !SigAddBasketOk(gScalp, b)) return;
    if(!addMode && (TimeCurrent() - gScalp.lastCloseTime) < ScalpWaitSec()) return; // v18.43: bias / session wait
    if(InpScalpOnePerM1 && gScalp.lastEntryTime >= iTime(_Symbol, PERIOD_M1, 0)) return; // v18.30, now optional
-   if(gHmmState == HMM_PANIC) { NoteBlock("HMM PANIC"); return; }
-   if(IsFridayGuardWindow()) { NoteBlock("FRIDAY GUARD"); return; } // v18.30
+   if(!InpNoEntryBlocks && gHmmState == HMM_PANIC) { NoteBlock("HMM PANIC"); return; }
+   if(FriEntryBlock()) { NoteBlock("FRIDAY GUARD"); return; } // v18.30, v18.44
    if(gDayProfitLocked) { gScalp.statusText = "DAY PROFIT LOCK"; NoteBlock("DAY PROFIT LOCK"); return; } // v18.42
 
    // v18.42: every setup votes. Any setup can open a trade; the side with more setups wins.
@@ -5519,41 +5532,41 @@ void ExecuteScalpEntry()
    if(gSideMode == dir) hpOpp = 0;     // v18.43: switched-off side is ignored
    bool hp = (InpHighProbLotMult > 1.0 && hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0));
    // v18.37: while a strong swing runner is open, no scalp against it
-   if(runDir != 0 && dir == -runDir) { gScalp.statusText = "NO SCALP VS SWING RUNNER"; return; }
+   if(!InpNoEntryBlocks && runDir != 0 && dir == -runDir) { gScalp.statusText = "NO SCALP VS SWING RUNNER"; return; }
    if(!BiasAllows(dir)) { gScalp.statusText = "AGAINST HTF BIAS " + BiasName(ActiveBias()); NoteBlock("AGAINST HTF BIAS"); return; } // v18.43
    if(RoomBlocksEntry(dir)) { gScalp.statusText = "ADR " + DoubleToString(gAdrUsedPct, 0) + "% NO CHASE"; NoteBlock("ADR USED / NO CHASE"); return; }
    // v18.30: never open a scalp when the 10-TF trend is already against it
-   if((dir > 0 && gMtfBearCount >= SCALP_CUT_FLIP_COUNT) || (dir < 0 && gMtfBullCount >= SCALP_CUT_FLIP_COUNT)) { NoteBlock("SCALP MTF AGAINST"); return; }
+   if(!InpNoEntryBlocks && ((dir > 0 && gMtfBearCount >= SCALP_CUT_FLIP_COUNT) || (dir < 0 && gMtfBullCount >= SCALP_CUT_FLIP_COUNT))) { NoteBlock("SCALP MTF AGAINST"); return; }
    if(MxBlocksEntry(dir)) { gScalp.statusText = "NEWS/MACRO BLOCK"; NoteBlock("NEWS/MACRO"); return; } // v18.28
 
    // Live Volume, VWAP, Tick Tape & L2 DOM Protection Filters
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   if(!bbEntry && !smcEntry && InpVwapScalpFilter && gSessionVwap > 0.0)
+   if(!InpNoEntryBlocks && !bbEntry && !smcEntry && InpVwapScalpFilter && gSessionVwap > 0.0)
    {
       if(dir > 0 && bid < gSessionVwap) { NoteBlock("SCALP VWAP"); return; }
       if(dir < 0 && ask > gSessionVwap) { NoteBlock("SCALP VWAP"); return; }
    }
-   if(!bbEntry && !smcEntry && InpUseTickTapeFilter && gTickCount >= 20)
+   if(!InpNoEntryBlocks && !bbEntry && !smcEntry && InpUseTickTapeFilter && gTickCount >= 20)
    {
       if(dir > 0 && gTapeBuyPct < 42.0) { NoteBlock("SCALP TAPE"); return; }
       if(dir < 0 && gTapeBuyPct > 58.0) { NoteBlock("SCALP TAPE"); return; }
    }
-   if(gDomAvailable)
+   if(!InpNoEntryBlocks && gDomAvailable)
    {
       if(dir > 0 && gDomWallDir < 0) { NoteBlock("SCALP DOM WALL"); return; }
       if(dir < 0 && gDomWallDir > 0) { NoteBlock("SCALP DOM WALL"); return; }
    }
-   if(!bbEntry && !trendEntry && !smcEntry && gCurrentRvol < gEffMinRvol * 0.85) { NoteBlock("SCALP LOW RVOL"); return; }
+   if(!InpNoEntryBlocks && !bbEntry && !trendEntry && !smcEntry && gCurrentRvol < gEffMinRvol * 0.85) { NoteBlock("SCALP LOW RVOL"); return; }
 
    // v18.27 Order flow filters (only when REAL data is fresh)
-   if(!bbEntry && gOfRealTime > 0 && TimeCurrent() - gOfRealTime < 30)
+   if(!InpNoEntryBlocks && !bbEntry && gOfRealTime > 0 && TimeCurrent() - gOfRealTime < 30)
    {
       if(dir > 0 && gOfRealBuyPct < 40.0) { NoteBlock("SCALP FLOW"); return; }   // sellers hitting bids hard
       if(dir < 0 && gOfRealBuyPct > 60.0) { NoteBlock("SCALP FLOW"); return; }   // buyers lifting offers hard
    }
    double atrOf = GetAtrM15();
-   if(atrOf > 0.0 && TimeCurrent() - gOfBookTime < 30)
+   if(!InpNoEntryBlocks && atrOf > 0.0 && TimeCurrent() - gOfBookTime < 30)
    {
       if(dir > 0 && gOfAskWallPx > 0.0 && gOfAskWallPx - ask < atrOf * 0.30) { NoteBlock("SCALP BOOK WALL"); return; } // big sell wall just above
       if(dir < 0 && gOfBidWallPx > 0.0 && bid - gOfBidWallPx < atrOf * 0.30) { NoteBlock("SCALP BOOK WALL"); return; } // big buy wall just below
@@ -5588,9 +5601,10 @@ void ExecuteScalpEntry()
    trade.SetExpertMagicNumber(InpMagicScalp);
    SetAutoFilling(_Symbol);
    string cmt = "SCALP_" + tag + (dir > 0 ? "_B" : "_S") + (hp ? "_HP" : "");
-   bool ok = (dir > 0) ? trade.Buy(lot, _Symbol, 0.0, 0.0, 0.0, cmt)
-                       : trade.Sell(lot, _Symbol, 0.0, 0.0, 0.0, cmt);
-   if(ok && TradeRetcodeSuccessful())
+   double gotLot = SendSplitMarket(dir, lot, cmt); // v18.44: big lot -> several orders
+   bool ok = (gotLot > 0.0);
+   if(ok) lot = gotLot;
+   if(ok)
    {
       gBasketCacheValid    = false;
       gScalp.entryTag      = tag;
@@ -5627,8 +5641,8 @@ void ExecuteSwingEntry()
    if(addMode && !SigAddBasketOk(gSwing, b)) return;
    if(!addMode && InpSwingWaitSec > 0 && (TimeCurrent() - gSwing.lastCloseTime) < InpSwingWaitSec) return; // v18.43: 0 = no wait
    if(InpSwingOnePerM15 && gSwing.lastEntryTime >= iTime(_Symbol, PERIOD_M15, 0)) return;     // v18.30, now optional
-   if(gHmmState == HMM_PANIC) { NoteBlock("HMM PANIC"); return; }
-   if(IsFridayGuardWindow()) { NoteBlock("FRIDAY GUARD"); return; } // v18.30
+   if(!InpNoEntryBlocks && gHmmState == HMM_PANIC) { NoteBlock("HMM PANIC"); return; }
+   if(FriEntryBlock()) { NoteBlock("FRIDAY GUARD"); return; } // v18.30, v18.44
 
    if(gDayProfitLocked) { gSwing.statusText = "DAY PROFIT LOCK"; NoteBlock("DAY PROFIT LOCK"); return; } // v18.42
 
@@ -5703,9 +5717,10 @@ void ExecuteSwingEntry()
    trade.SetExpertMagicNumber(InpMagicSwing);
    SetAutoFilling(_Symbol);
    string cmt = "SWING_" + tag + (dir > 0 ? "_B" : "_S") + (hp ? "_HP" : "");
-   bool ok = (dir > 0) ? trade.Buy(lot, _Symbol, 0.0, 0.0, 0.0, cmt)
-                       : trade.Sell(lot, _Symbol, 0.0, 0.0, 0.0, cmt);
-   if(ok && TradeRetcodeSuccessful())
+   double gotLot = SendSplitMarket(dir, lot, cmt); // v18.44: big lot -> several orders
+   bool ok = (gotLot > 0.0);
+   if(ok) lot = gotLot;
+   if(ok)
    {
       gBasketCacheValid    = false;
       gSwing.entryTag      = tag;
@@ -5827,6 +5842,8 @@ void ManageAccountGuards()
       SaveCoreStateGV();
    }
    gEquityThrottled = (InpUseEquityThrottle && peakDD >= InpThrottleDDPct);
+   if(gDailyHalted && InpMaxDailyDDPct <= 0.0 && InpMaxPeakDDPct <= 0.0) // v18.44: halt off -> an old saved halt goes
+   { gDailyHalted = false; gStatusText = "HALT CLEARED (DD halt off)"; SaveCoreStateGV(); }
 
    if((InpMaxDailyDDPct > 0.0 && dailyDD >= InpMaxDailyDDPct) ||
       (InpMaxPeakDDPct > 0.0 && peakDD >= InpMaxPeakDDPct))
@@ -7220,6 +7237,7 @@ void MxCombine()
 // true = this direction is blocked by news or a strong opposite macro bias
 bool MxBlocksEntry(int dir)
 {
+   if(InpNoEntryBlocks) return false; // v18.44: news / macro do not block entries (panel still shows them)
    if(gMxBlock) return true;
    if(InpUseMacroBias && dir * gMxSymBias <= -MX_BIAS_BLOCK) return true;
    return false;
@@ -7300,7 +7318,7 @@ int OnInit()
    CalibrateAssetProfile();
    if(InpUseFreezeLock && !gIsHedgingAccount && InpRecMode != REC_DCA_ONLY)
       Print("WARNING: Netting account detected. Freeze-lock/independent hedge legs are unavailable; recovery must operate without position hedging.");
-   if(InpMagicScalp == InpMagicSwing || InpMaxSingleLot <= 0.0 ||
+   if(InpMagicScalp == InpMagicSwing || InpMaxSingleLot < 0.0 ||
       InpMaxBasketLots < 0.0 || InpMaxCombinedLots < 0.0 ||
       InpMaxDailyDDPct < 0.0 || InpMaxPeakDDPct < 0.0 ||
       InpDcaMultiplier < 1.0 || InpHedgeMultiplier <= 0.0 || InpMaxDcaCount < 0)
