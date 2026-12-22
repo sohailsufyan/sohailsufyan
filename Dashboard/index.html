@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Market chart wall</title>
-<meta name="claude:search" content="A dark wall of 36 small moving trading charts in six rows: price, order book, order flow, derivatives, on-chain and performance. Tap any tile for a large interactive version. Runs on a simulated Bitcoin market. Also known as a trading dashboard, chart gallery or quant terminal.">
+<meta name="claude:search" content="A dark wall of 36 small moving trading charts in six rows: price, order book, order flow, derivatives, markets and performance. Tap any tile for a large interactive version. Live Bitcoin and Gold data through the viewer's own TradingView, Crypto.com and TextToQuant connectors. Also known as a trading dashboard, chart gallery or quant terminal.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
 <style>
@@ -19,7 +19,12 @@ h1{font-size:22px;font-weight:600;line-height:1.1;margin:0}
 button{font:inherit;color:inherit;background:#1c1c1f;border:0;border-radius:12px;min-height:44px;padding:0 16px;cursor:pointer}
 button:hover{background:#29292d}
 :focus-visible{outline:2px solid #f2b88d;outline-offset:2px}
-#pause{margin-left:auto}
+#right{margin-left:auto;display:flex;gap:8px}
+#assets{display:flex;background:#1c1c1f;border-radius:12px}
+#assets button[aria-pressed=true]{background:#f4f2ef;color:#141416}
+#state{flex-basis:100%;color:#a9a7a4;font-size:14px;font-variant-numeric:tabular-nums}
+#state p{margin:6px 0 0;color:#f2b88d;max-width:75ch}
+#state button{margin-top:8px}
 #wall{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}
 #wall a{display:block;background:#141416;border-radius:14px;padding:18px 16px 12px;color:inherit;text-decoration:none;text-align:center;font-size:14px;font-weight:500}
 #wall a:hover{background:#1d1d20}
@@ -33,7 +38,8 @@ h2{font-size:26px;font-weight:600;line-height:1.1;margin:0 auto 0 0}
 h2:focus{outline:0}
 #top button{width:44px;padding:0;flex:none;display:grid;place-items:center}
 #top svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-#about{color:#c9c7c4;margin:8px 0 14px;max-width:68ch}
+#about{color:#c9c7c4;margin:8px 0 4px;max-width:68ch}
+#src{color:#a9a7a4;font-size:14px;margin:0 0 14px}
 #chart{flex:1;min-height:0;position:relative}
 #chart>p{color:#a9a7a4}
 .tape{height:100%;overflow:auto}
@@ -47,9 +53,9 @@ tr.b td:first-child,tr.b td:last-child{color:#f2b88d}
 </head>
 <body>
 <main>
-  <header><h1>Market chart wall</h1><div id="px"></div><button id="pause" type="button">Pause</button></header>
+  <header><h1>Market chart wall</h1><div id="px"></div><div id="right"><div id="assets" role="group" aria-label="Market"><button type="button" data-a="btc">BTC</button><button type="button" data-a="gold">Gold</button></div><button id="pause" type="button">Pause</button></div><div id="state" role="status"></div></header>
   <nav id="wall" aria-label="Charts"></nav>
-  <footer>Simulated market, real prices nahi hain. Time 8 guna tez chalta hai.</footer>
+  <footer>Price aur volume TradingView se. Order book aur trades Crypto.com se, funding, liquidations aur options TextToQuant se, kyunki TradingView ye data nahi deta. Har chart kholne par uska source likha hai.</footer>
 </main>
 <dialog id="dlg" aria-labelledby="name">
   <div id="top"><h2 id="name" tabindex="-1" autofocus></h2>
@@ -57,6 +63,7 @@ tr.b td:first-child,tr.b td:last-child{color:#f2b88d}
     <button id="next" type="button" aria-label="Next chart"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
     <button id="close" type="button" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
   <p id="about"></p>
+  <p id="src"></p>
   <div id="chart"></div>
 </dialog>
 <script src="vendor/d3.js"></script>
@@ -64,8 +71,8 @@ tr.b td:first-child,tr.b td:last-child{color:#f2b88d}
 <script src="vendor/lightweight-charts.js"></script>
 <script>
 const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-let paused = still;
-const running = () => !paused && !document.hidden;
+let paused = false;
+const running = () => !paused && !document.hidden, moving = () => running() && !still;
 </script>
 <script src="market.js"></script>
 <script src="tiles.js"></script>
@@ -73,46 +80,73 @@ const running = () => !paused && !document.hidden;
 <script>
 {
   const $ = id => document.getElementById(id), wall = $('wall'), dlg = $('dlg');
-  wall.innerHTML = TILES.map(t => `<a href="#${t.id}"><canvas aria-hidden="true"></canvas>${t.name}</a>`).join('');
-  const cells = [...wall.children].map((a, i) => ({ t: TILES[i], cv: a.firstChild, seen: true }));
+  wall.innerHTML = TILES.map(t => `<a href="#${t.id}"><canvas aria-hidden="true"></canvas><span></span></a>`).join('');
+  const cells = [...wall.children].map((a, i) => ({ t: TILES[i], cv: a.firstChild, name: a.lastChild, seen: true }));
   const io = new IntersectionObserver(es => es.forEach(e => { const c = cells.find(c => c.cv === e.target); c.seen = e.isIntersecting; if (c.seen) paint(c); }));
+  const SERVER = { TradingView: 'TradingView MCP', 'Crypto.com': 'Crypto.com', TextToQuant: 'TEXT TO QUANT' }, WHY = {
+    no_page_access: 'Live data sirf Claude ke andar chalta hai. Ye page Claude app ya claude.ai me signed-in hokar kholo.',
+    needs_reauth: 'ka login khatam ho gaya. Claude ki connector settings me dobara connect karo.', server_not_connected: 'connect nahi hai. Claude ki connector settings me connect karo.',
+    approval_required: 'ko ijazat nahi mili. Dobara try karo aur Allow dabao.', blocked_by_policy: 'organization ne band kiya hua hai.', rate_limited: 'ki limit aa gayi, thodi der me khud try hoga.' };
+  const broken = t => { const s = SERVER[Object.keys(SERVER).find(k => t.source().startsWith(k))]; return Object.values(M.G.errors).some(e => !e.server || e.server === s); };
+  const wait = t => broken(t) ? 'Data nahi mila' : 'Load ho raha hai…';
   let clock = 0;
   function paint(c) {
     const w = c.cv.clientWidth, h = c.cv.clientHeight, r = Math.min(3, devicePixelRatio || 1);
     if (!w) return;
     if (c.cv.width !== Math.round(w * r) || c.cv.height !== Math.round(h * r)) { c.cv.width = Math.round(w * r); c.cv.height = Math.round(h * r); }
-    const g = c.cv.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h); c.t.draw(g, w, h, clock);
+    const g = c.cv.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h);
+    if (c.t.ready()) { c.t.draw(g, w, h, clock); return; }
+    g.fillStyle = '#a9a7a4'; g.font = '12px Inter,system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(wait(c.t), w / 2, h / 2);
   }
-  const quote = () => { const b = M.S.bars, d = (M.S.price / b[0].o - 1) * 100; $('px').innerHTML = `BTC ${d3.format(',.1f')(M.S.price)}<span>${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(2)}% in 4 h</span>`; };
-  cells.forEach(c => { paint(c); io.observe(c.cv); });
+  function status() {
+    const p = M.price(), d = M.change(), b = M.D().bars, age = b.length ? Date.now() / 1000 - b[b.length - 1].time : 0;
+    $('px').innerHTML = p == null ? '' : `${M.A().name} ${d3.format(',.' + M.A().dp + 'f')(p)}${d == null ? '' : `<span>${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(2)}% aaj</span>`}`;
+    const errs = Object.values(M.G.errors), by = new Map(errs.map(e => [e.server, e.code])), at = M.G.at ? new Date(M.G.at).toLocaleTimeString() : '';
+    const head = by.has('') ? '' : paused ? `Ruka hua hai${at && ', last update ' + at}` : !at ? (by.size ? '' : 'Live data se connect ho raha hai. Claude pooche to Allow dabao.') : age > 900 ? `Market band lag raha hai. Aakhri price ${new Date(b[b.length - 1].time * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })} ka hai` : Date.now() - M.G.at > 60e3 ? `Data purana hai, last update ${at}` : `Live, last update ${at}`;
+    const html = `${head}${[...by].map(([s, code]) => `<p>${s === '' ? WHY[code] : `${s} ${WHY[code] || 'se kuch data abhi nahi aa raha, khud dobara try hoga.'}`}</p>`).join('')}${by.size ? '<button type="button" id="retry">Dobara try karo</button>' : ''}`;
+    if (html !== status.last) { $('state').innerHTML = status.last = html; if ($('retry')) $('retry').onclick = () => M.start(); }
+  }
+  let view = null, token = 0, queued = false;
+  function refresh() { // many feeds can land together; draw once
+    if (queued) return; queued = true;
+    setTimeout(() => {
+      queued = false; status(); cells.forEach(c => { if (c.name.textContent !== c.t.name()) c.name.textContent = c.t.name(); });
+      if (!dlg.open) { cells.forEach(c => c.seen && paint(c)); return; }
+      const t = TILES.find(t => '#' + t.id === location.hash); if (!t) return;
+      if (view && t.ready()) try { view.update(); } catch (e) { console.error(e); } else if (!view && !opening) show();
+    }, 60);
+  }
+  cells.forEach(c => io.observe(c.cv));
   const ro = new ResizeObserver(() => cells.forEach(paint)); ro.observe(wall);
-  quote();
-
-  // New trade four times a second; the moving tiles redraw at about 24 frames a second
-  let view = null, token = 0, beat = 0;
-  setInterval(() => { if (!running()) return; M.trade(); quote(); if (dlg.open) { if (view && ++beat % 2 === 0) view.update(); } else cells.forEach(c => c.seen && !c.t.moving && paint(c)); }, 250);
+  setInterval(status, 5000);
   let last = 0;
-  requestAnimationFrame(function loop(ms) { requestAnimationFrame(loop); if (ms - last < 40) return; const dt = Math.min(.1, (ms - last) / 1000); last = ms; if (!running() || dlg.open) return; clock += dt; cells.forEach(c => c.seen && c.t.moving && paint(c)); });
+  requestAnimationFrame(function loop(ms) { requestAnimationFrame(loop); if (ms - last < 40) return; const dt = Math.min(.1, (ms - last) / 1000); last = ms; if (!moving() || dlg.open) return; clock += dt; cells.forEach(c => c.seen && c.t.moving && paint(c)); });
 
-  const label = () => $('pause').textContent = paused ? 'Play' : 'Pause';
-  $('pause').onclick = () => { paused = !paused; label(); }; label();
+  $('pause').onclick = () => { paused = !paused; $('pause').textContent = paused ? 'Play' : 'Pause'; status(); };
+  const pick = () => $('assets').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.a === M.G.asset));
+  $('assets').onclick = e => { const a = e.target.dataset.a; if (!a) return; M.setAsset(a); try { localStorage.asset = a; } catch {} pick(); };
 
+  let opening = false;
   async function show() {
     const i = TILES.findIndex(t => '#' + t.id === location.hash), me = ++token;
-    view?.destroy(); view = null; $('chart').replaceChildren();
+    opening = false; view?.destroy(); view = null; $('chart').replaceChildren();
     if (i < 0) { if (dlg.open) dlg.close(); return; }
-    const t = TILES[i], el = document.createElement('div'); $('name').textContent = t.name; $('about').textContent = t.about;
+    const t = TILES[i], el = document.createElement('div'); $('name').textContent = t.name(); $('about').textContent = t.about(); $('src').textContent = 'Source: ' + t.source();
     if (!dlg.open) { dlg.showModal(); if (!still) Motion.animate(dlg, { opacity: [0, 1], scale: [.96, 1] }, { duration: .25 }); }
-    $('chart').append(el); el.style.cssText = 'position:absolute;inset:0';
+    if (!t.ready()) { const p = document.createElement('p'); p.textContent = wait(t); $('chart').append(p); return; }
+    opening = true; $('chart').append(el); el.style.cssText = 'position:absolute;inset:0';
     try { const v = await DETAIL.open(t.id, el); if (me === token) view = v; else v.destroy(); }
     catch (e) { console.error(e); if (me === token) $('chart').innerHTML = '<p>Chart load nahi hua. Band karke dobara kholo.</p>'; }
+    finally { if (me === token) opening = false; }
   }
   const go = d => { const i = TILES.findIndex(t => '#' + t.id === location.hash); location.hash = TILES[(i + d + TILES.length) % TILES.length].id; };
   $('prev').onclick = () => go(-1); $('next').onclick = () => go(1); $('close').onclick = () => dlg.close();
-  dlg.addEventListener('close', () => { if (location.hash.length > 1) location.hash = ''; });
+  dlg.addEventListener('close', () => { if (location.hash.length > 1) location.hash = ''; cells.forEach(paint); });
   dlg.addEventListener('click', e => { if (e.target === dlg && (e.offsetX < 0 || e.offsetY < 0 || e.offsetX > dlg.clientWidth || e.offsetY > dlg.clientHeight)) dlg.close(); });
   dlg.addEventListener('keydown', e => { if (e.key === 'ArrowLeft') go(-1); if (e.key === 'ArrowRight') go(1); });
-  addEventListener('hashchange', show); show();
+  addEventListener('hashchange', show);
+  let saved; try { saved = localStorage.asset; } catch {}
+  M.listen(refresh, running); if (saved === 'gold') M.G.asset = 'gold'; pick(); refresh(); M.start(); show();
 }
 </script>
 </body>
