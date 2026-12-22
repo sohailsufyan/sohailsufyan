@@ -67,6 +67,9 @@
 //|           DCA (one-sided basket, any leg) runs until the latest   |
 //|           HP signal since the basket opened is against it, then   |
 //|           hedge; an HP signal its way turns DCA back on.          |
+//|           Faster unlock: step 1 on an M1 or M5 turn, step 2 on M5 |
+//|           (was M15); a fresh HP signal the other way banks the    |
+//|           whole winning side at once.                             |
 //|           candle -> entry on 50% pullback; failed breakout never |
 //|           gets DCA (hedge only); M1 pullback only in trend       |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
@@ -3315,6 +3318,14 @@ bool TrimWorstLoser(BasketState &st, int loseDir, double budget, double &realize
 }
 
 //--- Upgrade 4B: Manage Active 1:1 Freeze Lock, Smart Reversal Unwind & Re-Lock ---
+// v18.45 faster unlock: a fresh high-probability signal (last 5 min) against the winning side
+bool HpTurnAgainst(int winDir)
+{
+   datetime oppT  = (winDir > 0) ? gHpSigTimeS : gHpSigTimeB;
+   datetime sameT = (winDir > 0) ? gHpSigTimeB : gHpSigTimeS;
+   return (oppT > 0 && oppT > sameT && TimeCurrent() - oppT <= 300);
+}
+
 bool ManageFreezeLockAndUnwind(BasketState &st, const BasketInfo &b)
 {
    if(!InpUseFreezeLock || b.totalCount == 0) return false;
@@ -3337,10 +3348,10 @@ bool ManageFreezeLockAndUnwind(BasketState &st, const BasketInfo &b)
       // v18.32 staged unlock, step 2: bank the rest of the winning side once M15 confirms too
       if(GetUnwindStage(st) == 1 && (TimeCurrent() - gLastOrderFailTime) >= 10 && IsTradeExecutionAllowed())
       {
-         double e15 = CalcFastEma(PERIOD_M15, 21, 1), c15 = iClose(_Symbol, PERIOD_M15, 1);
+         // v18.45 faster: M5 close across EMA21 alone (was M15 + M5), or a fresh HP signal the other way
          double e5  = CalcFastEma(PERIOD_M5, 21, 1),  c5  = iClose(_Symbol, PERIOD_M5, 1);
-         bool go = (relockDir > 0) ? (e15 > 0.0 && c15 < e15 && e5 > 0.0 && c5 < e5)
-                                   : (e15 > 0.0 && c15 > e15 && e5 > 0.0 && c5 > e5);
+         bool go = (relockDir > 0) ? (e5 > 0.0 && c5 < e5) : (e5 > 0.0 && c5 > e5);
+         go = go || HpTurnAgainst(relockDir);
          if(go)
          {
             double booked2 = 0.0;
@@ -3356,7 +3367,7 @@ bool ManageFreezeLockAndUnwind(BasketState &st, const BasketInfo &b)
                return true;
             }
          }
-         st.statusText = "UNWIND 1/2 | WAIT M15 CONFIRM";
+         st.statusText = "UNWIND 1/2 | WAIT M5 CONFIRM";
       }
       return false;
    }
@@ -3405,12 +3416,20 @@ bool ManageFreezeLockAndUnwind(BasketState &st, const BasketInfo &b)
                        ? (e21M5 > 0.0 && c1 < e21M5 && c1 < o1)
                        : (e21M5 > 0.0 && c1 > e21M5 && c1 > o1);
 
+   // v18.45 faster: an M1 close across the M1 EMA21 (candle that way) also confirms; a fresh HP
+   // signal the other way confirms and banks the whole winning side at once
+   double e21M1 = CalcFastEma(PERIOD_M1, 21, 1);
+   double m1c = iClose(_Symbol, PERIOD_M1, 1), m1o = iOpen(_Symbol, PERIOD_M1, 1);
+   bool m1Turn = (winDir > 0) ? (e21M1 > 0.0 && m1c < e21M1 && m1c < m1o)
+                              : (e21M1 > 0.0 && m1c > e21M1 && m1c > m1o);
+   bool hpTurn = HpTurnAgainst(winDir);
+   revConfirmed = (revConfirmed || m1Turn || hpTurn);
    if(!revConfirmed) { st.statusText = "1:1 FROZEN | WIN +$" + DoubleToString(winPL, 1); return true; }
 
    // v18.32 staged unlock, step 1: bank only part of the winning side now; the rest waits
    // for an M15 confirmation (step 2). The relock guard covers both steps.
    double winLots = (winDir > 0) ? b.buyLots : b.sellLots;
-   double stage1Lots = winLots * UNWIND_STAGE1_FRAC;
+   double stage1Lots = hpTurn ? winLots : winLots * UNWIND_STAGE1_FRAC; // v18.45 HP turn: all at once
    if(stage1Lots < SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN)) stage1Lots = winLots; // too small to split
    double bookedSum = 0.0;
    double closedLots = CloseWinnerLots(st, winDir, stage1Lots, bookedSum);
