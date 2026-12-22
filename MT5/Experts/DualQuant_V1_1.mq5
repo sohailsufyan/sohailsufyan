@@ -58,6 +58,9 @@
 //|           Profit of closed baskets (50%) pays parked losers (pair |
 //|           close keeps the lock even); account loss >= 25% -> a    |
 //|           losing basket locks 1:1 instead of adding legs.         |
+//|           High probability: lot x and extra legs are inputs; the  |
+//|           HP trade adds legs in profit, no partials, loose trail  |
+//|           until a confirmed flip.                                 |
 //|           candle -> entry on 50% pullback; failed breakout never |
 //|           gets DCA (hedge only); M1 pullback only in trend       |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
@@ -383,7 +386,11 @@ const int    InpNewsContWinMin    = 90;    // NEWS_CONT window after the release
 const double InpNewsSpikeAtr      = 1.5;   // News spike: first 15 min move >= this x ATR(M15)
 
 const int    InpHighProbMinSetups  = 3;    // High probability = this many setups agree on one direction
-const double InpHighProbLotMult    = 5.0;  // High probability lot = base lot x this (1 = off)
+input double InpHighProbLotMult    = 5.0;  // High probability: lot = base lot x this (1 = off)
+input int    InpHighProbLegs       = 3;    // High probability: extra legs added while the trade runs in profit (0 = off)
+const double HP_ADD_LOT_FRAC       = 0.50; // v18.45: each extra leg = half the high-probability lot
+const double HP_ADD_STEP_ATR       = 0.50; // next leg only after a fresh 0.5 ATR extension (scalp ATR M5, swing ATR M15)
+const double HP_ADD_CUSHION_ATR    = 1.00; // after the add the basket average stays >= 1 ATR in profit
 const bool   InpHighProbNoOpp      = true; // High probability only when no setup points the other way
 const bool   InpLrnSession         = true; // Learn each setup's win rate per session (Asia / London / NY)
 const bool   InpLrnRegime          = true; // Learn each setup's win rate per regime (trend / range)
@@ -1226,6 +1233,20 @@ int MagicSlot(ulong mg, bool &isSc)
    if(mg >= InpMagicSwing && ((mg - InpMagicSwing) % 2) == 0 && (mg - InpMagicSwing) / 2 < (ulong)SLOT_MAX)
    { isSc = false; return (int)((mg - InpMagicSwing) / 2); }
    return -1;
+}
+
+// v18.45: lots of high-probability extra legs open in this basket (comment "_HPADD_")
+double HpAddLots(ulong magic)
+{
+   double lots = 0.0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != magic) continue;
+      if(StringFind(PositionGetString(POSITION_COMMENT), "_HPADD_") >= 0) lots += PositionGetDouble(POSITION_VOLUME);
+   }
+   return lots;
 }
 
 int SlotParkedCount()
@@ -4071,6 +4092,7 @@ bool TryPromoHandover(BasketState &st, const BasketInfo &b)
    if(gTradingPaused || FriEntryBlock() || !IsTradeExecutionAllowed() || !IsSpreadAcceptable()) return false;
    int    dir  = (b.buyLots > 0.0) ? 1 : -1;
    double lots = (dir > 0) ? b.buyLots : b.sellLots;
+   bool promoHp = gScHp; // v18.45: an HP scalp handed to swing keeps the HP exit
    if(!SideAllowed(dir) || MxBlocksEntry(dir)) return false;
    if(b.netPL < MathMax(InpScalpMinProfitUsd * 1.6, 2.0 * SlipCushionUsd(lots))) return false;
    BasketInfo sw;
@@ -4110,7 +4132,7 @@ bool TryPromoHandover(BasketState &st, const BasketInfo &b)
    if(sw.totalCount == 0)
    {
       gSwing.entryTag      = "PR_" + tag;
-      gSwHp                = false;
+      gSwHp                = promoHp;
       LrnMarkEntry(false, "PR_" + tag, dir, false);
       gSwing.lastEntryTime = TimeCurrent();
       gSwingPeakPx         = 0.0;
@@ -4192,7 +4214,8 @@ void ManageUnlimitedTrendExit(BasketState &st)
 
    // Safe Trend Pyramiding on Strong Runners
    bool actAsSwing = (!st.isScalp || st.promotedToSwing);
-   if(InpUseTrendPyramiding && actAsSwing && !(!st.isScalp && gSwingStrong) && b.totalCount <= InpMaxPyramidAdds &&
+   bool isHp = st.isScalp ? gScHp : gSwHp; // v18.45 high-probability basket
+   if(InpUseTrendPyramiding && !isHp && actAsSwing && !(!st.isScalp && gSwingStrong) && b.totalCount <= InpMaxPyramidAdds &&
       b.netPL >= (InpSwingMinProfitUsd * 1.8) && (TimeCurrent() - st.lastPyramidTime) >= InpPyrWaitSec &&
       (TimeCurrent() - gLastOrderFailTime) >= 10)
    {
@@ -4223,7 +4246,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
    }
 
    // v18.37 Strong runner pyramiding: add on a fresh extension, keep a 1 ATR profit cushion
-   if(InpUseTrendPyramiding && !st.isScalp && gSwingStrong && (b.buyLots <= 0.0 || b.sellLots <= 0.0) &&
+   if(InpUseTrendPyramiding && !isHp && !st.isScalp && gSwingStrong && (b.buyLots <= 0.0 || b.sellLots <= 0.0) &&
       b.totalCount < 1 + SW_PYR_MAX && b.netPL > 0.0 && (TimeCurrent() - st.lastPyramidTime) >= InpRunPyrWaitSec &&
       (TimeCurrent() - gLastOrderFailTime) >= 10 &&
       !gTradingPaused && !gDayProfitLocked && !FriEntryBlock() && IsTradeExecutionAllowed() && IsSpreadAcceptable())
@@ -4263,6 +4286,48 @@ void ManageUnlimitedTrendExit(BasketState &st)
       }
    }
 
+   // v18.45 HIGH PROBABILITY EXTRA LEGS: while the HP trade extends in profit, add up to
+   // InpHighProbLegs legs (each half the HP lot), only on a fresh extension and only while the
+   // whole basket stays >= 1 ATR in profit after the add. Squeezes the move, 1 minute or 5.
+   if(isHp && InpHighProbLegs > 0 && (b.buyLots <= 0.0 || b.sellLots <= 0.0) && b.netPL > 0.0 &&
+      (TimeCurrent() - gLastOrderFailTime) >= 10 && !gTradingPaused && !gDayProfitLocked && IsTradeExecutionAllowed())
+   {
+      int    hd     = (b.buyLots > 0.0) ? 1 : -1;
+      double addLot = NormalizeLot(CalcBaseLot(st.isScalp) * InpHighProbLotMult * HP_ADD_LOT_FRAC, false);
+      double done   = HpAddLots(st.magic);
+      int    adds   = (addLot > 0.0) ? (int)MathRound(done / addLot) : 0;
+      double hAtr   = st.isScalp ? CalcFastAtr(PERIOD_M5, 14) : GetAtrM15();
+      double hPx    = (hd > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      double hRef   = (hd > 0) ? b.lastBuyPx : b.lastSellPx;
+      bool   hStep  = (hAtr > 0.0 && hRef > 0.0 &&
+                       ((hd > 0 && hPx >= hRef + HP_ADD_STEP_ATR * hAtr) || (hd < 0 && hPx <= hRef - HP_ADD_STEP_ATR * hAtr)));
+      if(adds < InpHighProbLegs && addLot > 0.0 && hStep && SideAllowed(hd))
+      {
+         double curLots = (hd > 0) ? b.buyLots : b.sellLots;
+         double avgPx   = (hd > 0) ? b.avgBuyPrice : b.avgSellPrice;
+         double newAvg  = (avgPx * curLots + hPx * addLot) / (curLots + addLot);
+         bool   cushion = ((hd > 0 && hPx - newAvg >= HP_ADD_CUSHION_ATR * hAtr) ||
+                           (hd < 0 && newAvg - hPx >= HP_ADD_CUSHION_ATR * hAtr));
+         ENUM_ORDER_TYPE hType = (hd > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+         if(cushion && HasEnoughMargin(hType, MathMin(addLot, MaxOrdLot())) && CanAddExposure(st.magic, addLot))
+         {
+            trade.SetExpertMagicNumber(st.magic);
+            SetAutoFilling(_Symbol);
+            double got = SendSplitMarket(hd, addLot, st.tag + "_HPADD_" + (hd > 0 ? "B" : "S"));
+            if(got > 0.0)
+            {
+               gBasketCacheValid  = false;
+               st.lastPyramidTime = TimeCurrent();
+               st.statusText      = "HP LEG +" + IntegerToString(adds + 1) + "/" + IntegerToString(InpHighProbLegs) + " " + DoubleToString(got, 2) + "L";
+               gStatusText        = "[" + st.tag + "] " + st.statusText;
+               DrawSignalArrow("HPADD", hd, hPx);
+               return;
+            }
+            gLastOrderFailTime = TimeCurrent();
+         }
+      }
+   }
+
    // Arm & Trail Unlimited Profit Runner (No Fixed TP / Profit-Only Tight SL on Trend Flip)
    // v18.26: arm level = ATR move on the open (net) lots; the $ input is the minimum.
    double minArm = actAsSwing ? InpSwingMinProfitUsd : InpScalpMinProfitUsd;
@@ -4285,7 +4350,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
    // v18.43 LIQUIDITY PARTIAL: once per basket, book part of the runner at the next liquidity level
    // (PDH/PDL, PWH/PWL, day high/low, Asia, H4/D1 swing). Profitable legs only.
    bool liqDone = st.isScalp ? gScLiqDone : gSwLiqDone;
-   if(InpLiqPartial && InpUseTrendRoom && !liqDone && oneSided && b.netPL > 0.0 &&
+   if(InpLiqPartial && InpUseTrendRoom && !liqDone && !isHp && oneSided && b.netPL > 0.0 &&
       !(InpTrendNoPartial && BasketRiding(st, (b.buyLots > 0.0) ? 1 : -1))) // v18.43: trend running -> no partial
    {
       int    ld    = (b.buyLots > 0.0) ? 1 : -1;
@@ -4338,7 +4403,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
       // v18.39 RUNNER PARTIAL PROFIT: once per basket, book InpRunnerPartialPct of the lots
       // (profitable legs only) when price is InpRunnerPartialAtr x ATR beyond the average.
       bool partDone = st.isScalp ? gScPartDone : gSwPartDone;
-      if(InpRunnerPartialPct > 0.0 && !partDone && oneSided && b.netPL > 0.0 &&
+      if(InpRunnerPartialPct > 0.0 && !partDone && !isHp && oneSided && b.netPL > 0.0 &&
          !(RoomAtr((b.buyLots > 0.0) ? 1 : -1) > InpRoomWideAtr) && // v18.43: wide room -> let it run to the target
          !(InpTrendNoPartial && BasketRiding(st, (b.buyLots > 0.0) ? 1 : -1)))  // v18.43: trend running -> no partial
       {
@@ -4425,6 +4490,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
                         (domDir < 0 && st.peakKalmanSell > 0.0 && gKalmanPrice > st.peakKalmanSell + rideBuf);
       bool wickFlip   = (gWickConsensusDir != 0 && gWickConsensusDir != domDir);
       bool ridingNow  = BasketRiding(st, domDir); // v18.43 latched
+      if(isHp && oneSided) ridingNow = true;      // v18.45: HP trade rides loose until a confirmed flip
       // v18.43: while the trend runs, only a confirmed flip tightens (Kalman flip + M15 closed against EMA21)
       bool trendFlipped = (ridingNow && InpTrendConfirmFlip) ? (kalmanFlip && gMtfEmaDir[3] == -domDir) : (kalmanFlip || wickFlip);
       if(trendFlipped) RideClear(st);
@@ -6092,7 +6158,7 @@ void UpdatePanel(bool force = false)
                "SMC H1:" + h1s + " M15:" + m15s + " | Rev B" + IntegerToString(gSmcScoreB) + "/4 S" + IntegerToString(gSmcScoreS) +
                "/4 | B[" + gSmcListB + "] S[" + gSmcListS + "]", C'200,160,255', 8);
    CreateLabel(gPrefix + "L13", x + 10, y + 248,
-               "HP>=" + IntegerToString(InpHighProbMinSetups) + " x" + DoubleToString(InpHighProbLotMult, 1) +
+               "HP>=" + IntegerToString(InpHighProbMinSetups) + " x" + DoubleToString(InpHighProbLotMult, 1) + " +" + IntegerToString(InpHighProbLegs) + "L" +
                " | Trail SC " + DoubleToString(LrnTrailRetracePct(true), 0) + "% SW " + DoubleToString(LrnTrailRetracePct(false), 0) +
                "% TR " + DoubleToString(TrendTrailPct(), 0) + "%" +
                (gDayProfitLocked ? " | DAY LOCK" : "") + " | " + gHpText, C'180,230,200', 8);
@@ -7838,7 +7904,7 @@ int OnInit()
       InpSmcObMaxAge < 1 || InpSmcFvgMinAtr < 0.0 || InpSmcMaxPerSession < 0 || InpKillzoneMin < 15 ||
       InpOrbWindowMin < 30 || InpOrbBodyAtr <= 0.0 || InpOteMinLegAtr <= 0.0 || InpEqTolAtr <= 0.0 ||
       InpNewsContWinMin <= MX_NEWS_AFTER_MIN || InpNewsSpikeAtr <= 0.0 || InpHighProbMinSetups < 2 ||
-      InpHighProbLotMult < 1.0 || InpLrnMinTrades < 1 || InpTrailTuneMin <= 0.0 || InpTrailTuneMax >= 100.0 ||
+      InpHighProbLotMult < 1.0 || InpHighProbLegs < 0 || InpLrnMinTrades < 1 || InpTrailTuneMin <= 0.0 || InpTrailTuneMax >= 100.0 ||
       InpTrailTuneMin >= InpTrailTuneMax || InpDailyProfitLockPct < 0.0)
    {
       Print("INIT FAILED: an SMC pack / learning input (groups 16-17) is out of range. Check the journal values.");

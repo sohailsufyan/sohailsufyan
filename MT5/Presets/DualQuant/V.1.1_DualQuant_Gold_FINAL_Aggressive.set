@@ -1,4 +1,4 @@
-; V.1.1 Dual Quant (DualQuant_V1_1.mq5) - XAUUSD - FINAL Aggressive: the 10 main inputs only, everything else is built in
+; V.1.1 Dual Quant (DualQuant_V1_1.mq5) - XAUUSD - FINAL Aggressive: the 12 main inputs only, everything else is built in
 ; Load on a XAUUSD chart. Base lot 10 (high probability 5x = 50 lot); new trades never stop (hedged/locked baskets are parked) - watch manually
 InpTradeMode=0
 InpScalpBaseLot=10.0
@@ -10,3 +10,5 @@ InpProfitRetracePct=35.0
 InpMartiMaxMult=2.0
 InpFreezeTriggerLegs=6
 InpTrendTrailPct=50.0
+InpHighProbLotMult=5.0
+InpHighProbLegs=3
