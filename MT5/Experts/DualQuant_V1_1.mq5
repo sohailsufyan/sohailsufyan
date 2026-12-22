@@ -390,7 +390,6 @@ input double InpHighProbLotMult    = 5.0;  // High probability: lot = base lot x
 input int    InpHighProbLegs       = 3;    // High probability: extra legs added while the trade runs in profit (0 = off)
 const double HP_ADD_LOT_FRAC       = 0.50; // v18.45: each extra leg = half the high-probability lot
 const double HP_ADD_STEP_ATR       = 0.50; // next leg only after a fresh 0.5 ATR extension (scalp ATR M5, swing ATR M15)
-const double HP_ADD_CUSHION_ATR    = 1.00; // after the add the basket average stays >= 1 ATR in profit
 const bool   InpHighProbNoOpp      = true; // High probability only when no setup points the other way
 const bool   InpLrnSession         = true; // Learn each setup's win rate per session (Asia / London / NY)
 const bool   InpLrnRegime          = true; // Learn each setup's win rate per regime (trend / range)
@@ -4287,8 +4286,8 @@ void ManageUnlimitedTrendExit(BasketState &st)
    }
 
    // v18.45 HIGH PROBABILITY EXTRA LEGS: while the HP trade extends in profit, add up to
-   // InpHighProbLegs legs (each half the HP lot), only on a fresh extension and only while the
-   // whole basket stays >= 1 ATR in profit after the add. Squeezes the move, 1 minute or 5.
+   // InpHighProbLegs legs (each half the HP lot), each on a fresh 0.5 ATR extension beyond the
+   // newest leg (no profit-cushion rule). Squeezes the move, 1 minute or 5.
    if(isHp && InpHighProbLegs > 0 && (b.buyLots <= 0.0 || b.sellLots <= 0.0) && b.netPL > 0.0 &&
       (TimeCurrent() - gLastOrderFailTime) >= 10 && !gTradingPaused && !gDayProfitLocked && IsTradeExecutionAllowed())
    {
@@ -4303,13 +4302,8 @@ void ManageUnlimitedTrendExit(BasketState &st)
                        ((hd > 0 && hPx >= hRef + HP_ADD_STEP_ATR * hAtr) || (hd < 0 && hPx <= hRef - HP_ADD_STEP_ATR * hAtr)));
       if(adds < InpHighProbLegs && addLot > 0.0 && hStep && SideAllowed(hd))
       {
-         double curLots = (hd > 0) ? b.buyLots : b.sellLots;
-         double avgPx   = (hd > 0) ? b.avgBuyPrice : b.avgSellPrice;
-         double newAvg  = (avgPx * curLots + hPx * addLot) / (curLots + addLot);
-         bool   cushion = ((hd > 0 && hPx - newAvg >= HP_ADD_CUSHION_ATR * hAtr) ||
-                           (hd < 0 && newAvg - hPx >= HP_ADD_CUSHION_ATR * hAtr));
          ENUM_ORDER_TYPE hType = (hd > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
-         if(cushion && HasEnoughMargin(hType, MathMin(addLot, MaxOrdLot())) && CanAddExposure(st.magic, addLot))
+         if(HasEnoughMargin(hType, MathMin(addLot, MaxOrdLot())) && CanAddExposure(st.magic, addLot))
          {
             trade.SetExpertMagicNumber(st.magic);
             SetAutoFilling(_Symbol);
