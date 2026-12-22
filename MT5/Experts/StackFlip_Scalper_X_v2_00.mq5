@@ -922,7 +922,13 @@ void ManageBasket(double pnl, double avg, bool newBar, double close1)
 void TryEntry()
 {
    datetime bar = iTime(_Symbol, TF_ENTRY, 0);
-   if(g_SigBar != bar || g_Sig == 0) return;
+   if(g_SigBar != bar || g_Sig == 0)
+   {
+      if(g_Trend > 0)      g_Status = "SCANNING: trend UP, waiting for a BUY setup";
+      else if(g_Trend < 0) g_Status = "SCANNING: trend DOWN, waiting for a SELL setup";
+      else                 g_Status = "SCANNING: no clear trend (M5/M15/M1 mixed)";
+      return;
+   }
    if(g_Sig == g_BlockDir && g_BlockBar == bar) { g_Status = "WAIT: NEXT BAR (after loss)"; return; }
    if(g_EntryTryBar != bar) { g_EntryTryBar = bar; g_EntryTries = 0; }
    if(g_EntryTries >= ENTRY_TRIES) return;
