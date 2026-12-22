@@ -62,7 +62,8 @@
 //|           HP trade adds legs on 0.5 ATR steps, no partials; exit  |
 //|           = price trail 2 ATR (3 in a trend, 1 after a confirmed  |
 //|           flip), profit only. HP signal adds the HP lot to a      |
-//|           same-side basket in profit.                             |
+//|           same-side basket in profit; with a losing, hedged or    |
+//|           opposite basket the HP trade opens in a new slot.       |
 //|           candle -> entry on 50% pullback; failed breakout never |
 //|           gets DCA (hedge only); M1 pullback only in trend       |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
@@ -777,6 +778,7 @@ void   RecordTagOutcome(string tag, double netPL);
 void   UpdateTopSetupLabel();
 void   UpdatePanel(bool force = false);
 string SlotSummary(); // v18.45
+bool   SlotParkNow(bool sc, string why); // v18.45
 void   SaveSlotBankGV(); // v18.45
 void   DrawSignalArrow(string tag, int dir, double price);
 double CalcFastAtr(ENUM_TIMEFRAMES tf, int period);
@@ -5637,6 +5639,19 @@ bool HpAddBasketOk(const BasketState &st, const BasketInfo &b)
    return (b.netPL > 0.0);
 }
 
+// v18.45: may an HP signal park the open basket and open in a new slot?
+// Yes when the basket is hedged / locked / unwinding, against the signal, or on the same side in loss.
+// No for a same-side HP basket (its legs / recovery run it) or a same-side basket in profit (HP add).
+bool HpNewSlotOk(const BasketState &st, const BasketInfo &b, int dir)
+{
+   if(InpHighProbLotMult <= 1.0 || b.totalCount <= 0) return false;
+   bool oneSd = (b.buyLots <= 0.0 || b.sellLots <= 0.0);
+   if(!oneSd || IsBasketFreezeLocked(st) || GetBasketRelockPrice(st) > 0.0 || GetUnwindStage(st) > 0) return true;
+   if(dir != ((b.buyLots > 0.0) ? 1 : -1)) return true;
+   if(st.isScalp ? gScHp : gSwHp) return false;
+   return (b.netPL <= 0.0);
+}
+
 // Sends the HP add; false = not sent for margin (the caller may still try the base-lot signal add).
 // The basket must stay in profit after the add: its profit has to cover the new lot's spread.
 bool SendHpAdd(BasketState &st, const BasketInfo &b, int dir, string tag, double lot, int setups)
@@ -5676,7 +5691,8 @@ void ExecuteScalpEntry()
    bool addMode  = (b.totalCount > 0);                // v18.43 signal add
    bool sigAddOk = addMode && SigAddBasketOk(gScalp, b);
    bool hpAddOk  = addMode && HpAddBasketOk(gScalp, b);  // v18.45 HP signal: add the HP lot to a same-side basket in profit
-   if(addMode && !sigAddOk && !hpAddOk) return;
+   bool hpSlotOk = addMode && InpHighProbLotMult > 1.0; // v18.45 HP signal may park this basket and open in a new slot
+   if(addMode && !sigAddOk && !hpAddOk && !hpSlotOk) return;
    if(!addMode && (TimeCurrent() - gScalp.lastCloseTime) < ScalpWaitSec()) return; // v18.43: bias / session wait
    if(InpScalpOnePerM1 && gScalp.lastEntryTime >= iTime(_Symbol, PERIOD_M1, 0)) return; // v18.30, now optional
    if(!InpNoEntryBlocks && gHmmState == HMM_PANIC) { NoteBlock("HMM PANIC"); return; }
@@ -5768,7 +5784,7 @@ void ExecuteScalpEntry()
    int dir = 0;
    if(vB > vS) dir = 1;
    else if(vS > vB) dir = -1;
-   else if(vB > 0) { gScalp.statusText = "SETUPS CONFLICT " + IntegerToString(vB) + "/" + IntegerToString(vS); NoteBlock("SETUPS CONFLICT"); return; }
+   else if(vB > 0) { if(!addMode) gScalp.statusText = "SETUPS CONFLICT " + IntegerToString(vB) + "/" + IntegerToString(vS); NoteBlock("SETUPS CONFLICT"); return; }
    if(dir == 0) return;
    string tag = (dir > 0) ? tB : tS;
    if(tag == "") return;
@@ -5826,11 +5842,21 @@ void ExecuteScalpEntry()
 
    if(addMode) // v18.43 signal add: same side only, base lot (no 5x)
    {
-      if(dir != ((b.buyLots > 0.0) ? 1 : -1)) return;
-      if(hp && hpAddOk && SendHpAdd(gScalp, b, dir, tag, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * InpHighProbLotMult * SesLotMult() * EqgLotMult()), hpCount)) return; // v18.45
-      if(!sigAddOk) return;
-      SendSignalAdd(gScalp, b, dir, tag, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * SesLotMult() * EqgLotMult()));
-      return;
+      bool oneSd = (b.buyLots <= 0.0 || b.sellLots <= 0.0);
+      if(oneSd && dir == ((b.buyLots > 0.0) ? 1 : -1))
+      {
+         if(hp && hpAddOk && SendHpAdd(gScalp, b, dir, tag, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * InpHighProbLotMult * SesLotMult() * EqgLotMult()), hpCount)) return; // v18.45
+         if(sigAddOk) { SendSignalAdd(gScalp, b, dir, tag, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * SesLotMult() * EqgLotMult())); return; }
+      }
+      // v18.45: HP signal against the basket, or with a losing / hedged basket -> park it (full management
+      // goes on), the HP trade opens in a new slot. A same-side HP basket is left alone (no 5x stacking).
+      if(!hp || !HpNewSlotOk(gScalp, b, dir)) return;
+      ENUM_ORDER_TYPE nType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+      if(!SideAllowed(dir)) { NoteBlock("SIDE OFF (" + SideName() + ")"); return; }
+      if(!HasEnoughMargin(nType, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * InpHighProbLotMult * SesLotMult() * EqgLotMult()))) { NoteBlock("SCALP HP NEW SLOT: MARGIN"); return; }
+      if(!SlotParkNow(true, "HP " + (dir > 0 ? "BUY" : "SELL") + " signal")) { NoteBlock("SCALP HP: NO FREE SLOT"); return; }
+      GetBasketInfo(gScalp.magic, b);
+      addMode = false; // the fresh HP entry below goes into the new slot
    }
    double baseLot = CalcBaseLot(true);
    double lot = ScaleLot(baseLot, LrnLotFactor(tag, dir) * (hp ? InpHighProbLotMult : 1.0) * SesLotMult() * EqgLotMult()); // v18.42, v18.43
@@ -5894,7 +5920,8 @@ void ExecuteSwingEntry()
    bool addMode  = (b.totalCount > 0);                // v18.43 signal add
    bool sigAddOk = addMode && SigAddBasketOk(gSwing, b);
    bool hpAddOk  = addMode && HpAddBasketOk(gSwing, b);  // v18.45 HP signal: add the HP lot to a same-side basket in profit
-   if(addMode && !sigAddOk && !hpAddOk) return;
+   bool hpSlotOk = addMode && InpHighProbLotMult > 1.0; // v18.45 HP signal may park this basket and open in a new slot
+   if(addMode && !sigAddOk && !hpAddOk && !hpSlotOk) return;
    if(!addMode && InpSwingWaitSec > 0 && (TimeCurrent() - gSwing.lastCloseTime) < InpSwingWaitSec) return; // v18.43: 0 = no wait
    if(InpSwingOnePerM15 && gSwing.lastEntryTime >= iTime(_Symbol, PERIOD_M15, 0)) return;     // v18.30, now optional
    if(!InpNoEntryBlocks && gHmmState == HMM_PANIC) { NoteBlock("HMM PANIC"); return; }
@@ -5932,7 +5959,7 @@ void ExecuteSwingEntry()
    int dir = 0;
    if(vB > vS) dir = 1;
    else if(vS > vB) dir = -1;
-   else if(vB > 0) { gSwing.statusText = "SETUPS CONFLICT " + IntegerToString(vB) + "/" + IntegerToString(vS); NoteBlock("SETUPS CONFLICT"); return; }
+   else if(vB > 0) { if(!addMode) gSwing.statusText = "SETUPS CONFLICT " + IntegerToString(vB) + "/" + IntegerToString(vS); NoteBlock("SETUPS CONFLICT"); return; }
    if(dir == 0)
    {
       if(MathMax(gLastBayesBuy, gLastBayesSell) >= InpSwingBayesThreshold - 0.10) NoteBlock("SWING SCORE LOW");
@@ -5955,11 +5982,21 @@ void ExecuteSwingEntry()
 
    if(addMode) // v18.43 signal add: same side only, base lot (no 5x)
    {
-      if(dir != ((b.buyLots > 0.0) ? 1 : -1)) return;
-      if(hp && hpAddOk && SendHpAdd(gSwing, b, dir, tag, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * InpHighProbLotMult * EqgLotMult()), hpCount)) return; // v18.45
-      if(!sigAddOk) return;
-      SendSignalAdd(gSwing, b, dir, tag, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * EqgLotMult()));
-      return;
+      bool oneSd = (b.buyLots <= 0.0 || b.sellLots <= 0.0);
+      if(oneSd && dir == ((b.buyLots > 0.0) ? 1 : -1))
+      {
+         if(hp && hpAddOk && SendHpAdd(gSwing, b, dir, tag, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * InpHighProbLotMult * EqgLotMult()), hpCount)) return; // v18.45
+         if(sigAddOk) { SendSignalAdd(gSwing, b, dir, tag, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * EqgLotMult())); return; }
+      }
+      // v18.45: HP signal against the basket, or with a losing / hedged basket -> park it (full management
+      // goes on), the HP trade opens in a new slot. A same-side HP basket is left alone (no 5x stacking).
+      if(!hp || !HpNewSlotOk(gSwing, b, dir)) return;
+      ENUM_ORDER_TYPE nType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+      if(!SideAllowed(dir)) { NoteBlock("SIDE OFF (" + SideName() + ")"); return; }
+      if(!HasEnoughMargin(nType, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * InpHighProbLotMult * EqgLotMult()))) { NoteBlock("SWING HP NEW SLOT: MARGIN"); return; }
+      if(!SlotParkNow(false, "HP " + (dir > 0 ? "BUY" : "SELL") + " signal")) { NoteBlock("SWING HP: NO FREE SLOT"); return; }
+      GetBasketInfo(gSwing.magic, b);
+      addMode = false; // the fresh HP entry below goes into the new slot
    }
    double baseLot = CalcBaseLot(false);
    double lot = ScaleLot(baseLot, LrnLotFactor(tag, dir) * (hp ? InpHighProbLotMult : 1.0) * EqgLotMult()); // v18.42, v18.43
@@ -7810,7 +7847,13 @@ void SlotParkIfBusy(bool sc)
    if(sc) busy = busy || IsBasketFreezeLocked(gScalp) || GetUnwindStage(gScalp) > 0;
    else   busy = busy || IsBasketFreezeLocked(gSwing) || GetUnwindStage(gSwing) > 0;
    if(!busy) return;
+   SlotParkNow(sc, "hedged/locked");
+}
 
+// parks the engine's active basket (it keeps its full management); new trades use a free slot
+bool SlotParkNow(bool sc, string why)
+{
+   int act = sc ? gScAct : gSwAct;
    int nk = -1;
    for(int k = 0; k < SLOT_MAX && nk < 0; k++)
    {
@@ -7820,7 +7863,7 @@ void SlotParkIfBusy(bool sc)
       GetBasketInfo(SlotMagic(sc, k), fb);
       if(fb.totalCount == 0) nk = k;
    }
-   if(nk < 0) return; // every slot busy: this basket stays, new trades wait
+   if(nk < 0) return false; // every slot busy: this basket stays, new trades wait
 
    SlotCtx fresh;
    CtxClear(fresh, sc, nk);
@@ -7851,7 +7894,8 @@ void SlotParkIfBusy(bool sc)
    SaveCoreStateGV();
    SaveAdvHedgeStateGV();
    if(sc) SaveTrailPeakGV(gScalp); else SaveTrailPeakGV(gSwing);
-   Print("[", SlotTag(sc, act), "] hedged/locked basket parked; new ", (sc ? "scalp" : "swing"), " trades use ", SlotTag(sc, nk));
+   Print("[", SlotTag(sc, act), "] ", why, ": basket parked; new ", (sc ? "scalp" : "swing"), " trades use ", SlotTag(sc, nk));
+   return true;
 }
 
 // panel: parked baskets per engine
