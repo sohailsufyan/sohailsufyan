@@ -164,9 +164,9 @@ input group "=== 2. LOTS ==="
 input double             InpScalpBaseLot         = 0.01  ; // Scalp Base Lot (0 = Auto Risk)
 input double             InpSwingBaseLot         = 0.01  ; // Swing Base Lot (0 = Auto Risk)
 input double             InpAutoRiskPct          = 0.50  ; // Auto Lot Risk % (when BaseLot = 0)
-input double             InpMaxSingleLot         = 0.0   ; // Hard Max Lot Per Order (0 = no EA cap: broker max per order, bigger lots split)
-input double             InpMaxBasketLots        = 0.0   ; // Gross-lot cap per engine basket (0 = unlimited)
-input double             InpMaxCombinedLots      = 0.0   ; // Gross-lot cap for both EA engines on this symbol (0 = unlimited)
+const double             InpMaxSingleLot         = 0.0   ; // FIXED (hidden): Hard Max Lot Per Order (0 = no EA cap: broker max per order, bigger lots split)
+const double             InpMaxBasketLots        = 0.0   ; // FIXED (hidden): Gross-lot cap per engine basket (0 = unlimited)
+const double             InpMaxCombinedLots      = 0.0   ; // FIXED (hidden): Gross-lot cap for both EA engines on this symbol (0 = unlimited)
 input bool               InpCompoundLots         = true  ; // Compounding: fixed base lot grows/shrinks with balance
 input double             InpCompoundMaxX         = 3.0   ; // Compounding: max lot multiple (min is 0.5x)
 input double             InpCompoundStartBal     = 0.0   ; // Compounding: start balance (0 = balance at first run)
@@ -177,9 +177,9 @@ input double             InpSwingMinProfitUsd    = 12.0  ; // Swing MIN Profit (
 input double             InpProfitRetracePct     = 32.0  ; // Trail Retrace % from Peak Profit
 input double             InpRunnerPartialPct     = 30.0  ; // Runner partial: book this % of lots once (0 = off, profit only)
 input double             InpRunnerPartialAtr     = 2.0   ; // Runner partial at this x ATR from average (swing M15, scalp M5)
-input bool               InpTagAutoOff           = true  ; // Switch off a weak setup (1 probe trade per day)
-input int                InpTagOffMinTrades      = 30    ; // Weak setup: min trades before judging
-input double             InpTagOffWinPct         = 35.0  ; // Weak setup: win rate % below this = off
+const bool               InpTagAutoOff           = true  ; // FIXED (hidden): Switch off a weak setup (1 probe trade per day)
+const int                InpTagOffMinTrades      = 30    ; // FIXED (hidden): Weak setup: min trades before judging
+const double             InpTagOffWinPct         = 35.0  ; // FIXED (hidden): Weak setup: win rate % below this = off
 
 input group "=== 4. RECOVERY (DCA / HEDGE) ==="
 input ENUM_RECOVERY_MODE InpRecMode              = REC_HYBRID_DCA_HEDGE; // Recovery Mode
@@ -190,16 +190,16 @@ input bool               InpUseSmartMarti        = true  ; // Smart Martingale: 
 input double             InpMartiMinMult         = 1.10  ; // Smart Martingale: multiplier on a weak setup
 input double             InpMartiMaxMult         = 1.80  ; // Smart Martingale: multiplier on a strong setup
 input int                InpMartiSlowAfterLegs   = 4     ; // Smart Martingale: halve the extra size from this leg on
-input double             InpMartiMaxLegX         = 0.0   ; // Smart Martingale: max one DCA leg = base lot x this (0 = no cap)
+const double             InpMartiMaxLegX         = 0.0   ; // FIXED (hidden): Smart Martingale: max one DCA leg = base lot x this (0 = no cap)
 input int                InpMaxDcaCount          = 0     ; // Max legs per basket (0 = unlimited)
 input bool               InpUseFreezeLock        = true  ; // Emergency 1:1 Freeze Lock + Unwind
 input int                InpFreezeTriggerLegs    = 4     ; // Trigger 1:1 Freeze at N Open Legs
 
 input group "=== 5. DRAWDOWN % ==="
-input double             InpMaxDailyDDPct        = 0.0   ; // Daily drawdown halt % (0 = off)
-input double             InpMaxPeakDDPct         = 0.0   ; // Peak-equity drawdown halt % (0 = off)
-input double             InpThrottleDDPct        = 4.0   ; // Drawdown % to Trigger Auto-Throttle
-input bool               InpPeakDDResetDaily     = true  ; // Reset peak equity at each new server day
+const double             InpMaxDailyDDPct        = 0.0   ; // FIXED (hidden): Daily drawdown halt % (0 = off)
+const double             InpMaxPeakDDPct         = 0.0   ; // FIXED (hidden): Peak-equity drawdown halt % (0 = off)
+const double             InpThrottleDDPct        = 4.0   ; // FIXED (hidden): Drawdown % to Trigger Auto-Throttle
+const bool               InpPeakDDResetDaily     = true  ; // FIXED (hidden): Reset peak equity at each new server day
 input bool               InpFridayCloseGuard     = true  ; // Friday Guard: no new entries/DCA late Friday (Gold/FX Only)
 input bool               InpFridayProfitClose    = false ; // Friday Guard also closes baskets in profit (off = trend trail only)
 input bool               InpStagnationExit       = false ; // Scalp stagnation profit exit in a range (off = trend trail only)
@@ -236,7 +236,7 @@ const string OF_HOST2         = "https://api.binance.com";
 input group "=== 8. NEWS ALERT TUNING ==="
 input int    MX_NEWS_BEFORE_MIN    = 15;     // blackout minutes before a high-impact event
 input int    MX_NEWS_AFTER_MIN     = 15;     // blackout minutes after
-input double MX_BIAS_BLOCK         = 0.50;   // block entries when bias against trade >= this
+const double MX_BIAS_BLOCK         = 0.50;   // FIXED (hidden): block entries when bias against trade >= this
 input bool   MX_POPUP_ALERTS       = true;   // MT5 alert window for big news
 input bool   MX_PUSH_ALERTS        = true;   // phone push (if MetaQuotes ID is set)
 const string MX_FAPI               = "https://fapi.binance.com";
@@ -250,8 +250,8 @@ input double ATR_RIDE_MULT_SCALP  = 0.30;  // Kalman flip buffer = 0.30 x ATR (s
 input double ATR_RIDE_MULT_SWING  = 0.45;  // Kalman flip buffer = 0.45 x ATR (swing)
 // v18.29 Scalp fixes
 input group "=== 10. SCALP FILTER TUNING ==="
-input int    SCALP_CUT_FLIP_COUNT   = 6;     // no scalp entry when >= this many of 10 TFs are against it
-input double SCALP_SPREAD_MAX_SHARE = 0.0;   // skip scalp if spread cost > this share of scalp min profit (0 = off)
+const int    SCALP_CUT_FLIP_COUNT   = 6;     // FIXED (hidden): no scalp entry when >= this many of 10 TFs are against it
+const double SCALP_SPREAD_MAX_SHARE = 0.0;   // FIXED (hidden): skip scalp if spread cost > this share of scalp min profit (0 = off)
 input double SCALP_PULL_MAX_ATR     = 1.20;  // M1 pullback: close must be within 1.2 x ATR(M1) of EMA21
 // v18.32 recovery upgrades
 input group "=== 11. DCA GRID / EXHAUSTION / UNLOCK ==="
@@ -325,7 +325,7 @@ input double             InpMathMaxMultCap       = 2.20  ; // Safety Max Multipl
 input bool               InpUseStructHedge       = true  ; // 3. Anti-Whipsaw Structure Hedge Filter
 input bool               InpUseChopZoneExpand    = true  ; // Dynamic Zone Expansion in Choppy Regime
 input double             InpChopZoneExpandMult   = 1.45  ; // Zone Width Expansion Mult in Chop
-input double             InpFreezeTriggerDDPct   = 0.0   ; // OR Trigger Freeze at Basket DD % Equity (0 = off, legs trigger only)
+const double             InpFreezeTriggerDDPct   = 0.0   ; // FIXED (hidden): OR Trigger Freeze at Basket DD % Equity (0 = off, legs trigger only)
 input double             InpUnwindMinProfitUsd   = 10.0  ; // Min Profit ($) on Win Side to Unwind
 input double             InpUnwindRelockAtrMult  = 0.85  ; // Protective Re-Lock Distance (x M15 ATR)
 input bool               InpUseCrossRescue       = false ; // 5. Scalp-to-Swing Cross-Rescue Bank
@@ -337,8 +337,8 @@ input bool               InpUseWickRangeTrend    = true  ; // Enable Wick Reject
 input double             InpMinWickRatioPct      = 38.0  ; // Min Dominant Wick % of Candle Range
 input double             InpMaxOppWickPct        = 28.0  ; // Max Opposite Wick % of Candle Range
 input bool               InpUseVolumeSuite       = true  ; // Enable CVD, Buy/Sell %, sPOC, nPOC, CMF/MFI
-input bool               InpUseTickTapeFilter    = true  ; // Enable Live 60-Tick Tape Pressure Filter
-input bool               InpVwapScalpFilter      = true  ; // Enable VWAP Alignment Filter for M1 Scalp
+const bool               InpUseTickTapeFilter    = true  ; // FIXED (hidden): Enable Live 60-Tick Tape Pressure Filter
+const bool               InpVwapScalpFilter      = true  ; // FIXED (hidden): Enable VWAP Alignment Filter for M1 Scalp
 input bool               InpUseDomOrderbook      = true  ; // Enable Broker L2 DOM Liquidity Walls
 input double             InpMinRvolThreshold     = 1.05  ; // Min Relative Volume (RVOL) Confirmation
 input bool               InpDrawPocLines         = true  ; // Draw Session POC & Prev Day nPOC Lines
@@ -351,7 +351,7 @@ input bool               InpUseTrendline3rd      = true  ; // Enable Trendline 3
 input bool               InpUseTrendlineBreak    = true  ; // Enable Trendline Breakout (TLB)
 input bool               InpUseAdaptiveWeights   = true  ; // Self-Learning Adaptive Tag Weight Pruning
 input double             InpMinFreeMarginPct     = 35.0  ; // Multi-Chart Free Margin Floor (%)
-input bool               InpUseEquityThrottle    = false ; // Auto-Throttle Lots & Grade-B on DD (default off)
+const bool               InpUseEquityThrottle    = false ; // FIXED (hidden): Auto-Throttle Lots & Grade-B on DD (default off)
 input int                InpFridayGuardHourUTC   = 20    ; // Friday Guard Start Hour (UTC)
 input bool               InpPersistStateGV       = true  ; // VPS Restart Self-Healing (GlobalVars)
 input double             InpPanicAtrRatio        = 1.80  ; // PANIC if ATR14(M15) > this x ATR100(M15)
@@ -378,7 +378,7 @@ input int    InpSmcFractal        = 2;     // Swing point = N bars on each side
 input int    InpSmcPoiBars        = 40;    // M15 bars searched for OB + FVG
 input int    InpSmcObMaxAge       = 40;    // M15 OB older than this many bars is stale
 input double InpSmcFvgMinAtr      = 0.05;  // Min FVG size x ATR
-input int    InpSmcMaxPerSession  = 2;     // Max trades per SMC setup per session (0 = no cap)
+const int    InpSmcMaxPerSession  = 2;     // FIXED (hidden): Max trades per SMC setup per session (0 = no cap)
 input int    InpKillzoneMin       = 180;   // Killzone length (min): from London open / from 1h before NY open
 input int    InpOrbWindowMin      = 180;   // ORB setup active this long after the open (min)
 input double InpOrbBodyAtr        = 1.3;   // ORB breakout M5 body >= this x ATR(M5)
@@ -394,20 +394,20 @@ input bool   InpHighProbNoOpp      = true; // High probability only when no setu
 input bool   InpLrnSession         = true; // Learn each setup's win rate per session (Asia / London / NY)
 input bool   InpLrnRegime          = true; // Learn each setup's win rate per regime (trend / range)
 input int    InpLrnMinTrades       = 15;   // Learning: min trades in that session/regime before judging
-input double InpLrnOffWinPct       = 35.0; // Learning: win rate % below this = setup off there
+const double InpLrnOffWinPct       = 35.0; // FIXED (hidden): Learning: win rate % below this = setup off there
 input double InpLrnHalfLotWinPct   = 45.0; // Learning: win rate % below this = half lot there
 input bool   InpTrailSelfTune      = true; // Trail self-tune: trail % adapts to what price did after exits
 input double InpTrailTuneMin       = 20.0; // Trail self-tune: min trail %
 input double InpTrailTuneMax       = 45.0; // Trail self-tune: max trail %
 input bool   InpSignalAddWinner    = true; // Same-side signal while the basket is protected in profit: add one leg (base lot, no 5x)
 input bool   InpPromoHandover      = true; // Promoted scalp: book it, same lots continue as a swing runner (scalp engine free again)
-input bool   InpNoEntryBlocks      = true; // No entry filters: only the setups / votes decide (false = old filters: panic, Friday, news/macro, MTF, VWAP, tape, flow, walls, RVOL, H1+H4, ADR, learning off, vs runner)
+const bool   InpNoEntryBlocks      = true; // FIXED (hidden): No entry filters: only the setups / votes decide (false = old filters: panic, Friday, news/macro, MTF, VWAP, tape, flow, walls, RVOL, H1+H4, ADR, learning off, vs runner)
 input double InpDailyProfitLockPct = 0.0;  // Day profit lock: no new entries after +X% trading profit today (0 = off, default)
 input double InpTesterGmtOffsetH   = 2.0;  // Strategy Tester only, FALLBACK: used only if auto-detect fails (winter GMT offset, hours)
 input bool   InpTesterUsDstShift   = true; // Strategy Tester only, FALLBACK: +1h while US summer time
 
 input group "=== 18. HTF BIAS / SWING H1+H4 / TREND ROOM / PROFIT PAYS LOSER ==="
-input int    InpMaxSpreadPts       = 0;     // Emergency spread cap in points (0 = off: no spread condition)
+const int    InpMaxSpreadPts       = 0;     // FIXED (hidden): Emergency spread cap in points (0 = off: no spread condition)
 input bool   InpUseHtfBias         = false;  // D1/3D/W1 bias filter (default off: the panel BUY ONLY / SELL ONLY / BOTH buttons decide)
 input int    InpBiasMinAgree       = 2;     // Bias = this many of D1, 3D, W1 on one side (2 or 3)
 input bool   InpBiasUseStructure   = true;  // D1 / W1 structure against its EMA21 side = that TF counts as neutral
@@ -429,14 +429,14 @@ input int    InpRunPyrWaitSec      = 0;     // Wait between two strong-runner py
 input double InpPyrStepAtr         = 0.5;   // Pyramid add only when price is this x M15 ATR beyond the last open (0 = off)
 input int    InpBiasScalpCoolSec   = 0;     // Scalp wait after a close while a bias is set (sec, 0 = no wait)
 input double InpBiasReScalpMult    = 2.0;   // Scalp re-entry window x this after a profitable close with the bias
-input bool   InpSwingNeedH1H4      = true;  // Swing entry needs H1 and H4 (EMA21) in the trade direction
+const bool   InpSwingNeedH1H4      = true;  // FIXED (hidden): Swing entry needs H1 and H4 (EMA21) in the trade direction
 input bool   InpUseProfitPaysLoser = true;  // Profit of winning legs closes the oldest losing leg (only net plus)
 input double InpPplMinNetUsd       = 1.0;   // Profit pays loser: $ that must stay in plus after the close
 input bool   InpPplCrossEngine     = true;  // Scalp basket profit may pay the swing's oldest losing leg
 input int    InpPplCooldownSec     = 0;     // Profit pays loser: wait between two actions (sec, 0 = no wait)
 input bool   InpUseTrendRoom       = true;  // Trend room (ADR + next liquidity) adapts trail and partial
 input int    InpAdrDays            = 10;    // Trend room: ADR days
-input double InpRoomNoEntryAdrPct  = 90.0;  // No new entry chasing the day's move once this % of ADR is used (0 = off)
+const double InpRoomNoEntryAdrPct  = 90.0;  // FIXED (hidden): No new entry chasing the day's move once this % of ADR is used (0 = off)
 input double InpRoomTightAtr       = 0.5;   // Room left below this x ATR(M15) = tight trail
 input double InpRoomWideAtr        = 2.0;   // Room left above this x ATR(M15) = loose trail, ATR partial waits
 input double InpRoomTrailStep      = 10.0;  // Trail % points changed by the room (tight -, loose +)
