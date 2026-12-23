@@ -35,13 +35,13 @@
 //|  Unit u: tick burst max(0.12 x ATR14(M1), 1 x spread),           |
 //|          M1 setups  max(0.5 x ATR14(M1), 2 x spread).            |
 //|  Exit, every tick:                                               |
-//|   - virtual stop 3u from the first entry                         |
-//|   - after +1.5u: trailing line 1u behind the best price, never   |
+//|   - virtual stop 2u from the first entry                         |
+//|   - after +1u: trailing line 1u behind the best price, never     |
 //|     below average price + 0.3u                                   |
 //|   - learned profit lock: trailing 0.5u after 80% of the arm's    |
 //|     usual run (at least 2u)                                      |
-//|   - time stop without trailing: tick burst 90 s in profit / 180 s|
-//|     M1 setups 3 min in profit / 6 min                            |
+//|   - time stop without trailing: tick burst 90 s if +1u / 180 s,  |
+//|     M1 setups 6 min if +1u / 10 min                              |
 //|   - flip: opposite signal, trade not trailing yet, and the other |
 //|     arm has a better learned score                               |
 //|  Pyramid: trailing active, every 1.5u beyond the last add, max 5.|
@@ -100,14 +100,15 @@ const double LOCK_MFE        = 0.8;   // profit lock at 80% of the usual run
 const double LOCK_MIN_U      = 2.0;
 const double LOCK_TRAIL_U    = 0.5;
 const double ENTRY_VEL_U     = 0.6;
-const double STOP_U          = 3.0;
-const double TRAIL_START_U   = 1.5;
+const double STOP_U          = 2.0;
+const double TRAIL_START_U   = 1.0;
 const double TRAIL_U         = 1.0;
 const double BE_LOCK_U       = 0.3;
+const double TIME_PROFIT_MIN_U = 1.0; // time exit in profit only from +1u
 const int    TIME_PROFIT_S   = 90;    // tick burst
 const int    TIME_MAX_S      = 180;
-const int    M1_TIME_PROFIT_S = 180;  // M1 setups
-const int    M1_TIME_MAX_S   = 360;
+const int    M1_TIME_PROFIT_S = 360;  // M1 setups
+const int    M1_TIME_MAX_S   = 600;
 const double ADD_STEP_U      = 1.5;
 const int    MAX_ADDS        = 5;
 const long   REENTRY_MS      = 1000;
@@ -891,7 +892,7 @@ void ShadowManage(long now)
          long held = (now - g_VMs[v]) / 1000;
          bool tick = (a / 2 == 0);
          double res = (d > 0) ? px - e : e - px;
-         if(held >= (tick ? TIME_PROFIT_S : M1_TIME_PROFIT_S) && res > 0.0) close = true;
+         if(held >= (tick ? TIME_PROFIT_S : M1_TIME_PROFIT_S) && res >= TIME_PROFIT_MIN_U * u) close = true;
          if(held >= (tick ? TIME_MAX_S : M1_TIME_MAX_S)) close = true;
       }
       if(close)
@@ -1104,10 +1105,11 @@ void ManageBasket(double pnl, double avg, long now)
    if(g_Phase == 1)
    {
       double stop = g_EntryPx - g_Dir * STOP_U * u;
-      if((g_Dir > 0 && px <= stop) || (g_Dir < 0 && px >= stop)) { CloseAll("STOP 3u", pnl); return; }
+      if((g_Dir > 0 && px <= stop) || (g_Dir < 0 && px >= stop)) { CloseAll("STOP 2u", pnl); return; }
       long held = (now - g_EntryMs) / 1000;
       bool tick = (g_Arm / 2 == 0);
-      if(held >= (tick ? TIME_PROFIT_S : M1_TIME_PROFIT_S) && pnl > 0.0) { CloseAll("TIME (in profit)", pnl); return; }
+      double runU = (g_Dir > 0) ? (px - avg) / u : (avg - px) / u;
+      if(held >= (tick ? TIME_PROFIT_S : M1_TIME_PROFIT_S) && runU >= TIME_PROFIT_MIN_U) { CloseAll("TIME (in profit)", pnl); return; }
       if(held >= (tick ? TIME_MAX_S : M1_TIME_MAX_S))                    { CloseAll("TIME STOP", pnl); return; }
    }
    else if(g_Line > 0.0)

@@ -503,9 +503,9 @@ File: `Experts/StackFlip_HFT_X_v3_00.mq5`
   - Shuru me koi strategy LIVE nahi hoti, isliye pehle kuch ghante EA sirf paper pe seekhta hai. Dashboard pe "LEARNING ON PAPER" dikhega.
 - **Profit exit (learned):** har arm yaad rakhta hai ki uske trade aam taur pe kitna chalte hain (MFE). Uske 80% pe trailing 0.5u tight ho jaati hai: "PROFIT LOCK".
 - **Exits (virtual, har tick):**
-  - stop 3u
-  - +1.5u ke baad trailing 1u, kam se kam average + 0.3u lock
-  - time stop: tick trade 90 s / 180 s, M1 trade 3 min / 6 min
+  - stop 2u
+  - +1u ke baad trailing 1u, kam se kam average + 0.3u lock
+  - time stop: tick trade 90 s (agar +1u ho) / 180 s, M1 trade 6 min (agar +1u ho) / 10 min
   - flip sirf fresh trade pe, aur sirf better score wale arm pe
 - **Pyramid:** trailing chalu ho to har 1.5u pe same lot add, max 5.
 - **Dashboard:** chart pe rangeen panel: ACCOUNT (lot, aaj ka P/L, trades W/L, win %), MARKET (trend, spread, unit, signals), POSITION (side, lot, P/L, mode, line, strategy, status) aur LEARNING table (har strategy ke paper trades, score aur LIVE/test).
