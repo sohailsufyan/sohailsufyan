@@ -92,6 +92,12 @@
 //|           Scalp / Swing Min Profit inputs removed: trail arm,     |
 //|           scalp->swing promotion and pyramid gate follow ATR x    |
 //|           lots (min 2x spread). 9 main inputs.                    |
+//|           Lock recovery (built in): AVERAGE - unwound basket gets |
+//|           up to 3 legs the way the market turned, relock pulled   |
+//|           in so the worst case never grows; FAST - while a basket |
+//|           is locked, one base-lot trend trade in a free slot, all |
+//|           its profit pays locked losers, locks at 1 step, not at  |
+//|           Max DD.                                                 |
 //|           (was M15); a fresh HP signal the other way banks the    |
 //|           whole winning side at once.                             |
 //|           candle -> entry on 50% pullback; failed breakout never |
@@ -556,6 +562,12 @@ SlotCtx     gSwPark[SLOT_MAX];
 int         gScAct = 0, gSwAct = 0;   // slot the engine opens new trades in
 //--- v18.45 account care: profit pays parked losers + account-wide 1:1 lock (built in)
 const double SLOT_PAY_PCT    = 50.0;  // share of every profitable basket close that pays parked losers
+// v18.47 lock recovery (built in, no inputs)
+const int    AVG_MAX_LEGS     = 3;     // average recovery: legs per basket
+const double AVG_GAP_ATR      = 0.5;   // average recovery: min gap to the last average leg (x ATR M15)
+const double AVG_GUARD_ATR    = 0.5;   // average recovery: relock guard pulled to this far behind the new leg
+const int    AVG_HP_FRESH_SEC = 300;   // average recovery: an HP signal this fresh confirms the turn
+const int    FRC_HP_FRESH_SEC = 120;   // fast recovery: an HP signal this fresh gives the direction
 // v18.46: the account lock % is now the input InpMaxDDPct (default 25, 0 = off)
 double      gSlotPayBank = 0.0;       // $ from profitable closes waiting to pay parked losers
 datetime    gSlotPayT    = 0;
@@ -1327,6 +1339,64 @@ int RecLegCount(ulong magic)
    return 1 + legs;
 }
 
+// v18.47: orders in this basket whose comment has 'tag' (the pieces of one split order count once);
+// lastPx = open price of the newest of them
+int TagLegCount(ulong magic, string tag, double &lastPx)
+{
+   string   cm[];
+   datetime tm[];
+   int n = 0, legs = 0;
+   datetime newest = 0;
+   lastPx = 0.0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != magic) continue;
+      string c = PositionGetString(POSITION_COMMENT);
+      if(StringFind(c, tag) < 0) continue;
+      datetime t = (datetime)PositionGetInteger(POSITION_TIME);
+      if(t >= newest) { newest = t; lastPx = PositionGetDouble(POSITION_PRICE_OPEN); }
+      bool same = false;
+      for(int j = 0; j < n && !same; j++)
+         if(cm[j] == c && MathAbs((double)(t - tm[j])) <= 3.0) same = true;
+      ArrayResize(cm, n + 1); ArrayResize(tm, n + 1);
+      cm[n] = c; tm[n] = t; n++;
+      if(!same) legs++;
+   }
+   return legs;
+}
+bool BasketHasTag(ulong magic, string tag)
+{
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != magic) continue;
+      if(StringFind(PositionGetString(POSITION_COMMENT), tag) >= 0) return true;
+   }
+   return false;
+}
+
+
+// v18.47: volume-weighted open price of one side of a basket (0 = no legs on that side)
+double SideAvgOpen(ulong magic, int dir)
+{
+   double v = 0.0, pv = 0.0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != magic) continue;
+      bool isBuy = ((int)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      if((dir > 0) != isBuy) continue;
+      double vol = PositionGetDouble(POSITION_VOLUME);
+      v  += vol;
+      pv += vol * PositionGetDouble(POSITION_PRICE_OPEN);
+   }
+   return (v > 0.0) ? pv / v : 0.0;
+}
+
 // v18.45: lots of high-probability extra legs open in this basket (comment "_HPADD_")
 double HpAddLots(ulong magic)
 {
@@ -1350,6 +1420,14 @@ int SlotParkedCount()
       if(k != gSwAct && gSwPark[k].used) n++;
    }
    return n;
+}
+// v18.47: partial profit of a fast-recovery trade also goes to the bank in full
+void FrcPartialToBank(const BasketState &st, double booked)
+{
+   if(booked <= 0.0 || SlotParkedCount() == 0) return;
+   if(st.entryTag != "FRC" && !BasketHasTag(st.magic, "_FRC_")) return;
+   gSlotPayBank += booked;
+   SaveSlotBankGV();
 }
 
 // v18.45: account floating loss as % of balance
@@ -2984,6 +3062,7 @@ void CloseBasketSafe(BasketState &st, string reason)
    BasketInfo b;
    GetBasketInfo(st.magic, b);
    int closedDir = (b.buyLots > b.sellLots) ? 1 : ((b.sellLots > b.buyLots) ? -1 : 0); // v18.37
+   bool frcBasket = (st.entryTag == "FRC" || BasketHasTag(st.magic, "_FRC_")); // v18.47 fast-recovery trade
    if(closedDir != 0) { if(st.isScalp) gScCloseDir = closedDir; else gSwCloseDir = closedDir; }
    else closedDir = st.isScalp ? gScCloseDir : gSwCloseDir; // v18.38: retry after a partial close
    double pendingPL = st.isScalp ? gPendingClosePLScalp : gPendingClosePLSwing;
@@ -3034,13 +3113,13 @@ void CloseBasketSafe(BasketState &st, string reason)
    // v18.45: part of every profitable close pays the losers of parked baskets
    if(realizedPL > 0.0 && StringFind(reason, "MANUAL") < 0 && StringFind(reason, "PAYS") < 0 && SlotParkedCount() > 0)
    {
-      gSlotPayBank += realizedPL * SLOT_PAY_PCT / 100.0;
+      gSlotPayBank += realizedPL * (frcBasket ? 100.0 : SLOT_PAY_PCT) / 100.0; // v18.47: fast recovery pays all
       SaveSlotBankGV();
    }
    if(st.isScalp) gPendingClosePLScalp = 0.0;
    else           gPendingClosePLSwing = 0.0;
    // v18.37: profitable close while the trend is still strong -> re-enter on the next pullback
-   if(realizedPL > 0.0 && closedDir != 0 && StrongTrendDir() == closedDir &&
+   if(realizedPL > 0.0 && closedDir != 0 && StrongTrendDir() == closedDir && !frcBasket && // v18.47: not after a fast-recovery trade
       StringFind(reason, "MANUAL") < 0 && StringFind(reason, "FRIDAY") < 0)
    {
       if(st.isScalp) { gScReDir = closedDir; gScReExp = TimeCurrent() + (int)MathRound(RE_SCALP_MIN * 60.0 * ((ActiveBias() == closedDir) ? MathMax(1.0, InpBiasReScalpMult) : 1.0)); } // v18.43
@@ -3052,7 +3131,7 @@ void CloseBasketSafe(BasketState &st, string reason)
    LogTradeJournalCSV(st, reason, realizedPL + partBk, partBk); // v18.43: before the entry snapshot is cleared; NetPL incl. partial
    RecordTagOutcome(st.entryTag, realizedPL + partBk);
    LrnRecordCtx(st.isScalp, st.entryTag, realizedPL + partBk); // v18.42
-   EqgRecord(realizedPL + partBk, st.isScalp ? gScWasLock : gSwWasLock); // v18.43
+   if(!frcBasket) EqgRecord(realizedPL + partBk, st.isScalp ? gScWasLock : gSwWasLock); // v18.43; v18.47: a fast-recovery trade never cuts the normal lot
    // v18.46 A: HP record (manual closes and the promo hand-over do not count)
    if((st.isScalp ? gScHp : gSwHp) && StringFind(reason, "MANUAL") < 0 && StringFind(reason, "PROMO") < 0)
       HppRecord(st.isScalp, st.isScalp ? gScEntReg : gSwEntReg,
@@ -4647,7 +4726,9 @@ void ManageUnlimitedTrendExit(BasketState &st)
    // Safe Trend Pyramiding on Strong Runners
    bool actAsSwing = (!st.isScalp || st.promotedToSwing);
    bool isHp = st.isScalp ? gScHp : gSwHp; // v18.45 high-probability basket
-   if(InpUseTrendPyramiding && !isHp && actAsSwing && !(!st.isScalp && gSwingStrong) && b.totalCount <= InpMaxPyramidAdds &&
+   // v18.47: no pyramid on a fast-recovery trade, so its risk stays one base lot
+   bool isFrcB = InpUseTrendPyramiding && (st.entryTag == "FRC" || BasketHasTag(st.magic, "_FRC_"));
+   if(InpUseTrendPyramiding && !isHp && !isFrcB && actAsSwing && !(!st.isScalp && gSwingStrong) && b.totalCount <= InpMaxPyramidAdds &&
       b.netPL >= GetAtrM15() * MoneyPerPriceUnit(NormalizeLot(CalcBaseLot(st.isScalp) * 0.50, false)) && // v18.47: 1 ATR on the new leg
       (TimeCurrent() - st.lastPyramidTime) >= InpPyrWaitSec &&
       (TimeCurrent() - gLastOrderFailTime) >= 10)
@@ -4679,7 +4760,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
    }
 
    // v18.37 Strong runner pyramiding: add on a fresh extension, keep a 1 ATR profit cushion
-   if(InpUseTrendPyramiding && !isHp && !st.isScalp && gSwingStrong && (b.buyLots <= 0.0 || b.sellLots <= 0.0) &&
+   if(InpUseTrendPyramiding && !isHp && !isFrcB && !st.isScalp && gSwingStrong && (b.buyLots <= 0.0 || b.sellLots <= 0.0) &&
       b.totalCount < 1 + SW_PYR_MAX && b.netPL > 0.0 && (TimeCurrent() - st.lastPyramidTime) >= InpRunPyrWaitSec &&
       (TimeCurrent() - gLastOrderFailTime) >= 10 &&
       !gTradingPaused && !gDayProfitLocked && !FriEntryBlock() && IsTradeExecutionAllowed() && IsSpreadAcceptable())
@@ -4807,6 +4888,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
          {
             if(st.trailArmed) { st.peakProfit *= MathMax(0.0, (lLots - doneLots) / lLots); SaveTrailPeakGV(st); }
             if(st.isScalp) gScPartBooked += booked; else gSwPartBooked += booked;
+            FrcPartialToBank(st, booked); // v18.47
             SaveCoreStateGV();
             string lnm = (ld > 0) ? gLiqNameB : gLiqNameS;
             st.statusText = "LIQ PARTIAL " + lnm + " " + DoubleToString(doneLots, 2) + "L +$" + DoubleToString(booked, 2);
@@ -4859,6 +4941,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
             {
                st.peakProfit *= MathMax(0.0, (rLots - doneLots) / rLots); // peak of the lots still open
                if(st.isScalp) gScPartBooked += booked; else gSwPartBooked += booked; // v18.40
+               FrcPartialToBank(st, booked); // v18.47
                SaveCoreStateGV();
                SaveTrailPeakGV(st);
                st.statusText = "PARTIAL " + DoubleToString(doneLots, 2) + "L +$" + DoubleToString(booked, 2);
@@ -4990,6 +5073,79 @@ bool IsDcaExhaustionConfirmed(int wantDir)
    return (wick || rsiX || flow);
 }
 
+//+------------------------------------------------------------------+
+//| v18.47 AVERAGE RECOVERY (built in). A basket whose lock opened    |
+//| (unwind, relock guard on) and whose loser side the market has     |
+//| turned to gets up to 3 averaging legs on that side, only with a   |
+//| confirmed turn: M5 past EMA21 that way and a fresh HP signal or   |
+//| HMM TREND + 7/10 TF. Each leg is at a better price than the side's|
+//| average and 0.5 ATR from the last one.                            |
+//| DD guard: every leg pulls the relock price to 0.5 ATR behind it   |
+//| and is only as big as that tighter relock pays for, so the        |
+//| basket's worst case (relock) is never worse than before the leg.  |
+//+------------------------------------------------------------------+
+bool TryAvgRecovery(BasketState &st, const BasketInfo &b)
+{
+   if(gTradingPaused || !gIsHedgingAccount || !InpUseFreezeLock) return false;
+   if(IsBasketFreezeLocked(st) || GetUnwindStage(st) < 1) return false;
+   double rlPx  = GetBasketRelockPrice(st);
+   int    rlDir = GetBasketRelockDir(st);
+   if(rlPx <= 0.0 || rlDir == 0) return false;
+   int ld = -rlDir; // the loser side; the market turned its way
+   double netL = (ld > 0) ? (b.buyLots - b.sellLots) : (b.sellLots - b.buyLots);
+   if(netL <= 0.0) return false;
+   if((TimeCurrent() - gLastOrderFailTime) < 10 || (TimeCurrent() - st.lastRecoveryTime) < 60) return false;
+   if(!IsTradeExecutionAllowed() || !IsSpreadAcceptable() || !SideAllowed(ld)) return false;
+   if(gMxBlock || IsFridayGuardWindow()) return false; // like DCA: no adding into news / the weekend
+
+   // the turn must be confirmed the loser's way
+   double e5 = CalcFastEma(PERIOD_M5, 21, 1), c5 = iClose(_Symbol, PERIOD_M5, 1);
+   bool m5Ok = (e5 > 0.0) && ((ld > 0) ? (c5 > e5) : (c5 < e5));
+   datetime hpT = (ld > 0) ? gHpSigTimeB : gHpSigTimeS;
+   datetime hpO = (ld > 0) ? gHpSigTimeS : gHpSigTimeB;
+   bool hpOk = (hpT > 0 && hpT > hpO && TimeCurrent() - hpT <= AVG_HP_FRESH_SEC);
+   bool trOk = (gHmmState == HMM_TRENDING && MtfInDir(ld) >= InpTrendMinMtf);
+   if(!m5Ok || !(hpOk || trOk)) return false;
+
+   double lastAvgPx = 0.0;
+   int nAvg = TagLegCount(st.magic, "_AVG_", lastAvgPx);
+   if(nAvg >= AVG_MAX_LEGS) return false;
+   double atr = GetAtrM15();
+   if(atr <= 0.0) return false;
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double px  = (ld > 0) ? ask : bid;
+   if(nAvg > 0 && MathAbs(px - lastAvgPx) < AVG_GAP_ATR * atr) return false;
+   double sideAvg = SideAvgOpen(st.magic, ld); // a real average: better than the side's average open
+   if(sideAvg <= 0.0 || ((ld > 0) ? (px >= sideAvg) : (px <= sideAvg))) return false;
+
+   // DD guard: the new relock 0.5 ATR behind this leg must be tighter than the current one, and the
+   // leg only as big as the loser side saves by relocking there instead
+   double newRl = (ld > 0) ? (ask - AVG_GUARD_ATR * atr) : (bid + AVG_GUARD_ATR * atr);
+   bool tighter = (ld > 0) ? (newRl > rlPx) : (newRl < rlPx);
+   bool clear   = (ld > 0) ? (newRl < bid) : (newRl > ask); // the new relock must not be hit at once (wide spread)
+   if(!tighter || !clear) return false;
+   double gain = MathAbs(newRl - rlPx);
+   double risk = AVG_GUARD_ATR * atr + (ask - bid);
+   double lot  = FloorLotToStep(MathMin(CalcBaseLot(st.isScalp), netL * gain / risk));
+   if(lot <= 0.0) return false;
+   ENUM_ORDER_TYPE t = (ld > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   // margin for this leg and one normal trade after it (normal trades keep their room)
+   if(!HasEnoughMargin(t, lot * 2.0) || !CanAddExposure(st.magic, lot)) { st.statusText = "AVG RECOVERY: MARGIN"; return true; }
+
+   trade.SetExpertMagicNumber(st.magic);
+   SetAutoFilling(_Symbol);
+   double got = SendSplitMarket(ld, lot, st.tag + "_AVG_" + (ld > 0 ? "B" : "S"));
+   gBasketCacheValid = false;
+   st.lastRecoveryTime = TimeCurrent(); // a failed try waits 60 s (the global fail timer would delay relocks)
+   if(got <= 0.0) { st.statusText = "AVG RECOVERY: ORDER FAILED, RETRY"; return true; }
+   SetBasketFreezeLock(st, false, newRl, rlDir); // relock guard pulled in (unwind stage kept; saves the state)
+   st.statusText = "AVG RECOVERY " + IntegerToString(nAvg + 1) + "/" + IntegerToString(AVG_MAX_LEGS) + " +" +
+                   DoubleToString(got, 2) + "L | RELOCK " + DoubleToString(newRl, _Digits);
+   gStatusText   = "[" + st.tag + "] " + st.statusText;
+   EaNotify("AVG RECOVERY " + st.tag + " " + (ld > 0 ? "BUY " : "SELL ") + DoubleToString(got, 2) + "L, relock " + DoubleToString(newRl, _Digits));
+   return true;
+}
+
 void ManageSmartRecovery(BasketState &st)
 {
    BasketInfo b;
@@ -5002,6 +5158,7 @@ void ManageSmartRecovery(BasketState &st)
    // v18.30: after an unwind the basket waits behind its relock guard; the leg-count trigger
    // must not re-freeze it at once, and no new recovery legs are added meanwhile.
    bool relockGuard = (GetBasketRelockPrice(st) > 0.0);
+   bool isFrc = (st.entryTag == "FRC" || BasketHasTag(st.magic, "_FRC_")); // v18.47 fast-recovery trade: no DCA, locks at 1 step
    if(InpUseFreezeLock && gIsHedgingAccount)
    {
       double eq = AccountInfoDouble(ACCOUNT_EQUITY);
@@ -5014,19 +5171,31 @@ void ManageSmartRecovery(BasketState &st)
          double netL = MathAbs(b.buyLots - b.sellLots);
          accLock = (netL > 0.0 && -b.netPL >= MoneyPerPriceUnit(netL) * GetRecoveryStepDist(st.isScalp));
       }
-      int recLegs = RecLegCount(st.magic); // v18.46 fix: entry + DCA / hedge / lock legs only
-      if((!relockGuard && recLegs >= InpFreezeTriggerLegs) || accLock || (InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct))
+      bool frcLock = false; // v18.47: a fast-recovery trade one recovery step against locks 1:1 at once
+      if(!relockGuard && isFrc)
       {
-         string rsn = accLock ? ("ACCOUNT DD " + DoubleToString(AccDDPct(), 1) + "%")
+         double netF = MathAbs(b.buyLots - b.sellLots);
+         frcLock = (netF > 0.0 && -b.netPL >= MoneyPerPriceUnit(netF) * GetRecoveryStepDist(st.isScalp));
+      }
+      int recLegs = RecLegCount(st.magic); // v18.46 fix: entry + DCA / hedge / lock legs only
+      if((!relockGuard && recLegs >= InpFreezeTriggerLegs) || accLock || frcLock || (InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct))
+      {
+         string rsn = frcLock ? "FAST RECOVERY 1 STEP"
+                      : (accLock ? ("ACCOUNT DD " + DoubleToString(AccDDPct(), 1) + "%")
                       : ((InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct)
                          ? ("DD " + DoubleToString(basketDDPct, 1) + "%")
-                         : ("LEGS " + IntegerToString(recLegs)));
+                         : ("LEGS " + IntegerToString(recLegs))));
          if(ExecuteEmergencyFreezeLock(st, b, rsn)) EaNotify(st.tag + " 1:1 FREEZE LOCK (" + rsn + ") DD $" + DoubleToString(b.netPL, 2));
          return;
       }
    }
 
-   if(relockGuard) { st.statusText = "UNWOUND | RELOCK GUARD ACTIVE"; return; }
+   if(relockGuard) // v18.47: average recovery while the market runs the loser's way
+   {
+      if(!TryAvgRecovery(st, b)) st.statusText = "UNWOUND | RELOCK GUARD ACTIVE";
+      return;
+   }
+   if(isFrc) { st.statusText = "FAST RECOVERY: NO DCA, LOCK AT 1 STEP"; return; } // v18.47
 
    // Pause blocks strategy recovery/DCA orders, but not emergency freeze protection above.
    if(gTradingPaused) return;
@@ -8358,6 +8527,9 @@ void SlotPayLosers()
       int k = MagicSlot(mg, sc);
       if(k < 0 || k == (sc ? gScAct : gSwAct)) continue;
       if(!(sc ? gScPark[k].used : gSwPark[k].used)) continue;
+      // v18.47: a fast-recovery trade that is not locked / unwinding is a live trade, not a loser to pay
+      bool slotRec = sc ? (gScPark[k].frz || gScPark[k].rlPx > 0.0) : (gSwPark[k].frz || gSwPark[k].rlPx > 0.0);
+      if(!slotRec && StringFind(PositionGetString(POSITION_COMMENT), "_FRC_") >= 0) continue;
       double vol = PositionGetDouble(POSITION_VOLUME);
       double pl  = PositionGetDouble(POSITION_PROFIT) + (InpSwapFreeMode ? 0.0 : PositionGetDouble(POSITION_SWAP));
       if(vol <= 0.0 || pl >= 0.0) continue;
@@ -8637,6 +8809,105 @@ void OnTimer()
    UpdatePanel(true);
 }
 
+//+------------------------------------------------------------------+
+//| v18.47 FAST RECOVERY (built in). While any basket is 1:1 locked,  |
+//| one extra base-lot trade goes with a confirmed trend (fresh HP    |
+//| signal, or HMM TREND + 7/10 TF; M5 past EMA21 that way). It opens |
+//| in a free slot as a parked basket, so the engines' own baskets    |
+//| and normal trades are untouched, and exits on the normal trail.   |
+//| Its whole profit goes to the bank that pays locked / parked       |
+//| losers. DD guard: it never gets DCA; one recovery step against -> |
+//| it locks 1:1 at once; not opened while the account is at or over  |
+//| Max DD; one at a time.                                            |
+//+------------------------------------------------------------------+
+bool AnyBasketLocked()
+{
+   if(IsBasketFreezeLocked(gScalp) || IsBasketFreezeLocked(gSwing)) return true;
+   for(int k = 0; k < SLOT_MAX; k++)
+   {
+      if(k != gScAct && gScPark[k].used && gScPark[k].frz) return true;
+      if(k != gSwAct && gSwPark[k].used && gSwPark[k].frz) return true;
+   }
+   return false;
+}
+
+// a fast-recovery basket of this EA is open (live, locked or unwinding): only one at a time
+bool FrcOpen()
+{
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      bool isSc = false;
+      if(MagicSlot((ulong)PositionGetInteger(POSITION_MAGIC), isSc) < 0) continue;
+      if(StringFind(PositionGetString(POSITION_COMMENT), "_FRC_") >= 0) return true;
+   }
+   return false;
+}
+
+datetime gFrcTryT = 0; // last failed fast-recovery order (own timer, so locks / relocks are never delayed)
+
+void FastRecoveryEntry()
+{
+   if(!InpUseFreezeLock || !gIsHedgingAccount || gTradingPaused) return;
+   bool sc = !SwingOn(); // swing engine (looser trail); scalp only when swing is off
+   if(sc && !ScalpOn()) return;
+   if((TimeCurrent() - gLastOrderFailTime) < 10 || (TimeCurrent() - gFrcTryT) < 30) return;
+   if(InpMaxDDPct > 0.0 && AccDDPct() >= InpMaxDDPct) return; // DD guard: no new risk at Max DD
+   if(gMxBlock || IsFridayGuardWindow()) return;              // DD guard: not into news / the weekend
+   if(!AnyBasketLocked() || FrcOpen()) return;
+   if(!IsTradeExecutionAllowed() || !IsSpreadAcceptable()) return;
+
+   datetime now = TimeCurrent();
+   int dir = 0;
+   if(gHpSigTimeB > gHpSigTimeS && now - gHpSigTimeB <= FRC_HP_FRESH_SEC) dir = 1;
+   else if(gHpSigTimeS > gHpSigTimeB && now - gHpSigTimeS <= FRC_HP_FRESH_SEC) dir = -1;
+   else if(gHmmState == HMM_TRENDING)
+   {
+      if(MtfInDir(1) >= InpTrendMinMtf) dir = 1;
+      else if(MtfInDir(-1) >= InpTrendMinMtf) dir = -1;
+   }
+   if(dir == 0 || !SideAllowed(dir)) return;
+   double e5 = CalcFastEma(PERIOD_M5, 21, 1), c5 = iClose(_Symbol, PERIOD_M5, 1);
+   if(e5 <= 0.0 || ((dir > 0) ? (c5 <= e5) : (c5 >= e5))) return;
+
+   double lot = FloorLotToStep(CalcBaseLot(sc));
+   if(lot <= 0.0) return;
+   ENUM_ORDER_TYPE t = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   if(!HasEnoughMargin(t, lot * 2.0)) return; // room for this trade and one normal trade after it
+   int act = sc ? gScAct : gSwAct;
+   int nk = -1;
+   for(int k = 0; k < SLOT_MAX && nk < 0; k++)
+   {
+      if(k == act) continue;
+      if(sc ? gScPark[k].used : gSwPark[k].used) continue;
+      BasketInfo fb;
+      GetBasketInfo(SlotMagic(sc, k), fb);
+      if(fb.totalCount == 0) nk = k;
+   }
+   if(nk < 0 || !CanAddExposure(SlotMagic(sc, nk), lot)) return;
+
+   trade.SetExpertMagicNumber(SlotMagic(sc, nk));
+   SetAutoFilling(_Symbol);
+   double got = SendSplitMarket(dir, lot, SlotTag(sc, nk) + "_FRC_" + (dir > 0 ? "B" : "S"));
+   gBasketCacheValid = false;
+   if(got <= 0.0) { gFrcTryT = TimeCurrent(); return; }
+   if(sc)
+   {
+      CtxClear(gScPark[nk], true, nk);
+      gScPark[nk].used = true; gScPark[nk].st.lastEntryTime = now; gScPark[nk].st.entryTag = "FRC"; gScPark[nk].st.statusText = "FAST RECOVERY";
+   }
+   else
+   {
+      CtxClear(gSwPark[nk], false, nk);
+      gSwPark[nk].used = true; gSwPark[nk].st.lastEntryTime = now; gSwPark[nk].st.entryTag = "FRC"; gSwPark[nk].st.statusText = "FAST RECOVERY";
+   }
+   SaveSlotGV(sc, nk);
+   gStatusText = "FAST RECOVERY " + SlotTag(sc, nk) + " " + (dir > 0 ? "BUY " : "SELL ") + DoubleToString(got, 2) + "L (profit pays locked losers)";
+   EaNotify(gStatusText);
+   DrawSignalArrow("FRC", dir, (dir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID));
+}
+
 void OnTick()
 {
    gBasketCacheValid = false;
@@ -8689,6 +8960,7 @@ void OnTick()
    HpPbRun(gScalp); // v18.46 B: rest of the HP lot on the pullback
    HpPbRun(gSwing);
    ImUpdate();      // v18.46 C: intermarket vote
+   FastRecoveryEntry(); // v18.47: extra trend trade while a basket is locked (profit pays the losers)
 
    // 2) Hunt New Entries
    ExecuteScalpEntry();
