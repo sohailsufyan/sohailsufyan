@@ -483,6 +483,28 @@ Sirf 2 inputs: **Lot size** (fixed) aur **Max daily DD %**. Baaki sab andar buil
 
 High risk hai, pyramiding ke saath. Gap ya spike pe nuksaan socha hua se zyada ho sakta hai. **Pehle demo pe chalao.**
 
+## StackFlip HFT X v3.50 (v3.40 + compounding lot)
+
+File: `Experts/StackFlip_HFT_X_v3_50.mq5` (v3.40 ki jagah lagao, dono ek saath mat chalana). Inputs wahi 2.
+
+- **Compounding (video wala tareeka):** lot account ke saath badhta aur ghatta hai.
+  - Lot = `InpLotSize` × (abhi ka balance / shuru ka balance).
+  - Balance aur equity me jo kam ho, wahi gina jaata hai. Isliye locked loss ya drawdown me lot apne aap chhota ho jaata hai.
+  - Example: 0.10 lot, $10,000 se shuru. $15,000 pe 0.15, $20,000 pe 0.20, aur $8,000 pe 0.08.
+  - Martingale isi lot ke upar lagta hai (1.5×, max 4 step).
+  - 2% risk cap aur margin check pehle jaise lage rehte hain.
+- **Shuru ka balance** global variable `HFX_<magic>_CB` me save hota hai. Dobara 1× se shuru karna ho to MT5 me F3 dabakar ye variable delete karo. Deposit ya withdrawal se bhi lot badalta hai.
+- **Dashboard:** `Lot 0.10->0.15 next 0.22` (aapka lot → compounded lot → agla lot martingale ke saath).
+- **Trade nahi rukta:** spread ka koi rule nahi hai (spread sirf exit ki doori tay karta hai). Badi M1 candle (spike) wala 3 min ka pause hata diya.
+- **Entry ab sirf in cheezon pe rukti hai:**
+  - Aapka Max DD.
+  - News (aapne maanga tha).
+  - Broker ka margin ya volume limit, kyunki wahan broker order reject kar deta.
+  - 60 basket positions ki cap.
+  - Har strategy pehle paper pe saabit hoti hai (learning).
+
+**Video ke baare me seedhi baat:** $34 se $11,859, lagbhag 40 minute me. Isme margin level 226% dikh raha hai, yaani bahut bada risk. Aise promo video me aksar sirf jeetne wale din dikhaye jaate hain. Main uska code nahi dekh sakta, isliye sirf compounding wala tareeka joda hai. Compounding jeet ko bhi badhata hai aur haar ko bhi. Pehle demo. Profit ka koi promise nahi.
+
 ## StackFlip HFT X v3.40 (martingale + hedge lock + recovery + partial booking + smart trailing)
 
 File: `Experts/StackFlip_HFT_X_v3_40.mq5` (v3.30 ki jagah lagao). Inputs wahi 2: `InpLotSize`, `InpMaxDailyDDPct`.
@@ -495,6 +517,17 @@ File: `Experts/StackFlip_HFT_X_v3_40.mq5` (v3.30 ki jagah lagao). Inputs wahi 2:
 - **Martingale (limit ke saath):** loss ke baad agla lot 1.5×, max 4 step: 0.10 → 0.15 → 0.22 → 0.33 → 0.50. Har jeet pe ek step neeche, sab lock saaf hone pe 1×. Ek order equity ka 2% se zyada risk nahi karta (lot apne aap chhota ho jaata hai).
 - **Max DD aur stop-out guard sab kuch band karte hain, locks bhi.** Max DD 0 mat rakhna, 20–30% rakho.
 - **Dashboard:** Recovery line (locks, locked loss, pool), Martingale step, agla lot, aur basket ka booked profit.
+
+**5-pass review ke fixes (same file, v3.40):**
+- Lock wala ticket ab tabhi list se hatta hai jab history me uska close deal mile (ya EA ne khud band kiya ho). Connection kuch der toote to locks basket me wapas nahi aate.
+- Profit ka hisaab poore trade ka: partial booking ka profit bhi gina jaata hai. Total profit me ho to close, total loss me ho tabhi lock.
+- Locks wali positions ab 60-position cap me nahi ginti. Isliye locks khule hon tab bhi scalping chalti rehti hai. Broker ki limit sab positions pe lagti hai.
+- Max DD ya stop-out guard lage to martingale wapas 1× ho jaata hai (agla din chhote lot se).
+- Loss wala close pool ka paisa kam karta hai (hisaab sahi rehta hai).
+- Partial booking ke baad usi tick ka purana P/L use nahi hota (double count fix).
+- Netting account pe partial booking off.
+- Doosra chart (standby) lock list ko nahi chhedta.
+- Lock balance aur pay-back me broker ka min lot dhyan me rehta hai (reject nahi).
 
 **Seedhi baat:** hedge lock loss ko rokta hai, mitata nahi. Locked loss equity me dikhta rehta hai aur swap lagta hai. Martingale ke baad lot bade hote hain, aur lambe ulte trend me nuksaan tez hota hai. Test me chhote account (2000) pe Max DD 20% roz hit hua. Pehle demo. Profit ka koi promise nahi.
 

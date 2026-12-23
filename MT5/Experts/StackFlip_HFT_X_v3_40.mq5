@@ -43,7 +43,8 @@
 //|     * day profit lock: own profit above 1% falls back to half -> |
 //|       close, then 1 order per signal for the rest of the day     |
 //|     * M1 candle above 3x ATR -> no new real entry for 3 min      |
-//|     * at most 60 open positions (less if the broker limits)      |
+//|     * at most 60 basket positions (locks not counted; a broker   |
+//|       position limit counts all of them)                         |
 //|     * NEWS (MT5 calendar, high impact, USD + symbol currencies): |
 //|       no new real entry from 30 min before to 30 min after;      |
 //|       open trades closed 2 min before (paper learning goes on).  |
@@ -58,8 +59,10 @@
 //|       goes into a pool; the pool pays back the oldest lock, leg  |
 //|       by leg (losing leg + its share of the hedge closed         |
 //|       together). Old loss is cleared by new profit.              |
-//|     * at most 5 locks; on a 6th, or on a NETTING account, the    |
-//|       plain 2u stop closes the loss.                             |
+//|     * at most 5 locks; on a 6th, on a NETTING account, or when   |
+//|       the lock would use over 50% of equity as margin (or half   |
+//|       the broker volume limit), the plain 2u stop closes the     |
+//|       loss, so there is always room for new trades.              |
 //|     * PARTIAL BOOKING: 30% of the basket at +1u, 30% more at +2u |
 //|       (same share of each order), the rest runs on the trail.    |
 //|     * SMART TRAIL: with the H1 trend, the trail sits 0.2u behind |
@@ -128,7 +131,7 @@
 
 #include <Trade/Trade.mqh>
 
-input double InpLotSize       = 0.01;  // Lot size (fixed: every entry and every pyramid add)
+input double InpLotSize       = 0.01;  // Lot size (base lot: x1.5 per losing basket, max 4 steps)
 input double InpMaxDailyDDPct = 0.0;   // Max daily drawdown % of day-start equity (0 = off)
 
 //--- built-in settings (not inputs on purpose)
@@ -173,8 +176,9 @@ const int    NEWS_CLOSE_MIN  = 2;    // open trades are closed 2 min before it
 const int    NEWS_REFRESH_SEC = 300;
 //--- recovery model (v3.40): profit-only exits, partial booking, hedge lock, recovery pool, capped martingale
 const double PB1_U           = 1.0;  // partial booking: 30% of the basket at +1u ...
-const double PB2_U           = 2.0;  // ... and 30% more at +2u (only positions in profit)
+const double PB2_U           = 2.0;  // ... and 30% more at +2u (same share of every position)
 const double PB_FRAC         = 0.30;
+#define LOCK_MARGIN_PCT  50.0        // a lock only while margin (and broker volume limit) stays under 50% used
 #define MAX_LOCKS        5           // locked (hedged) losses kept at most; more -> plain stop
 #define MAX_PARK         200         // parked (locked) position tickets
 const double MG_MULT         = 1.5;  // martingale: next entry lot x1.5 after a loss ...
@@ -542,6 +546,7 @@ void SavePark()
       GlobalVariableSet(GVKey("PKg" + k), g_PkGrp[i]);
       GlobalVariableSet(GVKey("PKs" + k), g_PkSide[i]);
    }
+   GlobalVariablesFlush();
 }
 
 void SavePool()
@@ -608,7 +613,23 @@ int GroupCount()
    return n;
 }
 
-// drops tickets that are gone (10 s grace), adopts LOCK positions after a restart; every tick
+// true when the history has a closing deal for this position
+bool PosClosedInHistory(ulong tk)
+{
+   if(!HistorySelectByPosition((long)tk)) return false;
+   int n = HistoryDealsTotal();
+   for(int i = 0; i < n; i++)
+   {
+      ulong dk = HistoryDealGetTicket(i);
+      if(dk == 0) continue;
+      long e = HistoryDealGetInteger(dk, DEAL_ENTRY);
+      if(e == DEAL_ENTRY_OUT || e == DEAL_ENTRY_OUT_BY) return true;
+   }
+   return false;
+}
+
+// drops tickets that are closed (by us at once; otherwise when the history confirms it, or after 10 min
+// while connected), adopts LOCK positions after a restart; every tick
 void PrunePark()
 {
    bool changed = false;
@@ -619,7 +640,11 @@ void PrunePark()
          (ulong)PositionGetInteger(POSITION_MAGIC) == g_Magic)
       { g_PkMiss[i] = 0; continue; }
       if(g_PkMiss[i] == 0) { g_PkMiss[i] = now; continue; }
-      if(now - g_PkMiss[i] >= 10) { RemoveParkAt(i); changed = true; }
+      long gone = (long)(now - g_PkMiss[i]);
+      bool drop = (g_PkMiss[i] == 1) ||                                    // closed by this EA
+                  (gone >= 10 && PosClosedInHistory(g_PkTk[i])) ||
+                  (gone >= 600 && TerminalInfoInteger(TERMINAL_CONNECTED) != 0);
+      if(drop) { RemoveParkAt(i); changed = true; }
    }
    int total = PositionsTotal();
    for(int i = total - 1; i >= 0; i--)
@@ -1831,12 +1856,28 @@ double MoneyPerLot(double dist, double lot)
    return dist / ts * tv * lot;
 }
 
-int PosCap()
+// own positions outside the locks (the trading basket)
+int CountBasket()
 {
-   int cap = STACK_POS_CAP;
+   int n = 0;
+   int total = PositionsTotal();
+   for(int i = total - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || !PositionSelectByTicket(tk)) continue;
+      if(IsMine() && !IsParked(tk)) n++;
+   }
+   return n;
+}
+
+// room for new basket orders: the EA cap for the basket, the broker limit for all positions
+int BasketRoom()
+{
+   int all = CountMine(), bk = CountBasket();
+   int room = STACK_POS_CAP - bk;
    long lim = AccountInfoInteger(ACCOUNT_LIMIT_ORDERS);
-   if(lim > 0 && lim - 2 < cap) cap = (int)MathMax(1, lim - 2);
-   return cap;
+   if(lim > 0) room = MathMin(room, (int)(lim - 2) - all);
+   return room;
 }
 
 // orders for one signal: more only where the paper proof is stronger, trimmed by the risk budget
@@ -1854,7 +1895,7 @@ int StackCount(int arm, double riskDist, double riskPct, double lot)
       int byRisk = (int)MathFloor(eq * riskPct / 100.0 / per);
       if(byRisk < n) n = MathMax(1, byRisk);
    }
-   int room = PosCap() - CountMine();
+   int room = BasketRoom();
    if(g_Netting) room = n;
    if(room < n) n = room;
    return n;
@@ -2098,10 +2139,14 @@ void CloseAll(string reason, double pnl)
    if(!g_Closing)
    {
       g_LastClose = StringFormat("%s (%.2f)", reason, pnl);
-      Print("Basket close: ", reason, StringFormat(" | P/L %.2f", pnl));
+      if(g_Booked != 0.0)
+         Print("Basket close: ", reason, StringFormat(" | P/L %.2f (booked before %+.2f, trade total %+.2f)", pnl, g_Booked, pnl + g_Booked));
+      else
+         Print("Basket close: ", reason, StringFormat(" | P/L %.2f", pnl));
       LearnFromClose(pnl);
       g_LastCloseMs = NowMs();
       if(pnl > 0.0 && g_PkN > 0) PoolAdd(pnl, reason);
+      if(pnl < 0.0 && g_Pool > 0.0) { g_Pool = MathMax(0.0, g_Pool + pnl); }   // a realised loss uses pool money
       MgAfterBasket(pnl + g_Booked);
    }
    g_Closing = true;
@@ -2245,6 +2290,18 @@ bool SendLot(int dir, string tag, double lotIn)
    return any;
 }
 
+// one order of lot fits the free margin and keeps the margin level clear of the stop-out guard
+bool MarginFits(int dir, double lot)
+{
+   ENUM_ORDER_TYPE type = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   double price = (dir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double m = 0.0;
+   if(price <= 0.0 || !OrderCalcMargin(type, _Symbol, lot, price, m)) return true;   // unknown: SendLot decides
+   if(m > AccountInfoDouble(ACCOUNT_MARGIN_FREE) * 0.98) return false;
+   double used = AccountInfoDouble(ACCOUNT_MARGIN) + m;
+   return !(used > 0.0 && AccountInfoDouble(ACCOUNT_EQUITY) / used * 100.0 < GuardLevel() * 1.3);
+}
+
 // send n orders of the fixed lot, stop at the first failure. Returns the number filled
 int SendStack(int dir, string tag, int n, double lot)
 {
@@ -2292,12 +2349,33 @@ bool HedgeLock(string reason, double pnl)
       tks[n] = tk;
       vol += PositionGetDouble(POSITION_VOLUME);
    }
-   if(vol <= 0.0 || g_PkN + ArraySize(tks) + 5 > MAX_PARK) return false;
+   double mx = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX), step = LotStep(), mn = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   if(mx <= 0.0) mx = vol;
+   if(vol <= 0.0 || g_PkN + ArraySize(tks) + (int)MathCeil(vol / mx) + 2 > MAX_PARK) return false;
+   // margin budget: a lock must leave room for new trades, or the pool never gets new profit (frozen account)
+   {
+      ENUM_ORDER_TYPE ht = (g_Dir > 0) ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
+      double hpx = (g_Dir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_BID) : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+      double hm = 0.0, eqL = AccountInfoDouble(ACCOUNT_EQUITY);
+      if(hpx > 0.0 && eqL > 0.0 && OrderCalcMargin(ht, _Symbol, vol, hpx, hm) &&
+         AccountInfoDouble(ACCOUNT_MARGIN) + hm > eqL * LOCK_MARGIN_PCT / 100.0)
+      {
+         Print(StringFormat("No lock (%s): margin after the lock %.2f would be above %.0f%% of equity %.2f",
+                            reason, AccountInfoDouble(ACCOUNT_MARGIN) + hm, LOCK_MARGIN_PCT, eqL));
+         g_LastRecov = "no lock: margin budget";
+         return false;
+      }
+      double vlim = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_LIMIT);   // broker volume limit: keep half free
+      if(vlim > 0.0 && !VolumeLimitAllows(vol + vlim * LOCK_MARGIN_PCT / 100.0))
+      {
+         Print(StringFormat("No lock (%s): the broker volume limit %.2f would be more than half used", reason, vlim));
+         g_LastRecov = "no lock: volume limit";
+         return false;
+      }
+   }
    int grp = MaxGroup() + 1;
    g_Trade.SetDeviationInPoints(DevPoints());
    ConfigureTradeFilling();
-   double mx = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX), step = LotStep(), mn = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
-   if(mx <= 0.0) mx = vol;
    double left = NormalizeDouble(vol, LotDigits()), got = 0.0;
    ulong  hk[];
    int guard = 0;
@@ -2355,7 +2433,7 @@ bool HedgeLock(string reason, double pnl)
 // exit rule: in profit -> close; in loss -> lock it (no realised loss); plain close only if a lock is impossible
 void BasketExit(string reason, double pnl)
 {
-   if(pnl >= 0.0 || g_Closing) { CloseAll(reason, pnl); return; }
+   if(pnl + g_Booked >= 0.0 || g_Closing) { CloseAll(reason, pnl); return; }
    if(HedgeLock(reason, pnl)) return;
    CloseAll(reason + " (no lock)", pnl);
 }
@@ -2371,7 +2449,11 @@ double ReduceSide(int grp, int side, double vol)
       double v = PositionGetDouble(POSITION_VOLUME);
       double take = NormalizeDouble(MathFloor(MathMin(v, vol - done) / step + 1e-9) * step, LotDigits());
       if(take <= 0.0) continue;
-      if(v - take > 1e-9 && v - take < mn - 1e-9) take = v;          // a remainder below the minimum: close it all
+      if(v - take > 1e-9 && v - take < mn - 1e-9)                      // remainder below the broker minimum
+      {
+         double t2 = NormalizeDouble(MathFloor((v - mn) / step + 1e-9) * step, LotDigits());
+         take = (t2 >= mn - 1e-9) ? t2 : v;                              // leave the minimum, or close it all
+      }
       if(ClosePosVol(g_PkTk[i], take)) done += take;
       else break;
    }
@@ -2412,8 +2494,9 @@ void Unwind(long now)
          return;
       }
       if(n0 == 0 || n1 == 0) continue;                     // a ticket not visible right now: wait
-      if(v1 > v0 + step / 2.0) { ReduceSide(grp, 1, v1 - v0); return; }   // keep the lock exact
-      if(v0 > v1 + step / 2.0) { ReduceSide(grp, 0, v0 - v1); return; }
+      double tol = MathMax(step / 2.0, mn - 1e-9);                    // smaller than this cannot be closed
+      if(v1 - v0 >= tol) { ReduceSide(grp, 1, v1 - v0); return; }      // keep the lock exact
+      if(v0 - v1 >= tol) { ReduceSide(grp, 0, v0 - v1); return; }
       if(p0 + p1 >= 0.0)                                   // costs nothing to close
       {
          ReduceSide(grp, 0, v0); ReduceSide(grp, 1, v1);
@@ -2458,12 +2541,12 @@ void Unwind(long now)
 }
 
 // partial profit booking: 30% of the basket at +1u, 30% more at +2u (the basket is in profit there)
-void PartialBook(double avg, double u, double px)
+bool PartialBook(double avg, double u, double px)
 {
-   if(g_Phase < 2 || g_PB >= 2 || u <= 0.0 || avg <= 0.0) return;
+   if(g_Netting || g_Phase < 2 || g_PB >= 2 || u <= 0.0 || avg <= 0.0) return false;
    double runU = (g_Dir > 0) ? (px - avg) / u : (avg - px) / u;
-   if(runU < ((g_PB == 0) ? PB1_U : PB2_U)) return;
-   if(!IsCloseAllowed() || !InTradeSession() || NowMs() < g_BusyUntil || NowMs() - g_LastOrderMs < ORDER_GAP_MS) return;
+   if(runU < ((g_PB == 0) ? PB1_U : PB2_U)) return false;
+   if(!IsCloseAllowed() || !InTradeSession() || NowMs() < g_BusyUntil || NowMs() - g_LastOrderMs < ORDER_GAP_MS) return false;
    g_PB++;
    SaveState();
    double mn = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN), step = LotStep();
@@ -2477,7 +2560,7 @@ void PartialBook(double avg, double u, double px)
       lots += PositionGetDouble(POSITION_VOLUME);
    }
    double rem = NormalizeDouble(MathFloor(lots * PB_FRAC / step + 1e-9) * step, LotDigits());
-   if(rem < mn - 1e-9) return;                       // too small to split
+   if(rem < mn - 1e-9) return false;                 // too small to split
    double booked = 0.0, bookedLots = 0.0;
    // 1) the same share of every position (the average price stays where it is)
    for(int i = total - 1; i >= 0 && rem >= mn - 1e-9; i--)
@@ -2505,13 +2588,14 @@ void PartialBook(double avg, double u, double px)
       booked += p; bookedLots += v;
       rem = NormalizeDouble(rem - v, LotDigits());
    }
-   if(bookedLots <= 0.0) return;
+   if(bookedLots <= 0.0) return false;
    g_Booked += booked;
    g_BookedLots += bookedLots;
    SaveState();
    if(g_PkN > 0) PoolAdd(booked, "partial book");
    Print(StringFormat("Partial profit %d: closed %.2f lots (+%.2f)", g_PB, bookedLots, booked));
    g_Status = StringFormat("PARTIAL PROFIT %d: +%.2f", g_PB, booked);
+   return true;
 }
 
 //+------------------------------------------------------------------+
@@ -2543,7 +2627,7 @@ void ManageBasket(double pnl, double avg, long now)
       { g_Line = cand; changed = true; }
    }
    if(changed) SaveState();
-   PartialBook(avg, u, px);
+   if(PartialBook(avg, u, px)) return;                 // positions changed: the rest runs on the next tick
 
    if(g_Phase == 1)
    {
@@ -2558,7 +2642,7 @@ void ManageBasket(double pnl, double avg, long now)
    else if(g_Line > 0.0)
    {
       bool hit = (g_Dir > 0 && px <= g_Line) || (g_Dir < 0 && px >= g_Line);
-      if(hit && pnl >= 0.0) { CloseAll(g_Phase == 3 ? "PROFIT LOCK" : "TRAIL", pnl); return; }
+      if(hit && pnl + g_Booked >= 0.0) { CloseAll(g_Phase == 3 ? "PROFIT LOCK" : "TRAIL", pnl); return; }
       if(hit)        // below the line but the basket shows a loss: profit-only exit -> hold, lock at avg - 2u
       {
          double stop = avg - g_Dir * STOP_U * u;
@@ -2661,11 +2745,12 @@ void TryEntry(long now)
       double fit = eq * RISK_ENTRY_PCT / 100.0 / per1;
       if(lot > fit) lot = MathMax(BaseLot(), NormLot(fit));
    }
+   if(lot > BaseLot() && !MarginFits(dir, lot)) lot = BaseLot();   // martingale lot does not fit the margin: x1
    int n = StackCount(arm, STOP_U * u, RISK_ENTRY_PCT, lot);
    if(n <= 0) { g_Status = "WAIT: POSITION LIMIT"; return; }
    if(SendStack(dir, StratName(ARM_STRAT(arm)) + (dir > 0 ? " B" : " S"), n, lot) <= 0)
    {
-      if(CountMine() == 0) return;          // nothing filled
+      if(CountBasket() == 0) return;        // nothing filled
    }
    g_LastStackN = n;
    g_LastStackBar = iTime(_Symbol, TF_ENTRY, 0);
@@ -2992,12 +3077,15 @@ void OnTick()
    long now = NowMs();
    if(bid > 0.0 && ask > 0.0) PushTick(now, (bid + ask) / 2.0);
 
-   PrunePark();
+   bool owner = IsOwner();
+   static long s_parkMs = 0;
+   if(owner) PrunePark();
+   else if(now - s_parkMs >= 1000) { LoadPark(); s_parkMs = now; }     // read-only copy of the owner's list
    int count, dir; double lots, pnl, avg, firstPx, lastPx; bool mixed;
    GetBasket(count, dir, lots, pnl, avg, firstPx, lastPx, mixed);
    int pkCount; double pkLots, pkPnl;
    GetParked(pkCount, pkLots, pkPnl);
-   if(!IsOwner())
+   if(!owner)
    {
       g_Status = "STANDBY: another chart already runs " + _Symbol;
       g_HaveState = false;
@@ -3044,6 +3132,7 @@ void OnTick()
    {
       if(count > 0) CloseAll("MAX DAILY DD", pnl);
       if(pkCount > 0) CloseEverything("MAX DAILY DD");
+      if(g_MgStep != 0) { g_MgStep = 0; SavePool(); }                 // a new day starts at x1
       if(count == 0 && pkCount == 0) g_Status = "LOCKED: MAX DAILY DD (until next day)";
       UpdatePanel(count, lots, pnl);
       return;
@@ -3068,6 +3157,7 @@ void OnTick()
          string why = StringFormat("STOP-OUT GUARD (margin %.0f%%)", ml);
          if(count > 0) CloseAll(why, pnl);
          if(pkCount > 0) CloseEverything(why);
+         if(g_MgStep != 0) { g_MgStep = 0; SavePool(); }
          UpdatePanel(count, lots, pnl);
          return;
       }
