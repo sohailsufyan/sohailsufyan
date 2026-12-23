@@ -483,6 +483,35 @@ Sirf 2 inputs: **Lot size** (fixed) aur **Max daily DD %**. Baaki sab andar buil
 
 High risk hai, pyramiding ke saath. Gap ya spike pe nuksaan socha hua se zyada ho sakta hai. **Pehle demo pe chalao.**
 
+## StackFlip HFT X v3.20 (H1 trend stack + money protection)
+
+File: `Experts/StackFlip_HFT_X_v3_20.mq5` (v3.10 ki jagah lagao; dono ek saath mat chalana)
+
+**Inputs (sirf 2):** `InpLotSize`, `InpMaxDailyDDPct`. Baaki sab andar bana hai.
+
+**Nayi H1 trend strategies (17–19):**
+- H1 trend ka matlab: chalti H1 candle aur H1 EMA21, dono ek taraf (bullish ho to sirf BUY).
+- Strength 1/2/3 pichhli H1 candle aur H1 ADX (20/30) se tay hoti hai. Har strength alag strategy hai, aur learning dekhti hai kaun si kamaati hai.
+- Entry: har M1 candle jo trend ki taraf close ho.
+- Trade profit me trailing pe ho, to har nayi trend wali M1 candle pe aur orders lagte hain (stack).
+- H1 trend ulta hote hi sab band.
+
+**Asli ETH data ka test (pehle):** H1 trend + M1 entries spread 0.5 pe +0.08R, lekin 1.0 pe −0.21R. "Bahut strong trend" wale trades sabse zyada haare. Isliye orders trend ki taqat se nahi, **saboot se** badhte hain.
+
+**Paisa bachane wali cheezein (sab andar, koi input nahi):**
+- **Orders saboot se:** paper score 0.3/0.5/0.8 pe 3/6/10 orders, warna 1.
+- **Risk budget:** ek entry ke saare orders ka stop pe loss equity ke 2% se zyada nahi. Ek stack add ka trailing line pe loss 1% se zyada nahi. Zyada ho to orders kam ho jaate hain (min 1).
+- **Asli result ka check:** kisi strategy ke 3 asli loss lagatar → 60 min sirf paper. 10 asli trades ka average minus → 4 ghante sirf paper.
+- **Din ka profit lock:** aaj ka apna profit 1% se upar jaake aadha wapas aaye → trade band, phir baaki din har signal pe sirf 1 order (scalping chalta rahega).
+- **Spike guard:** M1 candle 3×ATR se badi ho → 3 min tak nayi asli entry nahi (paper chalta rahega).
+- **Position cap:** max 60 positions (broker ki limit kam ho to usse kam).
+- **Burst stop:** stack ka koi order fail ho (price badla ya broker busy) to baaki orders usi waqt ruk jaate hain.
+
+**Dashboard:** H1 trend aur strength, Protect line (day lock, spike, kitni strategies paper pe rukin), aur pichhle stack me kitne orders lage.
+**CSV:** asli trades ka hisaab bhi (real_trades_window, real_avg_R).
+
+**Dhyan rahe:** 10 orders = 10 guna risk. Win rate orders ki ginti se nahi badhta. Pehle demo. Profit ka koi promise nahi.
+
 ## StackFlip HFT X v3.10 (17 scalping strategies + smarter learning)
 
 File: `Experts/StackFlip_HFT_X_v3_10.mq5` (v3.00 ki jagah lagao; dono ek saath mat chalana)
