@@ -1,14 +1,13 @@
-; V.1.1 Dual Quant (DualQuant_V1_1.mq5) - XAUUSD - FINAL Safe: the 12 main inputs only, everything else is built in
+; V.1.1 Dual Quant (DualQuant_V1_1.mq5) - XAUUSD - FINAL Safe: the 11 main inputs only, everything else is built in
 ; Load on a XAUUSD chart. Base lot 10 (high probability 5x = 50 lot); new trades never stop (hedged/locked baskets are parked) - watch manually
 InpTradeMode=0
 InpScalpBaseLot=10.0
 InpSwingBaseLot=10.0
-InpCompoundLots=false
 InpScalpMinProfitUsd=4.0
 InpSwingMinProfitUsd=12.0
 InpProfitRetracePct=30.0
 InpMartiMaxMult=1.3
 InpFreezeTriggerLegs=3
-InpTrendTrailPct=50.0
+InpMaxDDPct=25.0
 InpHighProbLotMult=5.0
 InpHighProbLegs=3

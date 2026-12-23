@@ -54,7 +54,7 @@
 //|   v18.45: basket slots: a hedged / locked basket is parked and   |
 //|           keeps its own DCA, hedge, harvest, lock and trail;     |
 //|           new signals open in a free slot (magic + 2k), so new   |
-//|           trades never stop. Only 10 main inputs, rest built in. |
+//|           trades never stop. Only 11 main inputs, rest built in. |
 //|           Profit of closed baskets (50%) pays parked losers (pair |
 //|           close keeps the lock even); account loss >= 25% -> a    |
 //|           losing basket locks 1:1 instead of adding legs.         |
@@ -84,6 +84,8 @@
 //|           while a pair close is half done; no HP rest leg after   |
 //|           an opposite HP signal. Panel header shows SIDE: BOTH /  |
 //|           BUY ONLY / SELL ONLY (BOTH is the default).             |
+//|           Inputs: new Max DD % (account lock, default 25, 0 off); |
+//|           Compounding (off) and Trend Trail % (50) now built in.  |
 //|           (was M15); a fresh HP signal the other way banks the    |
 //|           whole winning side at once.                             |
 //|           candle -> entry on 50% pullback; failed breakout never |
@@ -204,7 +206,7 @@ const double             InpAutoRiskPct          = 0.50  ; // Auto Lot Risk % (w
 const double             InpMaxSingleLot         = 0.0   ; // FIXED (hidden): Hard Max Lot Per Order (0 = no EA cap: broker max per order, bigger lots split)
 const double             InpMaxBasketLots        = 0.0   ; // FIXED (hidden): Gross-lot cap per engine basket (0 = unlimited)
 const double             InpMaxCombinedLots      = 0.0   ; // FIXED (hidden): Gross-lot cap for both EA engines on this symbol (0 = unlimited)
-input bool               InpCompoundLots         = true  ; // Compounding: fixed base lot grows/shrinks with balance
+const bool               InpCompoundLots         = false ; // FIXED (hidden): Compounding off: the base lot stays as set
 const double             InpCompoundMaxX         = 3.0   ; // Compounding: max lot multiple (min is 0.5x)
 const double             InpCompoundStartBal     = 0.0   ; // Compounding: start balance (0 = balance at first run)
 
@@ -229,6 +231,7 @@ const double             InpMartiMaxLegX         = 0.0   ; // FIXED (hidden): Sm
 const int                InpMaxDcaCount          = 0     ; // Max legs per basket (0 = unlimited)
 const bool               InpUseFreezeLock        = true  ; // Emergency 1:1 Freeze Lock + Unwind
 input int                InpFreezeTriggerLegs    = 4     ; // Trigger 1:1 Freeze at N Open Legs
+input double             InpMaxDDPct             = 25.0  ; // Max DD %: account loss at this % of balance -> a losing basket locks 1:1, no more DCA (0 = off)
 
 const double             InpMaxDailyDDPct        = 0.0   ; // FIXED (hidden): Daily drawdown halt % (0 = off)
 const double             InpMaxPeakDDPct         = 0.0   ; // FIXED (hidden): Peak-equity drawdown halt % (0 = off)
@@ -443,7 +446,7 @@ const int    InpScalpWaitSec       = 0;     // Scalp wait after a close (sec, 0 
 const int    InpSwingWaitSec       = 0;     // Swing wait after a close (sec, 0 = no wait; was 60)
 const bool   InpSwingOnePerM15     = false; // Only one swing entry per M15 candle (false = no limit)
 const bool   InpTrendLooseTrail    = true;  // Trending market: loose trail, tight only when the trend flips
-input double InpTrendTrailPct      = 50.0;  // Trending market: trail gives back at least this % of the peak profit
+const double InpTrendTrailPct      = 50.0;  // FIXED (hidden): Trending market: trail gives back at least this % of the peak profit (self-tuned 30..85)
 const int    InpTrendMinMtf        = 7;     // Trending = HMM TREND and at least this many of 10 TFs on the trade side
 const bool   InpTrendNoPartial     = true;  // Trending market: no partial profit (whole runner rides)
 const int    InpTrendReleaseMin    = 15;    // Trend ride ends when the trend is gone this many minutes in a row (0 = only a confirmed flip ends it)
@@ -547,7 +550,7 @@ SlotCtx     gSwPark[SLOT_MAX];
 int         gScAct = 0, gSwAct = 0;   // slot the engine opens new trades in
 //--- v18.45 account care: profit pays parked losers + account-wide 1:1 lock (built in)
 const double SLOT_PAY_PCT    = 50.0;  // share of every profitable basket close that pays parked losers
-const double ACC_LOCK_DD_PCT = 25.0;  // account floating loss >= this % of balance -> losing baskets lock 1:1
+// v18.46: the account lock % is now the input InpMaxDDPct (default 25, 0 = off)
 double      gSlotPayBank = 0.0;       // $ from profitable closes waiting to pay parked losers
 datetime    gSlotPayT    = 0;
 ulong       gPayFixTk = 0, gPayFixMagic = 0; // second half of a pair close still to do
@@ -4997,7 +5000,7 @@ void ManageSmartRecovery(BasketState &st)
       // v18.45 account-wide lock: account deep in loss -> a losing basket locks 1:1 instead of adding
       // legs (only once it is a full recovery step against, so a fresh trade is not locked on spread)
       bool accLock = false;
-      if(!relockGuard && ACC_LOCK_DD_PCT > 0.0 && AccDDPct() >= ACC_LOCK_DD_PCT)
+      if(!relockGuard && InpMaxDDPct > 0.0 && AccDDPct() >= InpMaxDDPct)
       {
          double netL = MathAbs(b.buyLots - b.sellLots);
          accLock = (netL > 0.0 && -b.netPL >= MoneyPerPriceUnit(netL) * GetRecoveryStepDist(st.isScalp));
@@ -8286,7 +8289,7 @@ string SlotSummary()
       if(k != gScAct && gScPark[k].used) { GetBasketInfo(SlotMagic(true, k), b);  nSc++; plSc += b.netPL; }
       if(k != gSwAct && gSwPark[k].used) { GetBasketInfo(SlotMagic(false, k), b); nSw++; plSw += b.netPL; }
    }
-   string acc = (AccDDPct() >= ACC_LOCK_DD_PCT) ? (" | ACC DD " + DoubleToString(AccDDPct(), 0) + "% LOCK") : "";
+   string acc = (InpMaxDDPct > 0.0 && AccDDPct() >= InpMaxDDPct) ? (" | ACC DD " + DoubleToString(AccDDPct(), 0) + "% LOCK") : "";
    if(nSc + nSw == 0) return acc;
    return " | PARKED SC " + IntegerToString(nSc) + " $" + DoubleToString(plSc, 0) +
           " SW " + IntegerToString(nSw) + " $" + DoubleToString(plSw, 0) +
@@ -8435,6 +8438,11 @@ int OnInit()
       InpTrailTuneMin >= InpTrailTuneMax || InpDailyProfitLockPct < 0.0)
    {
       Print("INIT FAILED: an SMC pack / learning input (groups 16-17) is out of range. Check the journal values.");
+      return INIT_PARAMETERS_INCORRECT;
+   }
+   if(InpMaxDDPct < 0.0 || InpMaxDDPct >= 100.0) // v18.46
+   {
+      Print("INIT FAILED: Max DD % must be 0 (off) .. 99.");
       return INIT_PARAMETERS_INCORRECT;
    }
    // v18.43 range check for group 18
