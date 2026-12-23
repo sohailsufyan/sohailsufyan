@@ -483,6 +483,19 @@ Sirf 2 inputs: **Lot size** (fixed) aur **Max daily DD %**. Baaki sab andar buil
 
 High risk hai, pyramiding ke saath. Gap ya spike pe nuksaan socha hua se zyada ho sakta hai. **Pehle demo pe chalao.**
 
+## StackFlip HFT X v3.30 (v3.20 + news filter)
+
+File: `Experts/StackFlip_HFT_X_v3_30.mq5` (v3.20 ki jagah lagao)
+
+- **News (MT5 economic calendar, sirf high impact):** USD aur symbol ki currencies.
+  - News se 30 min pehle se 30 min baad tak koi nayi asli entry nahi, stack ya pyramid add bhi nahi.
+  - Khule trades news se 2 min pehle band ho jaate hain.
+  - Paper learning chalti rehti hai.
+  - Dashboard pe agli news aur PAUSE dikhta hai.
+  - Strategy Tester me calendar nahi hota, isliye wahan news filter off rehta hai.
+- **Doosre trades:** EA sirf apne symbol + apne magic wale trades ko chhoota hai. Manual, doosre EA ya doosre symbol ke trades ko nahi. DD aur guard bhi sirf apne trades ginte hain.
+- **Lot 0.1:** gold pe ek order ka 2u stop lagbhag $10 hota hai (ATR pe nirbhar). 2% risk budget ki wajah se 10 orders ke liye kareeb $5,000 equity chahiye. Kam equity pe orders apne aap kam ho jaate hain.
+
 ## StackFlip HFT X v3.20 (H1 trend stack + money protection)
 
 File: `Experts/StackFlip_HFT_X_v3_20.mq5` (v3.10 ki jagah lagao; dono ek saath mat chalana)
