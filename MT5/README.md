@@ -483,6 +483,48 @@ Sirf 2 inputs: **Lot size** (fixed) aur **Max daily DD %**. Baaki sab andar buil
 
 High risk hai, pyramiding ke saath. Gap ya spike pe nuksaan socha hua se zyada ho sakta hai. **Pehle demo pe chalao.**
 
+## StackFlip HFT X v3.10 (17 scalping strategies + smarter learning)
+
+File: `Experts/StackFlip_HFT_X_v3_10.mq5` (v3.00 ki jagah lagao; dono ek saath mat chalana)
+
+**Inputs (sirf 2):** `InpLotSize` aur `InpMaxDailyDDPct` (0 = off). Koi spread rule nahi, koi session ya news block nahi.
+
+**Playbook se sirf pure M1 scalping strategies li hain (swing wali sab hata di):**
+- Pehle ki 8: TickBurst, HolyGrail, Sweep+MSS, FVG-CE, Squeeze, Engulf, RSI2, InsideBar
+- Nayi 9:
+  - ORB-Retest: London 08:00 aur NY 13:30 UTC ke pehle 15 min ka range, breakout ke baad edge ka retest
+  - AsiaBreak: Asian range (00:00–07:00 UTC) ka pehla strong breakout
+  - PDH/L-Sweep: pichhle din ka high/low wick se toda aur andar close
+  - EQ-Raid: equal highs/lows (liquidity) ka raid aur andar close
+  - SFP: 10-bar high/low ka swing failure
+  - Pin@Level: key level pe pin bar. Levels: Y/6M/3M/M/W/3D/D ka OHLC aur round number
+  - IFVG: inverse FVG ka retest
+  - BB-Fade: Bollinger outer band se wapsi
+  - VWAP-2SD: din ke VWAP ke 2-sigma band se wapsi
+
+**Learning (koi shart nahi, sirf learning):**
+- Har signal pehle **paper pe** trade hota hai, spread ke saath.
+- Har strategy 4 haalat me alag seekhti hai (68 arms):
+  - bada bias ke saath ya khilaaf (EMA21 on D1/3D/W1, 3 me se 2 vote)
+  - market trend me ya chop me (M5 ADX + Choppiness)
+- **LIVE (asli paise) sirf tab**, jab ye sab sach hon:
+  - strategy ke 20+ aur us haalat ke 10+ paper trades ho chuke hon
+  - poori history ka average +0.20R ya usse upar ho
+  - proof test pass ho: average − 1 standard error > 0, yaani lucky streak se LIVE nahi hoga
+  - haal ka score bhi positive ho
+- Score girte hi strategy wapas TEST pe. v3.10 ki learning nayi shuru hoti hai.
+
+**Dashboard:** Bias (D1/3D/W1), Regime (trend/chop, ADX, CHOP), aur har strategy ke paper trades, **jeet %**, avg R aur kitni haalat me LIVE.
+
+**CSV report:** har 15 min me `MQL5/Files/HFX_<symbol>_<magic>.csv` banti hai. Usme har strategy ke trades, win %, avg R, haal ka R, total R, max DD aur har haalat ka hisaab hota hai.
+
+**Exits, pyramid, DD aur safety** v3.00 jaise hi hain (neeche dekho). Naya: broker filling type mana kare (10030) to EA agla filling type try karta hai.
+
+**Dhyan rahe**
+- Session times UTC me hain. Strategy Tester me MT5 TimeGMT = server time deta hai, isliye tester me ORB aur Asia ka time broker offset jitna khisak sakta hai. Live me sahi hai.
+- Asli data pe zyadatar M1 setups spread ke baad minus me the. Isliye EA tab tak asli trade nahi leta jab tak paper pe edge saabit na ho. Ho sakta hai pehle 1–2 din koi LIVE trade na aaye.
+- Pehle demo. Profit ka koi promise nahi.
+
 ## StackFlip HFT X v3.00 (tick scalper + learning, any symbol)
 
 File: `Experts/StackFlip_HFT_X_v3_00.mq5`
