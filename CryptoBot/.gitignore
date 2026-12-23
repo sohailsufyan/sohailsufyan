@@ -1,0 +1,11 @@
+# API keys, passwords aur local data kabhi GitHub par nahi
+user_data/*
+!user_data/config_spot.json
+!user_data/config_futures.json
+!user_data/config_private.example.json
+!user_data/setup_private.py
+!user_data/strategies/
+__pycache__/
+chart/*.html
+!chart/template.html
+.pytest_cache/
