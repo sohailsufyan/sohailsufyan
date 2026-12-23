@@ -98,6 +98,11 @@
 //|           is locked, one base-lot trend trade in a free slot, all |
 //|           its profit pays locked losers, locks at 1 step, not at  |
 //|           Max DD.                                                 |
+//|   v18.48: built-in strategies: SQZ_BRK (M15 squeeze breakout      |
+//|           vote), structure trail (trend ride exit behind the last |
+//|           swing, close on a break), VWAP_RV (range reversion at   |
+//|           VWAP +/- 2 SD when nothing else votes), DCA step wider  |
+//|           in volatility spikes and crypto weekends.               |
 //|           (was M15); a fresh HP signal the other way banks the    |
 //|           whole winning side at once.                             |
 //|           candle -> entry on 50% pullback; failed breakout never |
@@ -191,7 +196,7 @@ struct BasketState
    string   statusText;
 };
 
-#define TAG_MAX 30   // v18.42: number of tracked setups
+#define TAG_MAX 32   // v18.42: number of tracked setups (v18.48: + SQZ_BRK, VWAP_RV)
 #define SLOT_MAX 30  // v18.45: baskets per engine (slot k magic = engine magic + 2k)
 
 struct TagStat
@@ -568,6 +573,25 @@ const double AVG_GAP_ATR      = 0.5;   // average recovery: min gap to the last 
 const double AVG_GUARD_ATR    = 0.5;   // average recovery: relock guard pulled to this far behind the new leg
 const int    AVG_HP_FRESH_SEC = 300;   // average recovery: an HP signal this fresh confirms the turn
 const int    FRC_HP_FRESH_SEC = 120;   // fast recovery: an HP signal this fresh gives the direction
+// v18.48 built-in strategies (no inputs)
+const int    SQZ_LOOK         = 8;     // squeeze breakout: bars (M15) checked before the breakout bar
+const int    SQZ_MIN_BARS     = 6;     // ... of which at least this many were squeezed (BB(20,2) inside KC(20,1.5 ATR))
+const double SQZ_KC_MULT      = 1.5;
+const int    SQZ_VALID_MIN    = 45;    // the breakout votes for this long (or until it is used)
+const double SQZ_CHASE_ATR    = 1.5;   // no vote once price is this x ATR(M15) past the range edge
+const double STRUCT_RIDE_GIVE = 70.0;  // trend ride with structure intact: give back up to this % of the peak
+const double STRUCT_STOP_ATR  = 0.2;   // runner stop at least this x ATR beyond the protected swing
+const int    STRUCT_LOOK      = 60;    // bars searched for the protected swing
+const double VR_SD_MULT       = 2.0;   // range reversion: VWAP +/- 2 standard deviations
+const double VR_MIN_ROOM_ATR  = 1.0;   // ... and at least 1 x ATR(M5) of room back to the VWAP
+const double VOL_SPIKE_RATIO  = 1.3;   // DCA step: last hour's M15 range vs the day's ATR above this -> wider step
+const double VOL_STEP_MAX     = 2.0;   // ... at most 2x
+const double VOL_WEEKEND_MULT = 1.25;  // crypto weekend (thin market): step x1.25
+int      gSqzDir = 0;   datetime gSqzExp = 0, gSqzBarT = 0, gSqzSigT = 0; double gSqzEdge = 0.0;
+int      gVrDir  = 0;   datetime gVrExp  = 0;
+double   gVwapSd = 0.0;
+double   gVolStepMult = 1.0;
+double   gStructPx[4];  datetime gStructT[4]; // protected swing cache: M15 low/high, M5 low/high
 // v18.46: the account lock % is now the input InpMaxDDPct (default 25, 0 = off)
 double      gSlotPayBank = 0.0;       // $ from profitable closes waiting to pay parked losers
 datetime    gSlotPayT    = 0;
@@ -842,6 +866,8 @@ void   UpdatePanel(bool force = false);
 string SlotSummary(); // v18.45
 bool   SlotParkNow(bool sc, string why); // v18.45
 void   SaveSlotBankGV(); // v18.45
+double StructLevel(int dir, ENUM_TIMEFRAMES tf);              // v18.48
+bool   StructBroken(int dir, ENUM_TIMEFRAMES tf, double lvl); // v18.48
 void   HppRecord(bool sc, int entReg, bool win); // v18.46
 void   DrawSignalArrow(string tag, int dir, double price);
 double CalcFastAtr(ENUM_TIMEFRAMES tf, int period);
@@ -1076,12 +1102,19 @@ double GetAtrM15()
 }
 
 // Recovery step: ATR-based, never below the input/calibrated minimum (points).
-double GetRecoveryStepDist(bool isScalp)
+// normal recovery step (no volatility widening): lock distances stay on this
+double GetRecoveryStepRaw(bool isScalp)
 {
    double minDist = (isScalp ? gEffScalpStepPts : gEffSwingStepPts) * _Point;
    double atr = GetAtrM15();
    if(atr <= 0.0) return minDist;
    return MathMax(minDist, atr * (isScalp ? ATR_STEP_MULT_SCALP : ATR_STEP_MULT_SWING));
+}
+
+// DCA step. v18.48: wider in a volatility spike / a thin crypto weekend (fewer, wider legs)
+double GetRecoveryStepDist(bool isScalp)
+{
+   return GetRecoveryStepRaw(isScalp) * MathMax(1.0, gVolStepMult);
 }
 
 // Money value of a 1.0 price move for the given lots.
@@ -1395,6 +1428,24 @@ double SideAvgOpen(ulong magic, int dir)
       pv += vol * PositionGetDouble(POSITION_PRICE_OPEN);
    }
    return (v > 0.0) ? pv / v : 0.0;
+}
+
+// v18.48: open price of the oldest leg of one side = where the basket started
+double SideFirstOpen(ulong magic, int dir)
+{
+   double px = 0.0;
+   long   t0 = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != magic) continue;
+      bool isBuy = ((int)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      if((dir > 0) != isBuy) continue;
+      long tm = PositionGetInteger(POSITION_TIME_MSC);
+      if(t0 == 0 || tm < t0) { t0 = tm; px = PositionGetDouble(POSITION_PRICE_OPEN); }
+   }
+   return px;
 }
 
 // v18.45: lots of high-probability extra legs open in this basket (comment "_HPADD_")
@@ -2017,7 +2068,8 @@ void InitAdaptiveTagWeights()
       "TRAP", "PA_PIN", "TL3", "TLB",
       "BRK_BOOM", "RE_TREND", "MISS_TR", "RUN_PULL",
       "SWP_POI", "SES_SWP", "SLV_BLT", "NY_ORB", "LDN_ORB",          // v18.42 SMC pack
-      "OTE_FIB", "EQL_EQH", "H1C3", "IFVG_M1", "NEWS_CONT"
+      "OTE_FIB", "EQL_EQH", "H1C3", "IFVG_M1", "NEWS_CONT",
+      "SQZ_BRK", "VWAP_RV"                                            // v18.48
    };
    gTagStatCount = TAG_MAX;
    for(int i = 0; i < gTagStatCount; i++)
@@ -2117,7 +2169,7 @@ bool LrnBlocked(string tag, string &why, int dir = 0)
    if(InpLrnSession && LrnCtxBad(i, LrnSesIdx(), InpLrnOffWinPct)) { why = "LEARN OFF " + tag + " " + LrnCtxName(LrnSesIdx()); return true; }
    if(InpLrnRegime  && LrnCtxBad(i, LrnRegIdx(), InpLrnOffWinPct)) { why = "LEARN OFF " + tag + " " + LrnCtxName(LrnRegIdx()); return true; }
    if(InpLrnBias && dir != 0 && LrnCtxBad(i, LrnBiasIdx(dir), InpLrnOffWinPct)) { why = "LEARN OFF " + tag + " " + LrnCtxName(LrnBiasIdx(dir)); return true; }
-   if(InpSmcMaxPerSession > 0 && i >= 20 && gSesCapKey[i] == SmcSesKey() && gSesCapCnt[i] >= InpSmcMaxPerSession)
+   if(InpSmcMaxPerSession > 0 && i >= 20 && i < 30 && gSesCapKey[i] == SmcSesKey() && gSesCapCnt[i] >= InpSmcMaxPerSession)
    { why = "SESSION CAP " + tag; return true; }
    return false;
 }
@@ -2640,6 +2692,17 @@ void UpdateInstitutionalVolumeSuite()
       if(hi > maxP) maxP = hi;
    }
    if(volSum > 0.0) gSessionVwap = pvSum / volSum;
+   // v18.48: volume-weighted standard deviation around the VWAP (range reversion bands)
+   if(volSum > 0.0 && gSessionVwap > 0.0)
+   {
+      double varSum = 0.0;
+      for(int i = 1; i <= vpBars; i++)
+      {
+         double tp = (iHigh(_Symbol, PERIOD_M5, i) + iLow(_Symbol, PERIOD_M5, i) + iClose(_Symbol, PERIOD_M5, i)) / 3.0;
+         varSum += GetEffectiveBarVol(PERIOD_M5, i) * (tp - gSessionVwap) * (tp - gSessionVwap);
+      }
+      gVwapSd = MathSqrt(MathMax(0.0, varSum / volSum));
+   }
 
    if(!gOfProfileReady && maxP > minP + _Point) // v18.27: tick profile takes over when ready
    {
@@ -4969,8 +5032,27 @@ void ManageUnlimitedTrendExit(BasketState &st)
          if(riding) rm = MathMax(1.0, rm);       // trend running: never tighter than normal
          if(atr15 > 0.0 && gSwingPeakPx > 0.0)
             runStop = (domDir > 0) ? gSwingPeakPx - SW_RUN_ATR_MULT * rm * atr15 : gSwingPeakPx + SW_RUN_ATR_MULT * rm * atr15;
+         // v18.48 structure trail: riding -> the stop sits behind the protected M15 swing (looser);
+         // an M15 close beyond that swing = the trend turned -> close now (profit only)
+         bool sIntact = false;
+         if(riding)
+         {
+            double sLvl = StructLevel(domDir, PERIOD_M15);
+            if(StructBroken(domDir, PERIOD_M15, sLvl))
+            {
+               riding = false; // normal runner trail until the swing is reclaimed
+               if(b.netPL > 0.50) { CloseBasketSafe(st, "RUNNER STRUCTURE BREAK"); return; }
+            }
+            else if(sLvl > 0.0 && atr15 > 0.0)
+            {
+               sIntact = true;
+               double sStop = (domDir > 0) ? sLvl - STRUCT_STOP_ATR * atr15 : sLvl + STRUCT_STOP_ATR * atr15;
+               if(runStop > 0.0) runStop = (domDir > 0) ? MathMin(runStop, sStop) : MathMax(runStop, sStop);
+            }
+         }
          bool atrHit  = (runStop > 0.0 && ((domDir > 0 && curPx <= runStop) || (domDir < 0 && curPx >= runStop)));
          double give  = htfFlip ? SW_RUN_FLIP_GIVEBACK : (riding ? MathMax(SW_RUN_GIVEBACK, TrendTrailPct()) : SW_RUN_GIVEBACK);
+         if(sIntact) give = MathMax(give, STRUCT_RIDE_GIVE);
          gLastTrailPct[1] = give;
          double runFloor = st.peakProfit * (1.0 - give / 100.0);
          bool giveHit = (b.netPL <= runFloor);
@@ -5011,17 +5093,33 @@ void ManageUnlimitedTrendExit(BasketState &st)
       bool ridingT = (!trendFlipped && ridingNow);
       if(ridingT) // v18.43: trend running -> loose trail; room / self-tune may loosen it, never tighten it
          retracePct = MathMin(90.0, MathMax(TrendTrailPct(), LrnTrailRetracePct(!actAsSwing) + MathMax(0.0, RoomTrailAdj(domDir))));
+      // v18.48 structure trail: riding with the protected swing (M15 swing / M5 scalp) intact -> looser;
+      // a close beyond it = the trend turned -> close now (profit only), else back to the tight trail
+      bool sBrk = false;
+      if(ridingT)
+      {
+         ENUM_TIMEFRAMES sTf = actAsSwing ? PERIOD_M15 : PERIOD_M5;
+         double sLvl = StructLevel(domDir, sTf);
+         if(StructBroken(domDir, sTf, sLvl))
+         {
+            if(b.netPL > 0.50) { CloseBasketSafe(st, "STRUCTURE BREAK PROFIT"); return; }
+            sBrk = true;     // in less than $0.50 profit: tight trail until the swing is reclaimed
+            ridingT = false;
+            retracePct = InpTightFlipRetracePct;
+         }
+         else if(sLvl > 0.0) retracePct = MathMin(90.0, MathMax(retracePct, STRUCT_RIDE_GIVE));
+      }
       gLastTrailPct[st.isScalp ? 0 : 1] = retracePct;
       double floorProfit = st.peakProfit * (1.0 - retracePct / 100.0);
       if(floorProfit < 0.50) floorProfit = 0.50;
 
       if(b.netPL <= floorProfit && b.netPL > 0.0)
       {
-         if(!trendFlipped) LrnTrailNote(!actAsSwing, domDir, ridingT); // v18.42: judge this exit later (v18.43: trend slot)
-         CloseBasketSafe(st, trendFlipped ? "FLIP TIGHT PROFIT SL" : "RUNNER TRAIL PROFIT");
+         if(!trendFlipped && !sBrk) LrnTrailNote(!actAsSwing, domDir, ridingT); // v18.42: judge this exit later (v18.43: trend slot)
+         CloseBasketSafe(st, trendFlipped ? "FLIP TIGHT PROFIT SL" : (sBrk ? "STRUCTURE BREAK PROFIT" : "RUNNER TRAIL PROFIT"));
          return;
       }
-      st.statusText = (trendFlipped ? "TIGHT SL $" : (ridingT ? "TREND RIDE $" : "RIDE PEAK $")) + DoubleToString(st.peakProfit, 1) +
+      st.statusText = (trendFlipped ? "TIGHT SL $" : (sBrk ? "STRUCT BREAK $" : (ridingT ? "TREND RIDE $" : "RIDE PEAK $"))) + DoubleToString(st.peakProfit, 1) +
                       " trail " + DoubleToString(retracePct, 0) + "%";
    }
 }
@@ -5169,22 +5267,36 @@ void ManageSmartRecovery(BasketState &st)
       if(!relockGuard && InpMaxDDPct > 0.0 && AccDDPct() >= InpMaxDDPct)
       {
          double netL = MathAbs(b.buyLots - b.sellLots);
-         accLock = (netL > 0.0 && -b.netPL >= MoneyPerPriceUnit(netL) * GetRecoveryStepDist(st.isScalp));
+         accLock = (netL > 0.0 && -b.netPL >= MoneyPerPriceUnit(netL) * GetRecoveryStepRaw(st.isScalp));
       }
       bool frcLock = false; // v18.47: a fast-recovery trade one recovery step against locks 1:1 at once
       if(!relockGuard && isFrc)
       {
          double netF = MathAbs(b.buyLots - b.sellLots);
-         frcLock = (netF > 0.0 && -b.netPL >= MoneyPerPriceUnit(netF) * GetRecoveryStepDist(st.isScalp));
+         frcLock = (netF > 0.0 && -b.netPL >= MoneyPerPriceUnit(netF) * GetRecoveryStepRaw(st.isScalp));
+      }
+      // v18.48: while the DCA step is widened, the lock still comes at the normal distance
+      // (LEGS-1 normal steps from the first entry) - with fewer lots open, so a smaller locked loss
+      bool volLock = false;
+      if(!relockGuard && !isFrc && gVolStepMult > 1.0 + 1e-9 && InpFreezeTriggerLegs > 1 && b.buyLots != b.sellLots)
+      {
+         int    vd   = (b.buyLots > b.sellLots) ? 1 : -1;
+         double v0   = SideFirstOpen(st.magic, vd);
+         double vPx  = (vd > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_BID) : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+         double vSp  = SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID);
+         double vStp = GetRecoveryStepRaw(st.isScalp);
+         if(InpSpreadAdaptiveRec && vSp > 0.0) vStp = MathMax(vStp, vSp * 4.5);
+         double vAdv = (v0 > 0.0 && vPx > 0.0) ? ((vd > 0) ? v0 - vPx : vPx - v0) : 0.0;
+         volLock = (vStp > 0.0 && vAdv >= (InpFreezeTriggerLegs - 1) * vStp);
       }
       int recLegs = RecLegCount(st.magic); // v18.46 fix: entry + DCA / hedge / lock legs only
-      if((!relockGuard && recLegs >= InpFreezeTriggerLegs) || accLock || frcLock || (InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct))
+      if((!relockGuard && recLegs >= InpFreezeTriggerLegs) || accLock || frcLock || volLock || (InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct))
       {
          string rsn = frcLock ? "FAST RECOVERY 1 STEP"
                       : (accLock ? ("ACCOUNT DD " + DoubleToString(AccDDPct(), 1) + "%")
                       : ((InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct)
                          ? ("DD " + DoubleToString(basketDDPct, 1) + "%")
-                         : ("LEGS " + IntegerToString(recLegs))));
+                         : ((volLock && recLegs < InpFreezeTriggerLegs) ? "VOL STEP DISTANCE" : ("LEGS " + IntegerToString(recLegs)))));
          if(ExecuteEmergencyFreezeLock(st, b, rsn)) EaNotify(st.tag + " 1:1 FREEZE LOCK (" + rsn + ") DD $" + DoubleToString(b.netPL, 2));
          return;
       }
@@ -6219,6 +6331,151 @@ bool SendHpAdd(BasketState &st, const BasketInfo &b, int dir, string tag, double
    return true;
 }
 
+//+------------------------------------------------------------------+
+//| v18.48 BUILT-IN STRATEGIES                                        |
+//| 1 SQZ_BRK: M15 squeeze (BB 20,2 inside KC 20,1.5 ATR for 6 of 8   |
+//|   bars) releases and a strong M15 candle closes beyond the        |
+//|   squeeze range -> votes that way for 45 min (until used).        |
+//| 2 Structure trail: while a trend rides, the exit follows the last |
+//|   swing low / high (M15 swing, M5 scalp); M15/M5 close beyond it  |
+//|   = trend turned -> close at once (profit only).                  |
+//| 3 VWAP_RV: in HMM RANGE an M5 rejection at VWAP +/- 2 SD votes    |
+//|   back toward the VWAP, only when no other setup votes.           |
+//| 4 DCA step x up to 2 in a volatility spike, x1.25 crypto weekend. |
+//+------------------------------------------------------------------+
+// BB(20,2) inside KC(20 SMA, 1.5 ATR20) on M15 bar s (same middle line: 2 SD < 1.5 ATR)
+bool SqzAt(int s)
+{
+   double sum = 0.0, sum2 = 0.0, tr = 0.0;
+   for(int i = s; i < s + 20; i++)
+   {
+      double c = iClose(_Symbol, PERIOD_M15, i), h = iHigh(_Symbol, PERIOD_M15, i), l = iLow(_Symbol, PERIOD_M15, i);
+      double pc = iClose(_Symbol, PERIOD_M15, i + 1);
+      if(c <= 0.0 || h <= 0.0 || l <= 0.0 || pc <= 0.0) return false;
+      sum += c; sum2 += c * c;
+      tr += MathMax(h - l, MathMax(MathAbs(h - pc), MathAbs(l - pc)));
+   }
+   double mean = sum / 20.0, sd = MathSqrt(MathMax(0.0, sum2 / 20.0 - mean * mean)), atr = tr / 20.0;
+   return (atr > 0.0 && 2.0 * sd < SQZ_KC_MULT * atr);
+}
+
+// runs every tick, works once per new M15 bar
+void SqzUpdate()
+{
+   if(gSqzDir != 0 && TimeCurrent() > gSqzExp) gSqzDir = 0;
+   datetime t = iTime(_Symbol, PERIOD_M15, 0);
+   if(t == gSqzBarT) return;
+   gSqzBarT = t;
+   if(iBars(_Symbol, PERIOD_M15) < SQZ_LOOK + 30) return;
+   if(t - gSqzSigT < SQZ_LOOK * PeriodSeconds(PERIOD_M15)) return; // one signal per squeeze (no repeat on the next bars)
+   // (bar 1 itself may still read as squeezed: one breakout candle barely widens a 20-bar band)
+   int on = 0;
+   for(int i = 2; i <= SQZ_LOOK + 1; i++) if(SqzAt(i)) on++;
+   if(on < SQZ_MIN_BARS) return;
+   int hiI = iHighest(_Symbol, PERIOD_M15, MODE_HIGH, SQZ_LOOK, 2);
+   int loI = iLowest(_Symbol, PERIOD_M15, MODE_LOW, SQZ_LOOK, 2);
+   if(hiI < 0 || loI < 0) return;
+   double rHi = iHigh(_Symbol, PERIOD_M15, hiI), rLo = iLow(_Symbol, PERIOD_M15, loI);
+   double o1 = iOpen(_Symbol, PERIOD_M15, 1), c1 = iClose(_Symbol, PERIOD_M15, 1);
+   double h1 = iHigh(_Symbol, PERIOD_M15, 1), l1 = iLow(_Symbol, PERIOD_M15, 1);
+   bool body = (h1 > l1 && MathAbs(c1 - o1) >= 0.5 * (h1 - l1));
+   int d = 0;
+   if(body && c1 > o1 && c1 > rHi) d = 1;
+   else if(body && c1 < o1 && c1 < rLo) d = -1;
+   if(d == 0) return;
+   gSqzDir  = d;
+   gSqzEdge = (d > 0) ? rHi : rLo;
+   gSqzExp  = TimeCurrent() + SQZ_VALID_MIN * 60;
+   gSqzSigT = t;
+   Print("SQZ_BRK ", (d > 0 ? "BUY" : "SELL"), ": M15 squeeze released, range ", DoubleToString(rLo, _Digits), " - ", DoubleToString(rHi, _Digits));
+}
+
+// the breakout still holds: price beyond the range edge, not chased too far
+bool SqzVoteOk()
+{
+   if(gSqzDir == 0 || TimeCurrent() > gSqzExp) return false;
+   double atr = GetAtrM15();
+   double px  = (gSqzDir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_BID) : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   if(atr <= 0.0 || px <= 0.0) return false;
+   double past = (gSqzDir > 0) ? (px - gSqzEdge) : (gSqzEdge - px);
+   return (past > 0.0 && past <= SQZ_CHASE_ATR * atr);
+}
+
+// runs on each new M5 bar: range reversion signal at the VWAP bands
+void VrUpdate()
+{
+   if(gVrDir != 0 && TimeCurrent() > gVrExp) gVrDir = 0;
+   if(gHmmState != HMM_RANGING || gSessionVwap <= 0.0 || gVwapSd <= 0.0) return;
+   double up = gSessionVwap + VR_SD_MULT * gVwapSd, dn = gSessionVwap - VR_SD_MULT * gVwapSd;
+   double o1 = iOpen(_Symbol, PERIOD_M5, 1), c1 = iClose(_Symbol, PERIOD_M5, 1);
+   double h1 = iHigh(_Symbol, PERIOD_M5, 1), l1 = iLow(_Symbol, PERIOD_M5, 1);
+   double atr5 = CalcFastAtr(PERIOD_M5, 14);
+   if(atr5 <= 0.0 || MathAbs(c1 - gSessionVwap) < VR_MIN_ROOM_ATR * atr5) return;
+   int d = 0;
+   if(h1 >= up && c1 < up && c1 < o1 && c1 > gSessionVwap) d = -1;      // rejected at the upper band
+   else if(l1 <= dn && c1 > dn && c1 > o1 && c1 < gSessionVwap) d = 1;  // rejected at the lower band
+   if(d == 0) return;
+   gVrDir = d;
+   gVrExp = TimeCurrent() + 300; // one M5 bar
+}
+
+// the reversion trade still has its way back to the VWAP
+bool VrVoteOk()
+{
+   if(gVrDir == 0 || TimeCurrent() > gVrExp || gHmmState != HMM_RANGING || gSessionVwap <= 0.0) return false;
+   double px = (gVrDir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   return (gVrDir > 0) ? (px > 0.0 && px < gSessionVwap) : (px > gSessionVwap);
+}
+
+// runs on each new M5 bar: DCA step multiplier
+void VolStepUpdate()
+{
+   double m = 1.0;
+   double base = CalcFastAtr(PERIOD_M15, 96); // about one day of M15
+   double tr = 0.0;
+   int n = 0;
+   for(int i = 1; i <= 4; i++) // the last hour
+   {
+      double h = iHigh(_Symbol, PERIOD_M15, i), l = iLow(_Symbol, PERIOD_M15, i), pc = iClose(_Symbol, PERIOD_M15, i + 1);
+      if(h <= 0.0 || l <= 0.0 || pc <= 0.0) continue;
+      tr += MathMax(h - l, MathMax(MathAbs(h - pc), MathAbs(l - pc)));
+      n++;
+   }
+   double recent = (n > 0) ? tr / n : 0.0;
+   if(base > 0.0 && recent > VOL_SPIKE_RATIO * base) m = MathMin(VOL_STEP_MAX, recent / base);
+   if(gAssetProfile == "CRYPTO")
+   {
+      MqlDateTime u;
+      TimeToStruct(TimeCurrent() - (datetime)SrvGmtOffsetSec(), u); // tester-safe UTC
+      if(u.day_of_week == 0 || u.day_of_week == 6) m *= VOL_WEEKEND_MULT;
+   }
+   gVolStepMult = MathMin(VOL_STEP_MAX, MathMax(1.0, m));
+}
+
+// protected swing for a trend ride: newest confirmed swing low (dir > 0) / high (dir < 0), cached per bar
+double StructLevel(int dir, ENUM_TIMEFRAMES tf)
+{
+   int ix = ((tf == PERIOD_M15) ? 0 : 2) + ((dir > 0) ? 0 : 1);
+   datetime t = iTime(_Symbol, tf, 0);
+   if(gStructT[ix] != t)
+   {
+      gStructT[ix]  = t;
+      gStructPx[ix] = 0.0;
+      double px[];
+      int    bi[];
+      if(SmcSwings(tf, STRUCT_LOOK, dir < 0, px, bi, 1) > 0) gStructPx[ix] = px[0];
+   }
+   return gStructPx[ix];
+}
+
+// the last closed bar of tf closed beyond the protected swing (trend turned)
+bool StructBroken(int dir, ENUM_TIMEFRAMES tf, double lvl)
+{
+   if(lvl <= 0.0) return false;
+   double c1 = iClose(_Symbol, tf, 1);
+   return (c1 > 0.0 && ((dir > 0) ? (c1 < lvl) : (c1 > lvl)));
+}
+
 void ExecuteScalpEntry()
 {
    if(!ScalpOn() || gTradingPaused) return;
@@ -6315,7 +6572,10 @@ void ExecuteScalpEntry()
       vB += gSmcSwB; vS += gSmcSwS;
       if(tB == "") tB = gSmcSwTagB;
       if(tS == "") tS = gSmcSwTagS;
+      if(SqzVoteOk()) EngVote(gSqzDir, "SQZ_BRK", vB, vS, tB, tS); // v18.48 swing-class setup
    }
+   // v18.48 range reversion: only when no other setup votes (never makes a conflict)
+   if(vB == 0 && vS == 0 && VrVoteOk()) EngVote(gVrDir, "VWAP_RV", vB, vS, tB, tS);
    if(gImDir > 0 && vB > 0) vB++; else if(gImDir < 0 && vS > 0) vS++; // v18.46 C: intermarket vote
    // v18.43: with a D1/3D/W1 bias, setups against it do not vote (they cannot block a with-bias trade)
    if(ActiveBias() > 0) { vS = 0; tS = ""; } else if(ActiveBias() < 0) { vB = 0; tB = ""; }
@@ -6353,7 +6613,7 @@ void ExecuteScalpEntry()
    // Live Volume, VWAP, Tick Tape & L2 DOM Protection Filters
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   if(!InpNoEntryBlocks && !bbEntry && !smcEntry && InpVwapScalpFilter && gSessionVwap > 0.0)
+   if(!InpNoEntryBlocks && !bbEntry && !smcEntry && tag != "VWAP_RV" && InpVwapScalpFilter && gSessionVwap > 0.0)
    {
       if(dir > 0 && bid < gSessionVwap) { NoteBlock("SCALP VWAP"); return; }
       if(dir < 0 && ask > gSessionVwap) { NoteBlock("SCALP VWAP"); return; }
@@ -6433,6 +6693,7 @@ void ExecuteScalpEntry()
    {
       gBasketCacheValid    = false;
       gScalp.entryTag      = tag;
+      if(tag == "SQZ_BRK") gSqzDir = 0; else if(tag == "VWAP_RV") gVrDir = 0; // v18.48: one trade per signal
       MarkTagEntry(tag); // v18.39
       gScHp = hp;
       gScRcv = false; // v18.46
@@ -6487,6 +6748,7 @@ void ExecuteSwingEntry()
       EngVote(gSwReDir, "RE_TREND", vB, vS, tB, tS);
    if(gMissDir != 0 && gHmmState == HMM_TRENDING && MtfInDir(gMissDir) >= MISS_MIN_MTF && TrendPullbackOk(PERIOD_M5, gMissDir))
       EngVote(gMissDir, "MISS_TR", vB, vS, tB, tS);
+   if(SqzVoteOk()) EngVote(gSqzDir, "SQZ_BRK", vB, vS, tB, tS); // v18.48 squeeze breakout
    string bTag = "";
    int bDir = EvaluateBayesianSwing(bTag);
    if(bDir != 0) EngVote(bDir, bTag, vB, vS, tB, tS);
@@ -6498,6 +6760,7 @@ void ExecuteSwingEntry()
       vB += gSmcScB; vS += gSmcScS;
       if(tB == "") tB = gSmcScTagB;
       if(tS == "") tS = gSmcScTagS;
+      if(vB == 0 && vS == 0 && VrVoteOk()) EngVote(gVrDir, "VWAP_RV", vB, vS, tB, tS); // v18.48 (scalp engine off)
    }
    if(gImDir > 0 && vB > 0) vB++; else if(gImDir < 0 && vS > 0) vS++; // v18.46 C: intermarket vote
    if(ActiveBias() > 0) { vS = 0; tS = ""; } else if(ActiveBias() < 0) { vB = 0; tB = ""; } // v18.43
@@ -6571,6 +6834,7 @@ void ExecuteSwingEntry()
    {
       gBasketCacheValid    = false;
       gSwing.entryTag      = tag;
+      if(tag == "SQZ_BRK") gSqzDir = 0; else if(tag == "VWAP_RV") gVrDir = 0; // v18.48: one trade per signal
       MarkTagEntry(tag); // v18.39
       gSwHp = hp;
       gSwRcv = false; // v18.46
@@ -6807,7 +7071,10 @@ void UpdatePanel(bool force = false)
    string domStr = gDomAvailable ? ("Imb " + DoubleToString(gDomImbalance * 100.0, 0) + "%") : "NO L2";
    CreateLabel(gPrefix + "L4", x + 10, y + 82,
                "sPOC:" + DoubleToString(gSessionPoc, _Digits) + " | nPOC:" + DoubleToString(gPrevDayNpoc, _Digits) +
-               " | DOM:" + domStr, C'150,210,255', 8);
+               " | DOM:" + domStr +
+               (gSqzDir != 0 ? (" | SQZ:" + (gSqzDir > 0 ? "B" : "S")) : "") +              // v18.48
+               (gVrDir  != 0 ? (" | VWAP-RV:" + (gVrDir > 0 ? "B" : "S")) : "") +
+               (gVolStepMult > 1.0 + 1e-9 ? (" | DCA step x" + DoubleToString(gVolStepMult, 2)) : ""), C'150,210,255', 8);
 
    CreateLabel(gPrefix + "L5", x + 10, y + 100,
                "Bayes B/S:" + DoubleToString(gLastBayesBuy, 2) + "/" + DoubleToString(gLastBayesSell, 2) +
@@ -8932,6 +9199,8 @@ void OnTick()
       UpdateGarchAndHmm();
       UpdateMonteCarloProb();
       UpdateInstitutionalVolumeSuite();
+      VrUpdate();          // v18.48 range reversion at the VWAP bands
+      VolStepUpdate();     // v18.48 DCA step in spikes / crypto weekend
       DetectMissedTrend(); // v18.37
       LrnTrailCheck();     // v18.42 trail self-tune
       UpdateHtfBias();     // v18.43 D1 / 3D / W1 bias
@@ -8960,6 +9229,7 @@ void OnTick()
    HpPbRun(gScalp); // v18.46 B: rest of the HP lot on the pullback
    HpPbRun(gSwing);
    ImUpdate();      // v18.46 C: intermarket vote
+   SqzUpdate();     // v18.48 squeeze breakout (new M15 bar)
    FastRecoveryEntry(); // v18.47: extra trend trade while a basket is locked (profit pays the losers)
 
    // 2) Hunt New Entries
