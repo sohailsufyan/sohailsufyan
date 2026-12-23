@@ -54,7 +54,7 @@
 //|   v18.45: basket slots: a hedged / locked basket is parked and   |
 //|           keeps its own DCA, hedge, harvest, lock and trail;     |
 //|           new signals open in a free slot (magic + 2k), so new   |
-//|           trades never stop. Only 11 main inputs, rest built in. |
+//|           trades never stop. Only 9 main inputs, rest built in.  |
 //|           Profit of closed baskets (50%) pays parked losers (pair |
 //|           close keeps the lock even); account loss >= 25% -> a    |
 //|           losing basket locks 1:1 instead of adding legs.         |
@@ -86,6 +86,12 @@
 //|           BUY ONLY / SELL ONLY (BOTH is the default).             |
 //|           Inputs: new Max DD % (account lock, default 25, 0 off); |
 //|           Compounding (off) and Trend Trail % (50) now built in.  |
+//|   v18.47: HP lot is a fixed lot input (default 5, 0 = HP off),    |
+//|           not base lot x N; HP legs default 5 (each half the HP   |
+//|           lot). The HP chance (P%) is shown on the panel only.    |
+//|           Scalp / Swing Min Profit inputs removed: trail arm,     |
+//|           scalp->swing promotion and pyramid gate follow ATR x    |
+//|           lots (min 2x spread). 9 main inputs.                    |
 //|           (was M15); a fresh HP signal the other way banks the    |
 //|           whole winning side at once.                             |
 //|           candle -> entry on 50% pullback; failed breakout never |
@@ -210,8 +216,8 @@ const bool               InpCompoundLots         = false ; // FIXED (hidden): Co
 const double             InpCompoundMaxX         = 3.0   ; // Compounding: max lot multiple (min is 0.5x)
 const double             InpCompoundStartBal     = 0.0   ; // Compounding: start balance (0 = balance at first run)
 
-input double             InpScalpMinProfitUsd    = 4.0   ; // Scalp MIN Profit ($) to Arm Trail (auto-raised by ATR x lots)
-input double             InpSwingMinProfitUsd    = 12.0  ; // Swing MIN Profit ($) to Arm Trail (auto-raised by ATR x lots)
+// v18.47: no $ min-profit inputs: the trail arms at an ATR(M15) move on the open lots (scalp 0.5 ATR,
+// swing 1 ATR), at least 2x the spread cost (ArmUsd). No TP: the trail closes only in profit.
 input double             InpProfitRetracePct     = 32.0  ; // Trail Retrace % from Peak Profit
 const double             InpRunnerPartialPct     = 30.0  ; // Runner partial: book this % of lots once (0 = off, profit only)
 const double             InpRunnerPartialAtr     = 2.0   ; // Runner partial at this x ATR from average (swing M15, scalp M5)
@@ -414,8 +420,8 @@ const int    InpNewsContWinMin    = 90;    // NEWS_CONT window after the release
 const double InpNewsSpikeAtr      = 1.5;   // News spike: first 15 min move >= this x ATR(M15)
 
 const int    InpHighProbMinSetups  = 3;    // High probability = this many setups agree on one direction
-input double InpHighProbLotMult    = 5.0;  // High probability: lot = base lot x this (1 = off)
-input int    InpHighProbLegs       = 3;    // High probability: extra legs added while the trade runs in profit (0 = off)
+input double InpHighProbLot        = 5.0;  // High probability: fixed lot of an HP trade (0 = HP off)
+input int    InpHighProbLegs       = 5;    // High probability: extra legs added while the trade runs in profit (0 = off)
 const double HP_ADD_LOT_FRAC       = 0.50; // v18.45: each extra leg = half the high-probability lot
 const double HP_ADD_STEP_ATR       = 0.50; // next leg only after a fresh 0.5 ATR extension (scalp ATR M5, swing ATR M15)
 const double HP_TRAIL_ATR          = 2.0;  // v18.45 HP exit: price comes back this x ATR from its best -> close (profit only)
@@ -561,10 +567,7 @@ datetime    gHpSigTimeB = 0, gHpSigTimeS = 0; // v18.45: last high-probability B
 const double HPP_PRIOR_W   = 3.0;   // prior: 3 wins out of 5 (60%) until real trades come in
 const double HPP_PRIOR_N   = 5.0;
 const double HPP_DECAY     = 0.97;  // older trades count less (about the last 30 trades)
-const double HPP_MIN_N     = 10.0;  // below this many HP trades the full HP lot is used
-const double HPP_P_LO      = 0.45;  // at or below this chance: HP lot = floor
-const double HPP_P_HI      = 0.75;  // at or above this chance: full InpHighProbLotMult
-const double HPP_LOT_FLOOR = 2.0;   // lowest HP lot multiplier
+// v18.47: the HP lot is a fixed lot (InpHighProbLot); the chance is shown on the panel only
 double      gHppW[4], gHppN[4];     // 0 scalp range, 1 scalp trend, 2 swing range, 3 swing trend
 // v18.46 B: HP entry 60% now, 40% on a 0.3 ATR pullback (or at market after 5 minutes)
 const double HPB_NOW_FRAC  = 0.60;
@@ -1085,6 +1088,15 @@ double SlipCushionUsd(double lots)
    double sp = SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID);
    if(sp <= 0.0 || lots <= 0.0) return 0.0;
    return sp * MoneyPerPriceUnit(lots);
+}
+
+// v18.47: profit at which the trail arms, from the market: ATR(M15) move on these lots
+// (scalp 0.5 ATR, swing 1 ATR), at least 2x the spread cost. Replaces the $ min-profit inputs.
+double ArmUsd(bool swing, double lots)
+{
+   if(lots <= 0.0) return 0.0;
+   double a = GetAtrM15() * (swing ? ATR_ARM_MULT_SWING : ATR_ARM_MULT_SCALP) * MoneyPerPriceUnit(lots);
+   return MathMax(a, 2.0 * SlipCushionUsd(lots));
 }
 
 // Broker/terminal allow trading (ignores the EA's own DD halt).
@@ -4206,7 +4218,7 @@ bool TryPromoHandover(BasketState &st, const BasketInfo &b)
    bool promoHp = gScHp; // v18.45: an HP scalp handed to swing keeps the HP exit
    bool promoRcv = gScRcv || gScWasLock; // v18.46: and its recovery history (HP record)
    if(!SideAllowed(dir) || MxBlocksEntry(dir)) return false;
-   if(b.netPL < MathMax(InpScalpMinProfitUsd * 1.6, 2.0 * SlipCushionUsd(lots))) return false;
+   if(b.netPL < 2.0 * SlipCushionUsd(lots)) return false; // v18.47: market based (was a $ minimum too)
    BasketInfo sw;
    GetBasketInfo(gSwing.magic, sw);
    if(sw.totalCount > 0)
@@ -4312,16 +4324,14 @@ double HpProb(bool sc)
    return (gHppW[i] + HPP_PRIOR_W) / (gHppN[i] + HPP_PRIOR_N);
 }
 
-// HP lot multiplier: full InpHighProbLotMult until 10 HP trades are known, then it follows the chance
-double HpLotMult(bool sc)
+// v18.47: HP lot = the fixed input lot (not a multiple of the base lot); 0 = HP off.
+// A lot above the broker's max per order is sent as several orders.
+double HpLot()
 {
-   if(InpHighProbLotMult <= 1.0) return 1.0;
-   int i = HppIdx(sc, gHmmState == HMM_TRENDING);
-   if(gHppN[i] < HPP_MIN_N) return InpHighProbLotMult;
-   double f  = MathMax(0.0, MathMin(1.0, (HpProb(sc) - HPP_P_LO) / (HPP_P_HI - HPP_P_LO)));
-   double lo = MathMin(HPP_LOT_FLOOR, InpHighProbLotMult);
-   return lo + (InpHighProbLotMult - lo) * f;
+   if(InpHighProbLot <= 0.0) return 0.0;
+   return FloorLotToStep(InpHighProbLot);
 }
+bool HpOn() { return (HpLot() > 0.0); }
 
 string HpProbText(bool sc)
 {
@@ -4608,7 +4618,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
    if(b.netPL < -0.50 && st.trailArmed) ResetTrailPeaks(st);
 
    // Scalp-to-Swing Sustain Promotion + Companion Swing Co-Entry
-   if(st.isScalp && !st.promotedToSwing && InpPromoteScalpToSwg && !PureScalping() && (b.buyLots <= 0.0 || b.sellLots <= 0.0) && b.netPL >= InpScalpMinProfitUsd * 1.6) // v18.43: signal adds keep it promotable
+   if(st.isScalp && !st.promotedToSwing && InpPromoteScalpToSwg && !PureScalping() && (b.buyLots <= 0.0 || b.sellLots <= 0.0) && b.netPL >= ArmUsd(false, MathMax(b.buyLots, b.sellLots))) // v18.43: signal adds keep it promotable; v18.47: ATR x lots
    {
       int domDir = (b.buyLots >= b.sellLots) ? 1 : -1;
       bool sustained = (gMtfEmaDir[2] == domDir && gMtfEmaDir[3] == domDir &&
@@ -4638,7 +4648,8 @@ void ManageUnlimitedTrendExit(BasketState &st)
    bool actAsSwing = (!st.isScalp || st.promotedToSwing);
    bool isHp = st.isScalp ? gScHp : gSwHp; // v18.45 high-probability basket
    if(InpUseTrendPyramiding && !isHp && actAsSwing && !(!st.isScalp && gSwingStrong) && b.totalCount <= InpMaxPyramidAdds &&
-      b.netPL >= (InpSwingMinProfitUsd * 1.8) && (TimeCurrent() - st.lastPyramidTime) >= InpPyrWaitSec &&
+      b.netPL >= GetAtrM15() * MoneyPerPriceUnit(NormalizeLot(CalcBaseLot(st.isScalp) * 0.50, false)) && // v18.47: 1 ATR on the new leg
+      (TimeCurrent() - st.lastPyramidTime) >= InpPyrWaitSec &&
       (TimeCurrent() - gLastOrderFailTime) >= 10)
    {
       int domDir = (b.buyLots >= b.sellLots) ? 1 : -1;
@@ -4715,7 +4726,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
       (TimeCurrent() - gLastOrderFailTime) >= 10 && !gTradingPaused && !gDayProfitLocked && IsTradeExecutionAllowed())
    {
       int    hd     = (b.buyLots > 0.0) ? 1 : -1;
-      double addLot = NormalizeLot(CalcBaseLot(st.isScalp) * HpLotMult(st.isScalp) * HP_ADD_LOT_FRAC, false); // v18.46
+      double addLot = NormalizeLot(HpLot() * HP_ADD_LOT_FRAC, false); // v18.47: half the fixed HP lot
       double done   = HpAddLots(st.magic);
       int    adds   = (addLot > 0.0) ? (int)MathRound(done / addLot) : 0;
       double hAtr   = st.isScalp ? CalcFastAtr(PERIOD_M5, 14) : GetAtrM15();
@@ -4750,11 +4761,9 @@ void ManageUnlimitedTrendExit(BasketState &st)
 
    // Arm & Trail Unlimited Profit Runner (No Fixed TP / Profit-Only Tight SL on Trend Flip)
    // v18.26: arm level = ATR move on the open (net) lots; the $ input is the minimum.
-   double minArm = actAsSwing ? InpSwingMinProfitUsd : InpScalpMinProfitUsd;
    double armLots = MathAbs(b.buyLots - b.sellLots);
    if(armLots <= 0.0) armLots = MathMax(b.buyLots, b.sellLots);
-   double armAtrUsd = GetAtrM15() * (actAsSwing ? ATR_ARM_MULT_SWING : ATR_ARM_MULT_SCALP) * MoneyPerPriceUnit(armLots);
-   if(armAtrUsd > minArm) minArm = armAtrUsd;
+   double minArm = ArmUsd(actAsSwing, armLots); // v18.47: market based only (ATR x lots, min 2x spread)
    if(b.totalCount > 1) minArm = MathMax(2.0, minArm * 0.55); // Faster breakeven+ exit on recovery baskets
 
    // v18.34: once armed the trail keeps running below minArm (before, the floor was
@@ -5995,7 +6004,7 @@ bool SendSignalAdd(BasketState &st, const BasketInfo &b, int dir, string tag, do
 // after that the HP extra legs do the adding). Not on a hedged / locked basket.
 bool HpAddBasketOk(const BasketState &st, const BasketInfo &b)
 {
-   if(InpHighProbLotMult <= 1.0 || b.totalCount <= 0) return false;
+   if(!HpOn() || b.totalCount <= 0) return false;
    if(b.buyLots > 0.0 && b.sellLots > 0.0) return false;
    if(IsBasketFreezeLocked(st) || GetBasketRelockPrice(st) > 0.0) return false;
    if(st.isScalp ? gScHp : gSwHp) return false;
@@ -6007,7 +6016,7 @@ bool HpAddBasketOk(const BasketState &st, const BasketInfo &b)
 // No for a same-side HP basket (its legs / recovery run it) or a same-side basket in profit (HP add).
 bool HpNewSlotOk(const BasketState &st, const BasketInfo &b, int dir)
 {
-   if(InpHighProbLotMult <= 1.0 || b.totalCount <= 0) return false;
+   if(!HpOn() || b.totalCount <= 0) return false;
    bool oneSd = (b.buyLots <= 0.0 || b.sellLots <= 0.0);
    if(!oneSd || IsBasketFreezeLocked(st) || GetBasketRelockPrice(st) > 0.0 || GetUnwindStage(st) > 0) return true;
    if(dir != ((b.buyLots > 0.0) ? 1 : -1)) return true;
@@ -6162,7 +6171,7 @@ void ExecuteScalpEntry()
    int hpOpp    = votesOpp + (SwingOn() ? ((dir > 0) ? gSmcSwS : gSmcSwB) : 0);
    if(ActiveBias() == dir) hpOpp = 0; // v18.43: against-bias setups are ignored
    if(gSideMode == dir) hpOpp = 0;     // v18.43: switched-off side is ignored
-   bool hp = (InpHighProbLotMult > 1.0 && hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0));
+   bool hp = (HpOn() && hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0));
    if(hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0)) NoteHpSignal(dir); // v18.45 (tightens opposite HP trades)
    // v18.37: while a strong swing runner is open, no scalp against it
    if(!InpNoEntryBlocks && runDir != 0 && dir == -runDir) { gScalp.statusText = "NO SCALP VS SWING RUNNER"; return; }
@@ -6210,7 +6219,7 @@ void ExecuteScalpEntry()
       bool oneSd = (b.buyLots <= 0.0 || b.sellLots <= 0.0);
       if(oneSd && dir == ((b.buyLots > 0.0) ? 1 : -1))
       {
-         if(hp && hpAddOk && SendHpAdd(gScalp, b, dir, tag, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * HpLotMult(true) * SesLotMult() * EqgLotMult()), hpCount)) return; // v18.45
+         if(hp && hpAddOk && SendHpAdd(gScalp, b, dir, tag, HpLot(), hpCount)) return; // v18.45, v18.47 fixed HP lot
          if(sigAddOk) { SendSignalAdd(gScalp, b, dir, tag, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * SesLotMult() * EqgLotMult())); return; }
       }
       // v18.45: HP signal against the basket, or with a losing / hedged basket -> park it (full management
@@ -6218,16 +6227,16 @@ void ExecuteScalpEntry()
       if(!hp || !HpNewSlotOk(gScalp, b, dir)) return;
       ENUM_ORDER_TYPE nType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
       if(!SideAllowed(dir)) { NoteBlock("SIDE OFF (" + SideName() + ")"); return; }
-      if(!HasEnoughMargin(nType, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * HpLotMult(true) * SesLotMult() * EqgLotMult()))) { NoteBlock("SCALP HP NEW SLOT: MARGIN"); return; }
+      if(!HasEnoughMargin(nType, HpLot())) { NoteBlock("SCALP HP NEW SLOT: MARGIN"); return; }
       if(!SlotParkNow(true, "HP " + (dir > 0 ? "BUY" : "SELL") + " signal")) { NoteBlock("SCALP HP: NO FREE SLOT"); return; }
       GetBasketInfo(gScalp.magic, b);
       addMode = false; // the fresh HP entry below goes into the new slot
    }
    double baseLot = CalcBaseLot(true);
-   double lot = ScaleLot(baseLot, LrnLotFactor(tag, dir) * (hp ? HpLotMult(true) : 1.0) * SesLotMult() * EqgLotMult()); // v18.42, v18.43, v18.46 A
+   double lot = hp ? HpLot() : ScaleLot(baseLot, LrnLotFactor(tag, dir) * SesLotMult() * EqgLotMult()); // v18.42, v18.43, v18.47 fixed HP lot
    // v18.29: skip the scalp when the spread alone would eat too much of the profit target
    double spreadCost = (ask - bid) * MoneyPerPriceUnit(baseLot);
-   if(SCALP_SPREAD_MAX_SHARE > 0.0 && spreadCost > InpScalpMinProfitUsd * SCALP_SPREAD_MAX_SHARE) // v18.43: 0 = off
+   if(SCALP_SPREAD_MAX_SHARE > 0.0 && spreadCost > ArmUsd(false, baseLot) * SCALP_SPREAD_MAX_SHARE) // v18.43: 0 = off
    {
       gScalp.statusText = "SPREAD WIDE $" + DoubleToString(spreadCost, 2);
       NoteBlock("SCALP SPREAD COST");
@@ -6237,10 +6246,10 @@ void ExecuteScalpEntry()
    if(!HasEnoughMargin(oType, lot) || !CanAddExposure(gScalp.magic, lot))
    {
       // v18.42: high-probability lot does not fit the caps -> fall back to the base lot
-      if(lot > baseLot && HasEnoughMargin(oType, baseLot) && CanAddExposure(gScalp.magic, baseLot)) { lot = baseLot; hp = false; }
+      if(hp && lot > baseLot && HasEnoughMargin(oType, baseLot) && CanAddExposure(gScalp.magic, baseLot)) { lot = baseLot; hp = false; }
       else { NoteBlock("SCALP LOT/MARGIN CAP"); return; }
    }
-   gHpText = (hp ? "HIGH PROB x" + DoubleToString(HpLotMult(true), 1) + " P" + HpProbText(true) + " " : "") + tag + " " + IntegerToString(hpCount) + " setups";
+   gHpText = (hp ? "HIGH PROB " + DoubleToString(lot, 2) + "L P" + HpProbText(true) + " " : "") + tag + " " + IntegerToString(hpCount) + " setups";
 
    if(!SideAllowed(dir)) { NoteBlock("SIDE OFF (" + SideName() + ")"); return; } // v18.43 panel
    trade.SetExpertMagicNumber(gScalp.magic);
@@ -6345,7 +6354,7 @@ void ExecuteSwingEntry()
    int hpOpp   = ((dir > 0) ? vS : vB) + (ScalpOn() ? ((dir > 0) ? gSmcScS : gSmcScB) : 0) + (scFresh ? ((dir > 0) ? gScSigS : gScSigB) : 0);
    if(ActiveBias() == dir) hpOpp = 0; // v18.43: against-bias setups are ignored
    if(gSideMode == dir) hpOpp = 0;     // v18.43: switched-off side is ignored
-   bool hp = (InpHighProbLotMult > 1.0 && hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0));
+   bool hp = (HpOn() && hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0));
    if(hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0)) NoteHpSignal(dir); // v18.45 (tightens opposite HP trades)
    if(!BiasAllows(dir)) { gSwing.statusText = "AGAINST HTF BIAS " + BiasName(ActiveBias()); NoteBlock("SWING AGAINST HTF BIAS"); return; } // v18.43
    if(!H1H4Ok(dir)) { gSwing.statusText = "WAIT H1+H4 " + (dir > 0 ? "BUY" : "SELL"); NoteBlock("SWING H1/H4 NOT ALIGNED"); return; }
@@ -6357,7 +6366,7 @@ void ExecuteSwingEntry()
       bool oneSd = (b.buyLots <= 0.0 || b.sellLots <= 0.0);
       if(oneSd && dir == ((b.buyLots > 0.0) ? 1 : -1))
       {
-         if(hp && hpAddOk && SendHpAdd(gSwing, b, dir, tag, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * HpLotMult(false) * EqgLotMult()), hpCount)) return; // v18.45
+         if(hp && hpAddOk && SendHpAdd(gSwing, b, dir, tag, HpLot(), hpCount)) return; // v18.45, v18.47 fixed HP lot
          if(sigAddOk) { SendSignalAdd(gSwing, b, dir, tag, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * EqgLotMult())); return; }
       }
       // v18.45: HP signal against the basket, or with a losing / hedged basket -> park it (full management
@@ -6365,20 +6374,20 @@ void ExecuteSwingEntry()
       if(!hp || !HpNewSlotOk(gSwing, b, dir)) return;
       ENUM_ORDER_TYPE nType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
       if(!SideAllowed(dir)) { NoteBlock("SIDE OFF (" + SideName() + ")"); return; }
-      if(!HasEnoughMargin(nType, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * HpLotMult(false) * EqgLotMult()))) { NoteBlock("SWING HP NEW SLOT: MARGIN"); return; }
+      if(!HasEnoughMargin(nType, HpLot())) { NoteBlock("SWING HP NEW SLOT: MARGIN"); return; }
       if(!SlotParkNow(false, "HP " + (dir > 0 ? "BUY" : "SELL") + " signal")) { NoteBlock("SWING HP: NO FREE SLOT"); return; }
       GetBasketInfo(gSwing.magic, b);
       addMode = false; // the fresh HP entry below goes into the new slot
    }
    double baseLot = CalcBaseLot(false);
-   double lot = ScaleLot(baseLot, LrnLotFactor(tag, dir) * (hp ? HpLotMult(false) : 1.0) * EqgLotMult()); // v18.42, v18.43, v18.46 A
+   double lot = hp ? HpLot() : ScaleLot(baseLot, LrnLotFactor(tag, dir) * EqgLotMult()); // v18.42, v18.43, v18.47 fixed HP lot
    ENUM_ORDER_TYPE oType = (dir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    if(!HasEnoughMargin(oType, lot) || !CanAddExposure(gSwing.magic, lot))
    {
-      if(lot > baseLot && HasEnoughMargin(oType, baseLot) && CanAddExposure(gSwing.magic, baseLot)) { lot = baseLot; hp = false; }
+      if(hp && lot > baseLot && HasEnoughMargin(oType, baseLot) && CanAddExposure(gSwing.magic, baseLot)) { lot = baseLot; hp = false; }
       else { NoteBlock("SWING LOT/MARGIN CAP"); return; }
    }
-   gHpText = (hp ? "HIGH PROB x" + DoubleToString(HpLotMult(false), 1) + " P" + HpProbText(false) + " " : "") + tag + " " + IntegerToString(hpCount) + " setups";
+   gHpText = (hp ? "HIGH PROB " + DoubleToString(lot, 2) + "L P" + HpProbText(false) + " " : "") + tag + " " + IntegerToString(hpCount) + " setups";
 
    if(!SideAllowed(dir)) { NoteBlock("SIDE OFF (" + SideName() + ")"); return; } // v18.43 panel
    trade.SetExpertMagicNumber(gSwing.magic);
@@ -6676,7 +6685,7 @@ void UpdatePanel(bool force = false)
                "SMC H1:" + h1s + " M15:" + m15s + " | Rev B" + IntegerToString(gSmcScoreB) + "/4 S" + IntegerToString(gSmcScoreS) +
                "/4 | B[" + gSmcListB + "] S[" + gSmcListS + "]", C'200,160,255', 8);
    CreateLabel(gPrefix + "L13", x + 10, y + 248,
-               "HP>=" + IntegerToString(InpHighProbMinSetups) + " x" + DoubleToString(HpLotMult(true), 1) + "/" + DoubleToString(HpLotMult(false), 1) +
+               "HP>=" + IntegerToString(InpHighProbMinSetups) + " " + DoubleToString(HpLot(), 2) + "L" +
                " P" + HpProbText(true) + "/" + HpProbText(false) + " +" + IntegerToString(InpHighProbLegs) + "L" +
                " | Trail SC " + DoubleToString(LrnTrailRetracePct(true), 0) + "% SW " + DoubleToString(LrnTrailRetracePct(false), 0) +
                "% TR " + DoubleToString(TrendTrailPct(), 0) + "%" +
@@ -8434,7 +8443,7 @@ int OnInit()
       InpSmcObMaxAge < 1 || InpSmcFvgMinAtr < 0.0 || InpSmcMaxPerSession < 0 || InpKillzoneMin < 15 ||
       InpOrbWindowMin < 30 || InpOrbBodyAtr <= 0.0 || InpOteMinLegAtr <= 0.0 || InpEqTolAtr <= 0.0 ||
       InpNewsContWinMin <= MX_NEWS_AFTER_MIN || InpNewsSpikeAtr <= 0.0 || InpHighProbMinSetups < 2 ||
-      InpHighProbLotMult < 1.0 || InpHighProbLegs < 0 || InpLrnMinTrades < 1 || InpTrailTuneMin <= 0.0 || InpTrailTuneMax >= 100.0 ||
+      InpHighProbLot < 0.0 || InpHighProbLegs < 0 || InpLrnMinTrades < 1 || InpTrailTuneMin <= 0.0 || InpTrailTuneMax >= 100.0 ||
       InpTrailTuneMin >= InpTrailTuneMax || InpDailyProfitLockPct < 0.0)
    {
       Print("INIT FAILED: an SMC pack / learning input (groups 16-17) is out of range. Check the journal values.");
