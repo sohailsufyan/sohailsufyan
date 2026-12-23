@@ -82,7 +82,8 @@
 //|           pieces); no profit-pays-loser / prune on a one-sided HP |
 //|           basket before its first DCA/hedge; bank keeps a debt    |
 //|           while a pair close is half done; no HP rest leg after   |
-//|           an opposite HP signal.                                  |
+//|           an opposite HP signal. Panel header shows SIDE: BOTH /  |
+//|           BUY ONLY / SELL ONLY (BOTH is the default).             |
 //|           (was M15); a fresh HP signal the other way banks the    |
 //|           whole winning side at once.                             |
 //|           candle -> entry on 50% pullback; failed breakout never |
@@ -6604,7 +6605,7 @@ void UpdatePanel(bool force = false)
                    ? " | [1:1 LOCKED]"
                    : (" | RBank:$" + DoubleToString(gScalpRescueBank, 1));
    CreateLabel(gPrefix + "HDR", x + 10, y + 8,
-               "V.1.1 DUAL QUANT [" + gAssetProfile + "] | " + _Symbol + advTag, C'90,195,255', 9);
+               "V.1.1 DUAL QUANT [" + gAssetProfile + "] | " + _Symbol + " | SIDE: " + SideName() + advTag, C'90,195,255', 9); // side always shown
 
    string hmmStr = (gHmmState == HMM_TRENDING) ? "TREND" : (gHmmState == HMM_PANIC ? "PANIC" : "RANGE");
    CreateLabel(gPrefix + "L1", x + 10, y + 28,
