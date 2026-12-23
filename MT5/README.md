@@ -483,6 +483,21 @@ Sirf 2 inputs: **Lot size** (fixed) aur **Max daily DD %**. Baaki sab andar buil
 
 High risk hai, pyramiding ke saath. Gap ya spike pe nuksaan socha hua se zyada ho sakta hai. **Pehle demo pe chalao.**
 
+## StackFlip HFT X v3.40 (martingale + hedge lock + recovery + partial booking + smart trailing)
+
+File: `Experts/StackFlip_HFT_X_v3_40.mq5` (v3.30 ki jagah lagao). Inputs wahi 2: `InpLotSize`, `InpMaxDailyDDPct`.
+
+- **Profit me hi exit:** trailing, profit lock aur time exit sirf profit me band karte hain. Trail line ke neeche aakar basket loss me ho to EA rukta hai: profit me aaye to band, avg − 2u tak jaaye to lock.
+- **Hedge lock:** 2u stop par (aur loss me H1 flip, news ya day lock par) basket band nahi hoti. Utne hi lot ka ulta order lag jaata hai, aur loss wahin ruk jaata hai. Max 5 lock. 6th loss par, ya netting account par, normal stop se band hota hai.
+- **Recovery pool (naya profit se purana loss):** har profit wala close aur partial booking pool me jaata hai. Pool sabse purane lock ki losing leg aur uske hisse ka hedge saath me band karta hai. Sab lock saaf → pool 0, martingale 1×.
+- **Partial booking:** +1u pe basket ka 30%, +2u pe 30% aur (har order se barabar hissa, average nahi bigadta). Baaki trailing pe.
+- **Smart trailing:** H1 trend saath ho to trail pichhle 3 M1 candle ke swing low/high se 0.2u peeche (trend ko jagah). Max 3u. Warna 1u. Average + 0.3u se neeche kabhi nahi.
+- **Martingale (limit ke saath):** loss ke baad agla lot 1.5×, max 4 step: 0.10 → 0.15 → 0.22 → 0.33 → 0.50. Har jeet pe ek step neeche, sab lock saaf hone pe 1×. Ek order equity ka 2% se zyada risk nahi karta (lot apne aap chhota ho jaata hai).
+- **Max DD aur stop-out guard sab kuch band karte hain, locks bhi.** Max DD 0 mat rakhna, 20–30% rakho.
+- **Dashboard:** Recovery line (locks, locked loss, pool), Martingale step, agla lot, aur basket ka booked profit.
+
+**Seedhi baat:** hedge lock loss ko rokta hai, mitata nahi. Locked loss equity me dikhta rehta hai aur swap lagta hai. Martingale ke baad lot bade hote hain, aur lambe ulte trend me nuksaan tez hota hai. Test me chhote account (2000) pe Max DD 20% roz hit hua. Pehle demo. Profit ka koi promise nahi.
+
 ## StackFlip HFT X v3.30 (v3.20 + news filter)
 
 File: `Experts/StackFlip_HFT_X_v3_30.mq5` (v3.20 ki jagah lagao)
