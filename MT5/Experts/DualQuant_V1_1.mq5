@@ -77,6 +77,12 @@
 //|           or at market after 5 min.                               |
 //|           Intermarket vote: gold DXY (else EURUSD), BTC ETHUSD    |
 //|           (else Nasdaq); joins a side that already has a setup.   |
+//|           Fixes: freeze-lock legs and DCA grid count only entry + |
+//|           DCA/hedge/lock legs (not HP legs, rest leg, adds, split |
+//|           pieces); no profit-pays-loser / prune on a one-sided HP |
+//|           basket before its first DCA/hedge; bank keeps a debt    |
+//|           while a pair close is half done; no HP rest leg after   |
+//|           an opposite HP signal.                                  |
 //|           (was M15); a fresh HP signal the other way banks the    |
 //|           whole winning side at once.                             |
 //|           candle -> entry on 50% pullback; failed breakout never |
@@ -1277,6 +1283,32 @@ int MagicSlot(ulong mg, bool &isSc)
    if(mg >= InpMagicSwing && ((mg - InpMagicSwing) % 2) == 0 && (mg - InpMagicSwing) / 2 < (ulong)SLOT_MAX)
    { isSc = false; return (int)((mg - InpMagicSwing) / 2); }
    return -1;
+}
+
+// v18.46 fix: legs for the freeze-lock trigger and the DCA grid = the entry + recovery legs
+// (comment _DCA_ / _HDG_ / _FREEZE_). HP extra legs, the HP rest leg, signal adds and pyramids do not
+// count; the pieces of one split order (same comment, within 3 s) count once.
+int RecLegCount(ulong magic)
+{
+   string   cm[];
+   datetime tm[];
+   int n = 0, legs = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != magic) continue;
+      string c = PositionGetString(POSITION_COMMENT);
+      if(StringFind(c, "_DCA_") < 0 && StringFind(c, "_HDG_") < 0 && StringFind(c, "_FREEZE_") < 0) continue;
+      datetime t = (datetime)PositionGetInteger(POSITION_TIME);
+      bool same = false;
+      for(int j = 0; j < n && !same; j++)
+         if(cm[j] == c && MathAbs((double)(t - tm[j])) <= 3.0) same = true;
+      ArrayResize(cm, n + 1); ArrayResize(tm, n + 1);
+      cm[n] = c; tm[n] = t; n++;
+      if(!same) legs++;
+   }
+   return 1 + legs;
 }
 
 // v18.45: lots of high-probability extra legs open in this basket (comment "_HPADD_")
@@ -3604,6 +3636,8 @@ void ManageDynamicPartialPruning(BasketState &st)
    BasketInfo b;
    GetBasketInfo(st.magic, b);
    if(b.totalCount < 3 || b.netPL >= 0.0) { ResetPruneState(st); return; }
+   // v18.46 fix: a one-sided HP basket with no DCA / hedge leg yet is run by the HP price trail only
+   if((st.isScalp ? gScHp : gSwHp) && !(st.isScalp ? gScRcv : gSwRcv) && (b.buyLots <= 0.0 || b.sellLots <= 0.0)) { ResetPruneState(st); return; }
 
    ulong  worstTk = 0;
    double worstPL = 0.0, worstVol = 0.0, winLots = 0.0;
@@ -4051,6 +4085,8 @@ bool ManageProfitPaysLoser(BasketState &st)
    BasketInfo b;
    GetBasketInfo(st.magic, b);
    if(b.totalCount < 1 || b.netPL >= 0.0) return false; // basket in plus: the normal trail closes it
+   // v18.46 fix: a one-sided HP basket with no DCA / hedge leg yet is run by the HP price trail only
+   if((st.isScalp ? gScHp : gSwHp) && !(st.isScalp ? gScRcv : gSwRcv) && (b.buyLots <= 0.0 || b.sellLots <= 0.0)) return false;
    double lPl = 0.0, lVol = 0.0;
    int lDir = 0;
    ulong lTk = PplOldestLoser(st.magic, lPl, lVol, lDir);
@@ -4365,6 +4401,9 @@ void HpPbRun(BasketState &st)
    if(b.totalCount <= 0 || bd != gPbDir[i] || !isHp || IsBasketFreezeLocked(st) || GetBasketRelockPrice(st) > 0.0 ||
       TimeCurrent() > gPbExp[i] + 600)
    { HpPbClear(i); return; }
+   // v18.46 fix: an opposite HP signal since the HP entry -> the trade may be turning, no rest leg
+   datetime oppT = (gPbDir[i] > 0) ? gHpSigTimeS : gHpSigTimeB;
+   if(oppT > 0 && oppT >= gPbExp[i] - HPB_WAIT_SEC) { st.statusText = "HP REST LEG SKIPPED: OPPOSITE HP"; HpPbClear(i); return; }
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    bool hit  = (gPbDir[i] > 0) ? (ask <= gPbPx[i]) : (bid >= gPbPx[i]);
    bool late = (TimeCurrent() >= gPbExp[i]);
@@ -4962,12 +5001,13 @@ void ManageSmartRecovery(BasketState &st)
          double netL = MathAbs(b.buyLots - b.sellLots);
          accLock = (netL > 0.0 && -b.netPL >= MoneyPerPriceUnit(netL) * GetRecoveryStepDist(st.isScalp));
       }
-      if((!relockGuard && b.totalCount >= InpFreezeTriggerLegs) || accLock || (InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct))
+      int recLegs = RecLegCount(st.magic); // v18.46 fix: entry + DCA / hedge / lock legs only
+      if((!relockGuard && recLegs >= InpFreezeTriggerLegs) || accLock || (InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct))
       {
          string rsn = accLock ? ("ACCOUNT DD " + DoubleToString(AccDDPct(), 1) + "%")
                       : ((InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct)
                          ? ("DD " + DoubleToString(basketDDPct, 1) + "%")
-                         : ("LEGS " + IntegerToString(b.totalCount)));
+                         : ("LEGS " + IntegerToString(recLegs)));
          if(ExecuteEmergencyFreezeLock(st, b, rsn)) EaNotify(st.tag + " 1:1 FREEZE LOCK (" + rsn + ") DD $" + DoubleToString(b.netPL, 2));
          return;
       }
@@ -4977,7 +5017,7 @@ void ManageSmartRecovery(BasketState &st)
 
    // Pause blocks strategy recovery/DCA orders, but not emergency freeze protection above.
    if(gTradingPaused) return;
-   if(InpMaxDcaCount > 0 && b.totalCount >= InpMaxDcaCount) return; // 0 = unlimited legs
+   if(InpMaxDcaCount > 0 && RecLegCount(st.magic) >= InpMaxDcaCount) return; // 0 = unlimited legs (v18.46: recovery legs)
    if((TimeCurrent() - gLastOrderFailTime) < 10) return;
    if((TimeCurrent() - st.lastRecoveryTime) < (st.isScalp ? 15 : 60)) return;
    if(!IsTradeExecutionAllowed() || !IsSpreadAcceptable()) return;
@@ -5005,7 +5045,7 @@ void ManageSmartRecovery(BasketState &st)
    }
 
    // v18.32 widening grid: each new leg needs a bigger move (1.0, 1.3, 1.7, 2.2, 2.8 x step)
-   int nLeg = MathMax(1, b.totalCount);
+   int nLeg = MathMax(1, RecLegCount(st.magic)); // v18.46 fix: HP / add legs do not widen the grid
    stepDist *= 1.0 + STEP_GROW_LIN * (nLeg - 1) + STEP_GROW_QUAD * (nLeg - 1) * (nLeg - 2);
 
    int  wantDir = 0;
@@ -8281,7 +8321,7 @@ void SlotPayLosers()
       gPayFixTries++;
       if(SafeTrimPositionLot(gPayFixMagic, gPayFixTk, v, t, r))
       {
-         gSlotPayBank = MathMax(0.0, gSlotPayBank + r);
+         gSlotPayBank += r; // v18.46 fix: no clamp here, the first half's loss is already in the bank
          gPayFixLots -= t;
          if(gPayFixLots < stepLot * 0.5) gPayFixTk = 0;
          SaveSlotBankGV();
@@ -8352,7 +8392,9 @@ void SlotPayLosers()
       }
       else { gPayFixTk = oTk; gPayFixMagic = lMg; gPayFixLots = tL; gPayFixTries = 0; }
    }
-   gSlotPayBank = MathMax(0.0, gSlotPayBank);
+   // v18.46 fix: no clamp to 0 here. If the second half is still pending, the bank stays below 0 until it
+   // closes (else the bank would gain money that was never made); a small debt from slippage is paid
+   // back by the next profitable closes.
    SaveSlotBankGV();
    gStatusText = "PROFIT PAYS PARKED LOSER: " + DoubleToString(tL, 2) + "L closed, net $" + DoubleToString(rL + rO, 2);
    Print(gStatusText, " | bank left $", DoubleToString(gSlotPayBank, 2));
@@ -8471,7 +8513,7 @@ int OnInit()
    ReconstructZoneState(gSwing);
    ReconcilePersistedBasketState(gScalp);
    ReconcilePersistedBasketState(gSwing);
-   if(InpPersistStateGV && GlobalVariableCheck(CoreGvKey("SLOT_BANK"))) gSlotPayBank = MathMax(0.0, GlobalVariableGet(CoreGvKey("SLOT_BANK")));
+   if(InpPersistStateGV && GlobalVariableCheck(CoreGvKey("SLOT_BANK"))) gSlotPayBank = GlobalVariableGet(CoreGvKey("SLOT_BANK")); // v18.46: a debt is kept
    if(InpPersistStateGV && GlobalVariableCheck(CoreGvKey("HPS_B"))) gHpSigTimeB = (datetime)GlobalVariableGet(CoreGvKey("HPS_B"));
    if(InpPersistStateGV && GlobalVariableCheck(CoreGvKey("HPS_S"))) gHpSigTimeS = (datetime)GlobalVariableGet(CoreGvKey("HPS_S"));
    LoadHppGV(); // v18.46 A
