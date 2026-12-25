@@ -104,6 +104,11 @@
 //|           break), VWAP_RV (range reversion at                     |
 //|           VWAP +/- 2 SD when nothing else votes), DCA step wider  |
 //|           in volatility spikes and crypto weekends.               |
+//|           News engine: 1-second calendar reader (USD data         |
+//|           surprise -> vote, DCA against held) and a tick          |
+//|           price-shock detector (3 s move -> DCA against held,     |
+//|           votes after a 5 s hold). DCA paused / held / widened    |
+//|           -> lock still at the normal grid distance.              |
 //|           (was M15); a fresh HP signal the other way banks the    |
 //|           whole winning side at once.                             |
 //|           candle -> entry on 50% pullback; failed breakout never |
@@ -197,7 +202,7 @@ struct BasketState
    string   statusText;
 };
 
-#define TAG_MAX 32   // v18.42: number of tracked setups (v18.48: + SQZ_BRK, VWAP_RV)
+#define TAG_MAX 34   // v18.42: number of tracked setups (v18.48: + SQZ_BRK, VWAP_RV, NEWS_CAL, NEWS_SHK)
 #define SLOT_MAX 30  // v18.45: baskets per engine (slot k magic = engine magic + 2k)
 
 struct TagStat
@@ -593,6 +598,30 @@ int      gVrDir  = 0;   datetime gVrExp  = 0;
 double   gVwapSd = 0.0;
 double   gVolStepMult = 1.0;
 double   gStructPx[4];  datetime gStructT[4]; // protected swing cache: M15 low/high, M5 low/high
+// v18.48 NEWS ENGINE (no inputs): 1-second calendar reader + tick price-shock detector
+const int    NC_VALID_MIN     = 15;    // a data surprise votes this long after it is read
+const int    NC_HOLD_MIN      = 30;    // DCA against the surprise is held this long (ends early if price rejects it)
+const int    NC_FRESH_SEC     = 600;   // only releases this fresh count (late revisions are ignored)
+const double NC_CONFIRM_ATR   = 0.25;  // vote once price moved this x ATR(M5) the surprise way from the release price
+const double NC_CHASE_ATR     = 3.0;   // no news vote once price is this x ATR(M15) past the start of the move
+const double NC_REJECT_ATR    = 1.0;   // price this x ATR(M5) the other way past the release price = rejected
+const int    SHK_WIN_MS       = 3000;  // price shock: a move inside 3 seconds...
+const double SHK_ATR_M1       = 1.5;   // ... of at least 1.5 x ATR(M1)
+const double SHK_MIN_ATR15    = 0.35;  // ... and at least 0.35 x ATR(M15)
+const int    SHK_CONFIRM_SEC  = 5;     // the shock must hold 5 seconds before it votes
+const double SHK_KEEP_FRAC    = 0.5;   // ... keeping at least half of its move
+const double SHK_FADE_FRAC    = 0.6;   // 60% of the move given back = faded (no vote, DCA hold ends)
+const int    SHK_VALID_MIN    = 10;    // a confirmed shock votes this long
+const int    SHK_HOLD_MIN     = 15;    // DCA against a shock is held this long at most
+const double NEWS_SPREAD_MAX  = 3.0;   // news votes wait while the spread is above 3 x its normal
+#define SHK_BUF 512
+ulong    gNcChangeId = 0;  bool gNcReady = false;
+int      gNcDir = 0;       datetime gNcRelT = 0, gNcT = 0;  double gNcPx = 0.0, gNcScore = 0.0;  string gNcTxt = "";
+ulong    gNcSeen[16];      int gNcSeenN = 0;
+long     gShkMs[SHK_BUF];  double gShkBid[SHK_BUF], gShkAsk[SHK_BUF];  int gShkHead = 0, gShkCnt = 0;
+int      gShkDir = 0, gShkLastDir = 0;  datetime gShkT = 0, gShkConfT = 0;  double gShkPx0 = 0.0, gShkPeak = 0.0;  bool gShkConf = false;
+double   gShkAtr1 = 0.0;   datetime gShkAtrT = 0;
+double   gSpdNorm = 0.0;   datetime gSpdT = 0;
 // v18.46: the account lock % is now the input InpMaxDDPct (default 25, 0 = off)
 double      gSlotPayBank = 0.0;       // $ from profitable closes waiting to pay parked losers
 datetime    gSlotPayT    = 0;
@@ -869,6 +898,7 @@ bool   SlotParkNow(bool sc, string why); // v18.45
 void   SaveSlotBankGV(); // v18.45
 double StructLevel(int dir, ENUM_TIMEFRAMES tf);              // v18.48
 bool   StructBroken(int dir, ENUM_TIMEFRAMES tf, double lvl); // v18.48
+int    NewsLiveDir();                                          // v18.48 news engine
 void   HppRecord(bool sc, int entReg, bool win); // v18.46
 void   DrawSignalArrow(string tag, int dir, double price);
 double CalcFastAtr(ENUM_TIMEFRAMES tf, int period);
@@ -1110,6 +1140,16 @@ double GetRecoveryStepRaw(bool isScalp)
    double atr = GetAtrM15();
    if(atr <= 0.0) return minDist;
    return MathMax(minDist, atr * (isScalp ? ATR_STEP_MULT_SCALP : ATR_STEP_MULT_SWING));
+}
+
+// v18.48: distance from the first entry to the leg that fires the LEGS lock on the normal grid
+// (steps grow 1.0, 1.3, 1.7, 2.2, 2.8 x like the DCA grid)
+double NormalLockDist(double stp)
+{
+   double d = 0.0;
+   for(int k = 1; k < InpFreezeTriggerLegs; k++)
+      d += stp * (1.0 + STEP_GROW_LIN * (k - 1) + STEP_GROW_QUAD * (k - 1) * (k - 2));
+   return d;
 }
 
 // DCA step. v18.48: wider in a volatility spike / a thin crypto weekend (fewer, wider legs)
@@ -2070,7 +2110,7 @@ void InitAdaptiveTagWeights()
       "BRK_BOOM", "RE_TREND", "MISS_TR", "RUN_PULL",
       "SWP_POI", "SES_SWP", "SLV_BLT", "NY_ORB", "LDN_ORB",          // v18.42 SMC pack
       "OTE_FIB", "EQL_EQH", "H1C3", "IFVG_M1", "NEWS_CONT",
-      "SQZ_BRK", "VWAP_RV"                                            // v18.48
+      "SQZ_BRK", "VWAP_RV", "NEWS_CAL", "NEWS_SHK"                    // v18.48
    };
    gTagStatCount = TAG_MAX;
    for(int i = 0; i < gTagStatCount; i++)
@@ -5276,19 +5316,22 @@ void ManageSmartRecovery(BasketState &st)
          double netF = MathAbs(b.buyLots - b.sellLots);
          frcLock = (netF > 0.0 && -b.netPL >= MoneyPerPriceUnit(netF) * GetRecoveryStepRaw(st.isScalp));
       }
-      // v18.48: while the DCA step is widened, the lock still comes at the normal distance
-      // (LEGS-1 normal steps from the first entry) - with fewer lots open, so a smaller locked loss
+      // v18.48: while the DCA step is widened, or DCA is paused / held for news, the lock still
+      // comes at the normal distance (where the normal grid's last leg would fire it) - with fewer
+      // lots open, so a smaller locked loss
       bool volLock = false;
-      if(!relockGuard && !isFrc && gVolStepMult > 1.0 + 1e-9 && InpFreezeTriggerLegs > 1 && b.buyLots != b.sellLots)
+      int  vd0 = (b.buyLots > b.sellLots) ? 1 : -1;
+      bool dcaSlowed = (gVolStepMult > 1.0 + 1e-9 || gMxBlock || NewsLiveDir() == -vd0);
+      if(!relockGuard && !isFrc && dcaSlowed && InpFreezeTriggerLegs > 1 && b.buyLots != b.sellLots)
       {
-         int    vd   = (b.buyLots > b.sellLots) ? 1 : -1;
+         int    vd   = vd0;
          double v0   = SideFirstOpen(st.magic, vd);
          double vPx  = (vd > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_BID) : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-         double vSp  = SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID);
+         double vSp  = (gSpdNorm > 0.0) ? gSpdNorm : SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID); // normal spread, not the news spike
          double vStp = GetRecoveryStepRaw(st.isScalp);
          if(InpSpreadAdaptiveRec && vSp > 0.0) vStp = MathMax(vStp, vSp * 4.5);
          double vAdv = (v0 > 0.0 && vPx > 0.0) ? ((vd > 0) ? v0 - vPx : vPx - v0) : 0.0;
-         volLock = (vStp > 0.0 && vAdv >= (InpFreezeTriggerLegs - 1) * vStp);
+         volLock = (vStp > 0.0 && vAdv >= NormalLockDist(vStp));
       }
       int recLegs = RecLegCount(st.magic); // v18.46 fix: entry + DCA / hedge / lock legs only
       if((!relockGuard && recLegs >= InpFreezeTriggerLegs) || accLock || frcLock || volLock || (InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct))
@@ -5297,7 +5340,7 @@ void ManageSmartRecovery(BasketState &st)
                       : (accLock ? ("ACCOUNT DD " + DoubleToString(AccDDPct(), 1) + "%")
                       : ((InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct)
                          ? ("DD " + DoubleToString(basketDDPct, 1) + "%")
-                         : ((volLock && recLegs < InpFreezeTriggerLegs) ? "VOL STEP DISTANCE" : ("LEGS " + IntegerToString(recLegs)))));
+                         : ((volLock && recLegs < InpFreezeTriggerLegs) ? "NORMAL LOCK DISTANCE" : ("LEGS " + IntegerToString(recLegs)))));
          if(ExecuteEmergencyFreezeLock(st, b, rsn)) EaNotify(st.tag + " 1:1 FREEZE LOCK (" + rsn + ") DD $" + DoubleToString(b.netPL, 2));
          return;
       }
@@ -5398,7 +5441,12 @@ void ManageSmartRecovery(BasketState &st)
       else { st.statusText = "DCA OFF: " + SideName(); return; }
    }
    if(!isHedge && TimeCurrent() < gPplDcaHold[st.isScalp ? 0 : 1]) { st.statusText = "DCA WAIT: AFTER PROFIT PAYS LOSER"; return; } // v18.43
-   if(!isHedge && gMxBlock) { st.statusText = "DCA PAUSED: NEWS"; return; } // v18.28: hedges/locks still allowed
+   // v18.48 news engine: DCA against a live data surprise / price shock is held; DCA the news way
+   // goes on, also inside the news window (the blanket pause stays until the news direction is known)
+   int nwDir = NewsLiveDir();
+   if(!isHedge && nwDir != 0 && wantDir == -nwDir)
+   { st.statusText = "DCA HOLD: NEWS " + (gShkDir != 0 ? "SHOCK " : "DATA ") + (nwDir > 0 ? "BUY" : "SELL"); return; }
+   if(!isHedge && gMxBlock && !(nwDir != 0 && wantDir == nwDir)) { st.statusText = "DCA PAUSED: NEWS"; return; } // v18.28: hedges/locks still allowed
    if(!isHedge && IsFridayGuardWindow()) { st.statusText = "DCA PAUSED: FRIDAY"; return; } // v18.30
    if(!isHedge)
    {
@@ -6477,6 +6525,209 @@ bool StructBroken(int dir, ENUM_TIMEFRAMES tf, double lvl)
    return (c1 > 0.0 && ((dir > 0) ? (c1 < lvl) : (c1 > lvl)));
 }
 
+//+------------------------------------------------------------------+
+//| v18.48 NEWS ENGINE (built in, no inputs)                          |
+//| Calendar reader: every second CalendarValueLast returns only the  |
+//| changed values. A fresh HIGH USD release (or rate decision) with  |
+//| a positive / negative impact gives the direction (gold and BTC:   |
+//| strong USD = sell). Votes once price agrees, DCA against it held. |
+//| Price shock: every tick, a move of 1.5 x ATR(M1) (min 0.35 x      |
+//| ATR M15) inside 3 seconds = shock. DCA against it held at once;   |
+//| it votes after holding 5 s with half of its move kept. Faded (60% |
+//| given back) = hold ends. News never blocks a trade.               |
+//+------------------------------------------------------------------+
+int NewsSymDir(int usd)
+{
+   if(usd == 0) return 0;
+   if(gIsGold || gIsCrypto) return -usd; // strong dollar -> gold / BTC down
+   string s = _Symbol;
+   StringToUpper(s);
+   int k = StringFind(s, "USD");
+   return (k == 0) ? usd : ((k > 0) ? -usd : 0);
+}
+
+double NewsMid()
+{
+   double b = SymbolInfoDouble(_Symbol, SYMBOL_BID), a = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   return (b > 0.0 && a > 0.0) ? (a + b) / 2.0 : 0.0;
+}
+
+// news votes wait while the spread is blown out (they never block other setups)
+bool NewsSpreadOk()
+{
+   double sp = SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   return (gSpdNorm <= 0.0 || sp <= NEWS_SPREAD_MAX * gSpdNorm);
+}
+
+// runs every second from OnTimer (live only: the calendar does not run in the tester)
+void NcPoll()
+{
+   if(MQLInfoInteger(MQL_TESTER) != 0) return;
+   MqlCalendarValue v[];
+   if(!gNcReady)
+   {
+      CalendarValueLast(gNcChangeId, v, NULL, "USD"); // first call: only reads the current database state
+      if(gNcChangeId > 0) gNcReady = true;
+      return;
+   }
+   int got = CalendarValueLast(gNcChangeId, v, NULL, "USD");
+   if(got <= 0) return;
+   datetime now = TimeTradeServer();
+   bool changed = false;
+   for(int i = 0; i < got; i++)
+   {
+      if(v[i].actual_value == LONG_MIN) continue;
+      if(v[i].time > now + 60 || now - v[i].time > NC_FRESH_SEC) continue; // fresh releases only
+      bool seen = false;
+      for(int j = 0; j < gNcSeenN; j++) if(gNcSeen[j] == v[i].id) { seen = true; break; }
+      if(seen) continue;
+      MqlCalendarEvent ev;
+      if(!CalendarEventById(v[i].event_id, ev)) continue;
+      string low = ev.name;
+      StringToLower(low);
+      bool isRate = (StringFind(low, "interest rate") >= 0 || StringFind(low, "rate decision") >= 0);
+      if(ev.importance != CALENDAR_IMPORTANCE_HIGH && !isRate) continue;
+      int usd = 0;
+      if(v[i].impact_type == CALENDAR_IMPACT_POSITIVE) usd = 1;
+      else if(v[i].impact_type == CALENDAR_IMPACT_NEGATIVE) usd = -1;
+      else if(isRate && v[i].forecast_value != LONG_MIN && v[i].actual_value != v[i].forecast_value)
+         usd = (v[i].actual_value > v[i].forecast_value) ? 1 : -1;
+      if(usd == 0) continue;
+      if(gNcSeenN < 16) gNcSeen[gNcSeenN++] = v[i].id;
+      else { for(int j = 1; j < 16; j++) gNcSeen[j - 1] = gNcSeen[j]; gNcSeen[15] = v[i].id; }
+      if(v[i].time != gNcRelT) // a new release time: start a new score
+      {
+         gNcRelT  = v[i].time;
+         gNcScore = 0.0;
+         gNcTxt   = "";
+         int sh   = iBarShift(_Symbol, PERIOD_M1, v[i].time, false);
+         gNcPx    = (sh >= 0) ? iOpen(_Symbol, PERIOD_M1, sh) : NewsMid(); // price at the release
+         if(gNcPx <= 0.0) gNcPx = NewsMid();
+      }
+      gNcScore += usd;
+      if(StringLen(gNcTxt) < 60)
+         gNcTxt += (gNcTxt == "" ? "" : ", ") + StringSubstr(ev.name, 0, 22) + " A:" + MxVal(v[i].actual_value, (int)ev.digits) +
+                   (v[i].forecast_value != LONG_MIN ? " F:" + MxVal(v[i].forecast_value, (int)ev.digits) : "") + (usd > 0 ? " USD+" : " USD-");
+      changed = true;
+   }
+   if(!changed) return;
+   int nd = NewsSymDir((gNcScore > 0.0) ? 1 : ((gNcScore < 0.0) ? -1 : 0));
+   gNcDir = nd;
+   gNcT   = TimeCurrent();
+   string msg = "NEWS 1s: " + gNcTxt + " -> " + (nd > 0 ? "BUY side" : (nd < 0 ? "SELL side" : "MIXED, no side"));
+   Print(msg);
+   EaNotify(msg);
+}
+
+// calendar surprise while it is live: not older than the hold and not rejected by price
+int NcLiveDir()
+{
+   if(gNcDir == 0 || gNcPx <= 0.0 || TimeCurrent() - gNcT > NC_HOLD_MIN * 60) return 0;
+   double a5 = CalcFastAtr(PERIOD_M5, 14), px = NewsMid();
+   if(a5 > 0.0 && px > 0.0 && ((gNcDir > 0) ? gNcPx - px : px - gNcPx) >= NC_REJECT_ATR * a5) return 0;
+   return gNcDir;
+}
+
+bool NcVoteOk()
+{
+   if(gNcDir == 0 || gNcPx <= 0.0 || TimeCurrent() - gNcT > NC_VALID_MIN * 60) return false;
+   if(!NewsSpreadOk()) return false;
+   double a5 = CalcFastAtr(PERIOD_M5, 14), a15 = GetAtrM15(), px = NewsMid();
+   if(a5 <= 0.0 || a15 <= 0.0 || px <= 0.0) return false;
+   double mv = (gNcDir > 0) ? px - gNcPx : gNcPx - px;
+   return (mv >= NC_CONFIRM_ATR * a5 && mv <= NC_CHASE_ATR * a15);
+}
+
+// runs every tick: tick ring buffer, shock detection, confirmation and fade
+void ShkUpdate()
+{
+   MqlTick tk;
+   if(!SymbolInfoTick(_Symbol, tk) || tk.bid <= 0.0 || tk.ask <= 0.0) return;
+   // an up move is read on the bid, a down move on the ask: a spread blow-out alone (rollover)
+   // moves the two apart and is not a shock; a real move carries both
+   long   ms  = (long)tk.time_msc;
+   if(ms <= 0) ms = (long)tk.time * 1000;
+   datetime now = TimeCurrent();
+   // normal spread: slow average once a second, not updated during a shock
+   if(tk.time != gSpdT)
+   {
+      gSpdT = tk.time;
+      double sp = tk.ask - tk.bid;
+      if(gSpdNorm <= 0.0) gSpdNorm = sp;
+      else if(gShkDir == 0) gSpdNorm = gSpdNorm * 0.98 + sp * 0.02;
+   }
+   datetime m1 = iTime(_Symbol, PERIOD_M1, 0);
+   if(m1 != gShkAtrT) { gShkAtrT = m1; gShkAtr1 = CalcFastAtr(PERIOD_M1, 14); }
+   gShkHead = (gShkHead + 1) % SHK_BUF;
+   gShkMs[gShkHead]  = ms;
+   gShkBid[gShkHead] = tk.bid;
+   gShkAsk[gShkHead] = tk.ask;
+   if(gShkCnt < SHK_BUF) gShkCnt++;
+
+   if(gShkDir != 0) // live shock: peak, fade, confirmation
+   {
+      double p = (gShkDir > 0) ? tk.bid : tk.ask;
+      if((gShkDir > 0 && p > gShkPeak) || (gShkDir < 0 && p < gShkPeak)) gShkPeak = p;
+      double full = MathAbs(gShkPeak - gShkPx0);
+      double kept = (gShkDir > 0) ? p - gShkPx0 : gShkPx0 - p;
+      if((full > 0.0 && kept < (1.0 - SHK_FADE_FRAC) * full) || now - gShkT > SHK_HOLD_MIN * 60)
+      { gShkDir = 0; gShkConf = false; }                                        // faded or old: hold ends
+      else if(!gShkConf && now - gShkT >= SHK_CONFIRM_SEC && kept >= SHK_KEEP_FRAC * full)
+      {
+         gShkConf  = true;
+         gShkConfT = now;
+         EaNotify("NEWS SHOCK " + (gShkDir > 0 ? "UP" : "DOWN") + " " + DoubleToString(full, _Digits) + " held 5s -> " + (gShkDir > 0 ? "BUY side" : "SELL side"));
+      }
+   }
+
+   double lo = tk.bid, hi = tk.ask; // lowest bid / highest ask inside the window
+   int n = 0;
+   for(int j = 0; j < gShkCnt; j++)
+   {
+      int ix = (gShkHead - j + SHK_BUF) % SHK_BUF;
+      if(ms - gShkMs[ix] > SHK_WIN_MS) break;
+      if(gShkBid[ix] < lo) lo = gShkBid[ix];
+      if(gShkAsk[ix] > hi) hi = gShkAsk[ix];
+      n++;
+   }
+   double a15 = GetAtrM15();
+   if(n < 3 || gShkAtr1 <= 0.0 || a15 <= 0.0) return;
+   double thr = MathMax(SHK_ATR_M1 * gShkAtr1, SHK_MIN_ATR15 * a15);
+   int d = 0;
+   double px0 = 0.0;
+   double upMv = tk.bid - lo, dnMv = hi - tk.ask;
+   if(upMv >= thr && upMv >= dnMv) { d = 1;  px0 = lo; }
+   else if(dnMv >= thr)            { d = -1; px0 = hi; }
+   if(d == 0 || d == gShkDir) return; // nothing new / the same shock is already live
+   if(gShkDir == 0 && d == gShkLastDir && now - gShkT < 60) return; // a faded shock is not caught again at once
+   gShkDir  = d;
+   gShkLastDir = d;
+   gShkT    = now;
+   gShkPx0  = px0;
+   gShkPeak = (d > 0) ? tk.bid : tk.ask;
+   gShkConf = false;
+   Print("NEWS SHOCK ", (d > 0 ? "UP " : "DOWN "), DoubleToString(MathAbs(gShkPeak - px0), _Digits), " in 3s (threshold ", DoubleToString(thr, _Digits), ")");
+}
+
+bool ShkVoteOk()
+{
+   if(gShkDir == 0 || !gShkConf || TimeCurrent() - gShkConfT > SHK_VALID_MIN * 60) return false;
+   if(!NewsSpreadOk()) return false;
+   double a15 = GetAtrM15();
+   double px  = (gShkDir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_BID) : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   if(a15 <= 0.0 || px <= 0.0) return false;
+   double full = MathAbs(gShkPeak - gShkPx0);
+   double kept = (gShkDir > 0) ? px - gShkPx0 : gShkPx0 - px;
+   return (kept > 0.0 && kept >= SHK_KEEP_FRAC * full && kept <= NC_CHASE_ATR * a15);
+}
+
+// live news direction for DCA: a live price shock first (the market's own answer), else the data surprise
+int NewsLiveDir()
+{
+   if(gShkDir != 0) return gShkDir;
+   return NcLiveDir();
+}
+
 void ExecuteScalpEntry()
 {
    if(!ScalpOn() || gTradingPaused) return;
@@ -6576,6 +6827,9 @@ void ExecuteScalpEntry()
       // v18.48 squeeze breakout (swing-class): only when no setup votes the other way (never a conflict)
       if(SqzVoteOk() && ((gSqzDir > 0) ? vS : vB) == 0) EngVote(gSqzDir, "SQZ_BRK", vB, vS, tB, tS);
    }
+   // v18.48 news engine: data surprise / confirmed price shock, only when no setup votes the other way
+   if(NcVoteOk()  && ((gNcDir  > 0) ? vS : vB) == 0) EngVote(gNcDir,  "NEWS_CAL", vB, vS, tB, tS);
+   if(ShkVoteOk() && ((gShkDir > 0) ? vS : vB) == 0) EngVote(gShkDir, "NEWS_SHK", vB, vS, tB, tS);
    // v18.48 range reversion: only when no other setup votes (never makes a conflict)
    if(vB == 0 && vS == 0 && VrVoteOk()) EngVote(gVrDir, "VWAP_RV", vB, vS, tB, tS);
    if(gImDir > 0 && vB > 0) vB++; else if(gImDir < 0 && vS > 0) vS++; // v18.46 C: intermarket vote
@@ -6764,6 +7018,9 @@ void ExecuteSwingEntry()
    }
    // v18.48 squeeze breakout: votes only when no setup votes the other way (never makes a conflict)
    if(SqzVoteOk() && ((gSqzDir > 0) ? vS : vB) == 0) EngVote(gSqzDir, "SQZ_BRK", vB, vS, tB, tS);
+   // v18.48 news engine: data surprise / confirmed price shock, only when no setup votes the other way
+   if(NcVoteOk()  && ((gNcDir  > 0) ? vS : vB) == 0) EngVote(gNcDir,  "NEWS_CAL", vB, vS, tB, tS);
+   if(ShkVoteOk() && ((gShkDir > 0) ? vS : vB) == 0) EngVote(gShkDir, "NEWS_SHK", vB, vS, tB, tS);
    if(!ScalpOn() && vB == 0 && vS == 0 && VrVoteOk()) EngVote(gVrDir, "VWAP_RV", vB, vS, tB, tS); // v18.48 (scalp engine off)
    if(gImDir > 0 && vB > 0) vB++; else if(gImDir < 0 && vS > 0) vS++; // v18.46 C: intermarket vote
    if(ActiveBias() > 0) { vS = 0; tS = ""; } else if(ActiveBias() < 0) { vB = 0; tB = ""; } // v18.43
@@ -7077,7 +7334,9 @@ void UpdatePanel(bool force = false)
                " | DOM:" + domStr +
                (gSqzDir != 0 ? (" | SQZ:" + (gSqzDir > 0 ? "B" : "S")) : "") +              // v18.48
                (gVrDir  != 0 ? (" | VWAP-RV:" + (gVrDir > 0 ? "B" : "S")) : "") +
-               (gVolStepMult > 1.0 + 1e-9 ? (" | DCA step x" + DoubleToString(gVolStepMult, 2)) : ""), C'150,210,255', 8);
+               (gVolStepMult > 1.0 + 1e-9 ? (" | DCA step x" + DoubleToString(gVolStepMult, 2)) : "") +
+               (NcLiveDir() != 0 ? (" | NEWS:" + (gNcDir > 0 ? "B" : "S")) : "") +
+               (gShkDir != 0 ? (" | SHOCK:" + (gShkDir > 0 ? "UP" : "DN") + (gShkConf ? "" : "?")) : ""), C'150,210,255', 8);
 
    CreateLabel(gPrefix + "L5", x + 10, y + 100,
                "Bayes B/S:" + DoubleToString(gLastBayesBuy, 2) + "/" + DoubleToString(gLastBayesSell, 2) +
@@ -9075,6 +9334,7 @@ void OnTimer()
    }
    OfOnTimer(gTimerSec); // v18.27 order flow suite
    MxOnTimer(gTimerSec); // v18.28 news & macro
+   NcPoll();             // v18.48 news engine: 1-second calendar reader
    if(gTimerSec % 2 == 0) MxDrawPanel();
    UpdatePanel(true);
 }
@@ -9184,6 +9444,7 @@ void OnTick()
    TstAutoGmt();   // Strategy Tester only: broker GMT offset auto-detect (no-op live)
    UpdateKalmanFilter();
    UpdateTickTapePressure();
+   ShkUpdate();     // v18.48 news engine: tick price-shock detector
 
    datetime m1Time = iTime(_Symbol, PERIOD_M1, 0);
    if(m1Time != gLastM1BarTime)
