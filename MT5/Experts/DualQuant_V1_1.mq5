@@ -99,8 +99,9 @@
 //|           its profit pays locked losers, locks at 1 step, not at  |
 //|           Max DD.                                                 |
 //|   v18.48: built-in strategies: SQZ_BRK (M15 squeeze breakout      |
-//|           vote), structure trail (trend ride exit behind the last |
-//|           swing, close on a break), VWAP_RV (range reversion at   |
+//|           vote, only when nothing votes against), structure trail |
+//|           (trend ride exit behind the last swing, close on a      |
+//|           break), VWAP_RV (range reversion at                     |
 //|           VWAP +/- 2 SD when nothing else votes), DCA step wider  |
 //|           in volatility spikes and crypto weekends.               |
 //|           (was M15); a fresh HP signal the other way banks the    |
@@ -6572,7 +6573,8 @@ void ExecuteScalpEntry()
       vB += gSmcSwB; vS += gSmcSwS;
       if(tB == "") tB = gSmcSwTagB;
       if(tS == "") tS = gSmcSwTagS;
-      if(SqzVoteOk()) EngVote(gSqzDir, "SQZ_BRK", vB, vS, tB, tS); // v18.48 swing-class setup
+      // v18.48 squeeze breakout (swing-class): only when no setup votes the other way (never a conflict)
+      if(SqzVoteOk() && ((gSqzDir > 0) ? vS : vB) == 0) EngVote(gSqzDir, "SQZ_BRK", vB, vS, tB, tS);
    }
    // v18.48 range reversion: only when no other setup votes (never makes a conflict)
    if(vB == 0 && vS == 0 && VrVoteOk()) EngVote(gVrDir, "VWAP_RV", vB, vS, tB, tS);
@@ -6748,7 +6750,6 @@ void ExecuteSwingEntry()
       EngVote(gSwReDir, "RE_TREND", vB, vS, tB, tS);
    if(gMissDir != 0 && gHmmState == HMM_TRENDING && MtfInDir(gMissDir) >= MISS_MIN_MTF && TrendPullbackOk(PERIOD_M5, gMissDir))
       EngVote(gMissDir, "MISS_TR", vB, vS, tB, tS);
-   if(SqzVoteOk()) EngVote(gSqzDir, "SQZ_BRK", vB, vS, tB, tS); // v18.48 squeeze breakout
    string bTag = "";
    int bDir = EvaluateBayesianSwing(bTag);
    if(bDir != 0) EngVote(bDir, bTag, vB, vS, tB, tS);
@@ -6760,8 +6761,10 @@ void ExecuteSwingEntry()
       vB += gSmcScB; vS += gSmcScS;
       if(tB == "") tB = gSmcScTagB;
       if(tS == "") tS = gSmcScTagS;
-      if(vB == 0 && vS == 0 && VrVoteOk()) EngVote(gVrDir, "VWAP_RV", vB, vS, tB, tS); // v18.48 (scalp engine off)
    }
+   // v18.48 squeeze breakout: votes only when no setup votes the other way (never makes a conflict)
+   if(SqzVoteOk() && ((gSqzDir > 0) ? vS : vB) == 0) EngVote(gSqzDir, "SQZ_BRK", vB, vS, tB, tS);
+   if(!ScalpOn() && vB == 0 && vS == 0 && VrVoteOk()) EngVote(gVrDir, "VWAP_RV", vB, vS, tB, tS); // v18.48 (scalp engine off)
    if(gImDir > 0 && vB > 0) vB++; else if(gImDir < 0 && vS > 0) vS++; // v18.46 C: intermarket vote
    if(ActiveBias() > 0) { vS = 0; tS = ""; } else if(ActiveBias() < 0) { vB = 0; tB = ""; } // v18.43
    if(gSideMode > 0) { vS = 0; tS = ""; } else if(gSideMode < 0) { vB = 0; tB = ""; } // v18.43 panel side switch
