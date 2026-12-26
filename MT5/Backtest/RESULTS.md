@@ -36,3 +36,22 @@ Script: `GoldDCA_Fixed01_BT.pine` (OANDA:XAUUSD 15m, 2025-11-19 → 2026-11-19)
 | Buy & hold | -11.7% |
 
 Hard stop 15% vs 65%: identical result – the hard stop never triggered in these 12 months.
+
+# Opus Score indicator – TradingView Deep Backtesting
+
+Script: `OpusScore_BT.pine` (port of the MIT-licensed "Claude Opus 5.6 Indicator" by roan-maverick: five-factor score, threshold 70, regime filter).
+
+- $10,000 start, 1% risk per trade (compounded), stop 1.5 ATR, entry at signal bar close, opposite signal reverses
+- Cost per side: gold 0.005% of price, BTC 0.05%. Not included: slippage, swap/funding, and Claude's own WAIT/SKIP decisions
+- Exit "T2" = full position to 3R; "Half + BE" = 50% at 1.5R, rest to breakeven and 3R (trades and win rate counted per leg)
+
+| Market / TF | Period | Exit | Net | Max DD | PF | Win rate | Trades | Long PF / Short PF | Buy & hold |
+|---|---|---|---|---|---|---|---|---|---|
+| OANDA:XAUUSD 1h | 2023-01 → 2026-12 | T2 | **+96.9%** | 28.7% | 1.12 | 27.9% | 817 | 1.26 / 0.98 | +88.8% |
+| OANDA:XAUUSD 1h | 2023-01 → 2026-12 | Half + BE | +30.6% | 28.1% | 1.05 | 32.3% | 1,781 | 1.18 / 0.91 | +88.8% |
+| OANDA:XAUUSD 1h | 2019-01 → 2022-12 | T2 | **-44.8%** | 50.6% | 0.91 | 24.1% | 843 | 1.03 / 0.78 | +40.9% |
+| OANDA:XAUUSD 15m | 2023-01 → 2026-12 | T2 | -37.2% | 76.4% | 0.97 | 26.5% | 2,943 | 1.01 / 0.92 | +97.6% |
+| BINANCE:BTCUSDT 1h | 2023-01 → 2026-12 | T2 | **-67.0%** | 69.6% | 0.88 | 25.5% | 1,053 | 0.96 / 0.80 | +127.0% |
+| BINANCE:BTCUSDT 1h, zero cost | 2023-01 → 2026-12 | T2 | +19.8% | 34.3% | 1.02 | 25.7% | 1,053 | 1.08 / 0.96 | +127.0% |
+
+Verdict: no robust edge. The one good result (gold 1h, 2023-26) came from longs in a strong bull market and did not hold in 2019-22. Not suitable for a live EA as is.
