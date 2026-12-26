@@ -109,6 +109,15 @@
 //|           price-shock detector (3 s move -> DCA against held,     |
 //|           votes after a 5 s hold). DCA paused / held / widened    |
 //|           -> lock still at the normal grid distance.              |
+//|   v18.49: DCA trend rule: DCA stops only on a confirmed turn      |
+//|           against the basket (H1 + H4 structure, HP signal,       |
+//|           confirmed news; with D1/W1/3D on the basket's side both |
+//|           are needed) -> hedge; only a confirmation back turns it |
+//|           on again. Swing: H1 + H4 structure both its way, entry  |
+//|           only at an H1 close (panel side wins). Inputs: DCA Step |
+//|           ($) and Lot Increment (11 main inputs). Lock: broker    |
+//|           relock stop order, lock peel (net >= 0), unwind on M5 / |
+//|           M15 structure, bank pays locked baskets first.          |
 //|           (was M15); a fresh HP signal the other way banks the    |
 //|           whole winning side at once.                             |
 //|           candle -> entry on 50% pullback; failed breakout never |
@@ -249,6 +258,8 @@ const double             InpDcaMultiplier        = 1.25  ; // DCA Multiplier (us
 const bool               InpUseSmartMarti        = true  ; // Smart Martingale: DCA lot multiplier from setup strength
 const double             InpMartiMinMult         = 1.10  ; // Smart Martingale: multiplier on a weak setup
 input double             InpMartiMaxMult         = 1.80  ; // Smart Martingale: multiplier on a strong setup
+input double             InpDcaStepUsd           = 0.0   ; // DCA Step ($): price move to the next DCA leg (e.g. BTC 200, Gold 5; 0 = auto ATR)
+input double             InpLotIncrement         = 0.0   ; // Lot Increment: lots added per DCA leg, 1st DCA = base lot (0 = auto multiplier)
 const int                InpMartiSlowAfterLegs   = 4     ; // Smart Martingale: halve the extra size from this leg on
 const double             InpMartiMaxLegX         = 0.0   ; // FIXED (hidden): Smart Martingale: max one DCA leg = base lot x this (0 = no cap)
 const int                InpMaxDcaCount          = 0     ; // Max legs per basket (0 = unlimited)
@@ -622,6 +633,17 @@ long     gShkMs[SHK_BUF];  double gShkBid[SHK_BUF], gShkAsk[SHK_BUF];  int gShkH
 int      gShkDir = 0, gShkLastDir = 0;  datetime gShkT = 0, gShkConfT = 0;  double gShkPx0 = 0.0, gShkPeak = 0.0;  bool gShkConf = false;
 double   gShkAtr1 = 0.0;   datetime gShkAtrT = 0;
 double   gSpdNorm = 0.0;   datetime gSpdT = 0;
+// v18.49 DCA TREND RULE + SWING STRUCTURE + LOCK CARE (built in)
+const int    SW_H1_WIN_SEC    = 180;   // swing orders only in the first 3 min after an H1 candle closes
+const int    RLK_WAIT_SEC     = 3;     // EA market relock waits this long for the broker relock order to fill
+const string RLK_TAG          = "_RLK_";
+int      gTsH1 = 0, gTsH4 = 0, gTsMid = 0, gTsBig = 0;  // structure H1, H4, last H1+H4 agreement, D1/W1/3D majority
+datetime gTsMidT[2];               // last time H1 + H4 structure both turned down [0] / up [1]
+datetime gTsBar = 0;
+datetime gSwH1Done = 0;            // H1 bar of the last swing order
+int      gShkEvDir = 0, gNcEvDir = 0;  datetime gShkEvT = 0, gNcEvT = 0;   // last confirmed news events
+datetime gStcBar[6];  int gStcDir[6];  // structure cache: M5, M15, H1, H4, D1, W1
+datetime gRlkT[60], gRlkBreachT[60];  datetime gRlkCleanT = 0;
 // v18.46: the account lock % is now the input InpMaxDDPct (default 25, 0 = off)
 double      gSlotPayBank = 0.0;       // $ from profitable closes waiting to pay parked losers
 datetime    gSlotPayT    = 0;
@@ -899,6 +921,11 @@ void   SaveSlotBankGV(); // v18.45
 double StructLevel(int dir, ENUM_TIMEFRAMES tf);              // v18.48
 bool   StructBroken(int dir, ENUM_TIMEFRAMES tf, double lvl); // v18.48
 int    NewsLiveDir();                                          // v18.48 news engine
+int    StructDirC(ENUM_TIMEFRAMES tf);                         // v18.49
+int    RlkIx(ulong magic);                                     // v18.49
+int    RlkPendCount(ulong magic);                              // v18.49
+void   RlkPendDelete(ulong magic);                             // v18.49
+void   RlkPendSync(const BasketState &st, const BasketInfo &b, double px, int rdir); // v18.49
 void   HppRecord(bool sc, int entReg, bool win); // v18.46
 void   DrawSignalArrow(string tag, int dir, double price);
 double CalcFastAtr(ENUM_TIMEFRAMES tf, int period);
@@ -1136,6 +1163,7 @@ double GetAtrM15()
 // normal recovery step (no volatility widening): lock distances stay on this
 double GetRecoveryStepRaw(bool isScalp)
 {
+   if(InpDcaStepUsd > 0.0) return InpDcaStepUsd; // v18.49 DCA Step ($) input: fixed price distance
    double minDist = (isScalp ? gEffScalpStepPts : gEffSwingStepPts) * _Point;
    double atr = GetAtrM15();
    if(atr <= 0.0) return minDist;
@@ -3614,15 +3642,39 @@ bool ManageFreezeLockAndUnwind(BasketState &st, const BasketInfo &b)
    if(!IsBasketFreezeLocked(st) && relockPx > 0.0 && relockDir != 0)
    {
       bool breached = (relockDir < 0 && bid <= relockPx) || (relockDir > 0 && ask >= relockPx);
-      if(breached) { ExecuteEmergencyFreezeLock(st, b, "RELOCK GUARD"); return true; }
+      int  rix = RlkIx(st.magic);
+      double rStep = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+      if(rStep <= 0.0) rStep = 0.01;
+      // v18.49: the broker relock order filled (basket even again) -> it is a lock again
+      if(b.buyLots > 0.0 && MathAbs(b.buyLots - b.sellLots) < rStep * 0.5)
+      { gRlkBreachT[rix] = 0; ExecuteEmergencyFreezeLock(st, b, "RELOCK ORDER FILLED"); return true; }
+      if(breached)
+      {
+         // v18.49: the broker relock order fills at this price; the EA locks at market only if that order
+         // is still waiting after RLK_WAIT_SEC (rejected / not triggered) - never twice
+         if(RlkPendCount(st.magic) > 0)
+         {
+            if(gRlkBreachT[rix] == 0) gRlkBreachT[rix] = TimeCurrent();
+            if(TimeCurrent() - gRlkBreachT[rix] < RLK_WAIT_SEC) { st.statusText = "RELOCK ORDER FILLING"; return true; }
+            RlkPendDelete(st.magic);
+         }
+         gRlkBreachT[rix] = 0;
+         gBasketCacheValid = false;
+         RefreshBasketCache();
+         BasketInfo fresh;
+         GetBasketInfo(st.magic, fresh);
+         if(fresh.totalCount > 0) ExecuteEmergencyFreezeLock(st, fresh, "RELOCK GUARD");
+         return true;
+      }
+      gRlkBreachT[rix] = 0;
+      RlkPendSync(st, b, relockPx, relockDir); // v18.49 broker relock order at the relock price
 
       // v18.32 staged unlock, step 2: bank the rest of the winning side once M15 confirms too
       if(GetUnwindStage(st) == 1 && (TimeCurrent() - gLastOrderFailTime) >= 10 && IsTradeExecutionAllowed())
       {
-         // v18.45 faster: M5 close across EMA21 alone (was M15 + M5), or a fresh HP signal the other way
-         double e5  = CalcFastEma(PERIOD_M5, 21, 1),  c5  = iClose(_Symbol, PERIOD_M5, 1);
-         bool go = (relockDir > 0) ? (e5 > 0.0 && c5 < e5) : (e5 > 0.0 && c5 > e5);
-         go = go || HpTurnAgainst(relockDir);
+         // v18.49: the rest goes once the M15 structure turned the other way too (H4 structure not still
+         // with the winning side), or on a fresh HP signal the other way
+         bool go = (StructDirC(PERIOD_M15) == -relockDir && StructDirC(PERIOD_H4) != relockDir) || HpTurnAgainst(relockDir);
          if(go)
          {
             double booked2 = 0.0;
@@ -3638,7 +3690,7 @@ bool ManageFreezeLockAndUnwind(BasketState &st, const BasketInfo &b)
                return true;
             }
          }
-         st.statusText = "UNWIND 1/2 | WAIT M5 CONFIRM";
+         st.statusText = "UNWIND 1/2 | WAIT M15 STRUCTURE";
       }
       return false;
    }
@@ -3681,22 +3733,11 @@ bool ManageFreezeLockAndUnwind(BasketState &st, const BasketInfo &b)
    double winPL  = (winDir > 0) ? buyPL : sellPL;
    if(winPL < InpUnwindMinProfitUsd) { st.statusText = "1:1 FROZEN | WAIT UNWIND"; return true; }
 
-   double e21M5 = CalcFastEma(PERIOD_M5, 21, 1);
-   double c1 = iClose(_Symbol, PERIOD_M5, 1), o1 = iOpen(_Symbol, PERIOD_M5, 1);
-   bool revConfirmed = (winDir > 0)
-                       ? (e21M5 > 0.0 && c1 < e21M5 && c1 < o1)
-                       : (e21M5 > 0.0 && c1 > e21M5 && c1 > o1);
-
-   // v18.45 faster: in a trending market (HMM TREND) an M1 close across the M1 EMA21 (candle that
-   // way) also confirms; in a range / chop only M5 (fewer false unlocks and relocks). A fresh HP
-   // signal the other way confirms and banks the whole winning side at once.
-   double e21M1 = CalcFastEma(PERIOD_M1, 21, 1);
-   double m1c = iClose(_Symbol, PERIOD_M1, 1), m1o = iOpen(_Symbol, PERIOD_M1, 1);
-   bool m1Turn = (gHmmState == HMM_TRENDING) &&
-                 ((winDir > 0) ? (e21M1 > 0.0 && m1c < e21M1 && m1c < m1o)
-                               : (e21M1 > 0.0 && m1c > e21M1 && m1c > m1o));
+   // v18.49 unlock on price structure (indicators only confirm): the M5 structure turned against the
+   // winning side (body close past its last swing, or LH/LL) and the H1 structure is not still with it.
+   // A fresh HP signal the other way confirms too and banks the whole winning side at once.
    bool hpTurn = HpTurnAgainst(winDir);
-   revConfirmed = (revConfirmed || m1Turn || hpTurn);
+   bool revConfirmed = (StructDirC(PERIOD_M5) == -winDir && StructDirC(PERIOD_H1) != winDir) || hpTurn;
    if(!revConfirmed) { st.statusText = "1:1 FROZEN | WIN +$" + DoubleToString(winPL, 1); return true; }
 
    // v18.32 staged unlock, step 1: bank only part of the winning side now; the rest waits
@@ -4700,12 +4741,37 @@ string ImText()
    return "IM " + gImName + ((gImDir > 0) ? " BUY+" : ((gImDir < 0) ? " SELL+" : " FLAT"));
 }
 
-// v18.45: the latest high-probability signal since the basket opened points against it
-bool HpAgainstBasket(const BasketInfo &b, int domDir)
+datetime TMax(datetime a, datetime c) { return (a > c) ? a : c; }
+
+// v18.49: newest confirmed news event (shock held 5 s / data surprise confirmed by price) in direction
+// dir, not older than t0
+datetime NewsEvT(int dir, datetime t0)
 {
-   datetime oppT  = (domDir > 0) ? gHpSigTimeS : gHpSigTimeB;
-   datetime sameT = (domDir > 0) ? gHpSigTimeB : gHpSigTimeS;
-   return (oppT > 0 && oppT >= b.firstOpenTime && oppT > sameT);
+   datetime t = 0;
+   if(gShkEvDir == dir && gShkEvT >= t0) t = gShkEvT;
+   if(gNcEvDir == dir && gNcEvT >= t0 && gNcEvT > t) t = gNcEvT;
+   return t;
+}
+
+// v18.49 DCA TREND RULE (both sides, scalp and swing): DCA on a basket of direction d stops only once
+// the trend turned against it with confirmation, and starts again only on a confirmation back its way
+// (time never turns it back on). Confirmations: H1 + H4 structure both turning (kept until both turn
+// the other way), a high-probability signal, confirmed news (the last two since the basket opened).
+// Big trend (D1 + W1 structure, 3D) on the basket's side: H1 + H4 AND a signal must both be against.
+bool DcaTrendHold(const BasketInfo &b, int d)
+{
+   if(d == 0) return false;
+   datetime t0  = b.firstOpenTime;
+   datetime hpA = (d > 0) ? gHpSigTimeS : gHpSigTimeB;
+   datetime hpW = (d > 0) ? gHpSigTimeB : gHpSigTimeS;
+   if(hpA < t0) hpA = 0;
+   if(hpW < t0) hpW = 0;
+   datetime shA = TMax(hpA, NewsEvT(-d, t0));
+   datetime shW = TMax(hpW, NewsEvT(d, t0));
+   datetime miA = gTsMidT[(d > 0) ? 0 : 1];
+   datetime miW = gTsMidT[(d > 0) ? 1 : 0];
+   if(gTsBig == d) return (miA > miW && shA > shW);
+   return (TMax(miA, shA) > TMax(miW, shW));
 }
 
 // v18.45 HP PRICE TRAIL: a high-probability basket exits on price, not on a % of its $ peak.
@@ -5316,12 +5382,13 @@ void ManageSmartRecovery(BasketState &st)
          double netF = MathAbs(b.buyLots - b.sellLots);
          frcLock = (netF > 0.0 && -b.netPL >= MoneyPerPriceUnit(netF) * GetRecoveryStepRaw(st.isScalp));
       }
-      // v18.48: while the DCA step is widened, or DCA is paused / held for news, the lock still
-      // comes at the normal distance (where the normal grid's last leg would fire it) - with fewer
-      // lots open, so a smaller locked loss
+      // v18.48: while the DCA step is widened, or DCA is paused / held (news window, Friday, after a
+      // profit-pays-loser, v18.49 trend rule), the lock still comes at the normal distance (where the
+      // normal grid's last leg would fire it) - with fewer lots open, so a smaller locked loss
       bool volLock = false;
       int  vd0 = (b.buyLots > b.sellLots) ? 1 : -1;
-      bool dcaSlowed = (gVolStepMult > 1.0 + 1e-9 || gMxBlock || NewsLiveDir() == -vd0);
+      bool dcaSlowed = (gVolStepMult > 1.0 + 1e-9 || gMxBlock || IsFridayGuardWindow() || DcaTrendHold(b, vd0) ||
+                        TimeCurrent() < gPplDcaHold[st.isScalp ? 0 : 1]);
       if(!relockGuard && !isFrc && dcaSlowed && InpFreezeTriggerLegs > 1 && b.buyLots != b.sellLots)
       {
          int    vd   = vd0;
@@ -5405,10 +5472,10 @@ void ManageSmartRecovery(BasketState &st)
       if(b.buyLots <= 0.0 || b.sellLots <= 0.0) // v18.45: one-sided basket (any leg count)
       {
          int domDir = (b.buyLots >= b.sellLots) ? 1 : -1;
-         // v18.45: DCA goes on until a high-probability signal says the market turned against the
-         // basket (the latest HP signal since it opened is the other way) -> hedge instead. A new HP
-         // signal the basket's way turns DCA back on. (Replaces the HMM + 7 TF trend rule.)
-         bool dcaOn = !HpAgainstBasket(b, domDir);
+         // v18.49 DCA TREND RULE: DCA goes on until the trend turned against the basket with
+         // confirmation (H1 + H4 structure, an HP signal or confirmed news) -> hedge instead. Only a
+         // confirmation back the basket's way turns DCA on again, never time.
+         bool dcaOn = !DcaTrendHold(b, domDir);
          if(domDir > 0 && bid <= st.zoneLower)
          {
             if(dcaOn) { wantDir = 1;  isHedge = false; }
@@ -5440,12 +5507,16 @@ void ManageSmartRecovery(BasketState &st)
       if(InpRecMode != REC_DCA_ONLY && gIsHedgingAccount) { wantDir = -wantDir; isHedge = true; }
       else { st.statusText = "DCA OFF: " + SideName(); return; }
    }
+   // v18.49 DCA trend rule in every recovery mode: DCA against a confirmed turn -> hedge where possible
+   if(!isHedge && DcaTrendHold(b, wantDir))
+   {
+      if(InpRecMode != REC_DCA_ONLY && gIsHedgingAccount) { wantDir = -wantDir; isHedge = true; }
+      else { st.statusText = "DCA HOLD: TREND AGAINST"; return; }
+   }
    if(!isHedge && TimeCurrent() < gPplDcaHold[st.isScalp ? 0 : 1]) { st.statusText = "DCA WAIT: AFTER PROFIT PAYS LOSER"; return; } // v18.43
-   // v18.48 news engine: DCA against a live data surprise / price shock is held; DCA the news way
-   // goes on, also inside the news window (the blanket pause stays until the news direction is known)
+   // v18.48 news window: the blanket DCA pause stays until a confirmed news direction is known, then
+   // DCA the news way goes on (v18.49: DCA against news is handled by the DCA trend rule above)
    int nwDir = NewsLiveDir();
-   if(!isHedge && nwDir != 0 && wantDir == -nwDir)
-   { st.statusText = "DCA HOLD: NEWS " + (gShkDir != 0 ? "SHOCK " : "DATA ") + (nwDir > 0 ? "BUY" : "SELL"); return; }
    if(!isHedge && gMxBlock && !(nwDir != 0 && wantDir == nwDir)) { st.statusText = "DCA PAUSED: NEWS"; return; } // v18.28: hedges/locks still allowed
    if(!isHedge && IsFridayGuardWindow()) { st.statusText = "DCA PAUSED: FRIDAY"; return; } // v18.30
    if(!isHedge)
@@ -5508,6 +5579,14 @@ void ManageSmartRecovery(BasketState &st)
          st.statusText = "MATH HEDGE BLOCKED: MULTIPLIER CAP";
          return;
       }
+   }
+   else if(InpLotIncrement > 0.0)
+   {
+      // v18.49 Lot Increment input: fixed lots per DCA leg (1st DCA = base lot, then + increment each leg)
+      double lpx  = 0.0;
+      int    nDca = TagLegCount(st.magic, "_DCA_" + (wantDir > 0 ? "B" : "S"), lpx);
+      nextLot  = NormalizeLot(CalcBaseLot(st.isScalp) + nDca * InpLotIncrement, false);
+      martiTag = " +" + DoubleToString(InpLotIncrement, 2) + "L/leg";
    }
    else
    {
@@ -6676,6 +6755,8 @@ void ShkUpdate()
       {
          gShkConf  = true;
          gShkConfT = now;
+         gShkEvDir = gShkDir; // v18.49: confirmed news event (DCA trend rule)
+         gShkEvT   = now;
          EaNotify("NEWS SHOCK " + (gShkDir > 0 ? "UP" : "DOWN") + " " + DoubleToString(full, _Digits) + " held 5s -> " + (gShkDir > 0 ? "BUY side" : "SELL side"));
       }
    }
@@ -6721,11 +6802,264 @@ bool ShkVoteOk()
    return (kept > 0.0 && kept >= SHK_KEEP_FRAC * full && kept <= NC_CHASE_ATR * a15);
 }
 
-// live news direction for DCA: a live price shock first (the market's own answer), else the data surprise
+// v18.49: confirmed live news direction: a price shock held 5 s first (the market's own answer), else
+// a data surprise once price confirmed it
 int NewsLiveDir()
 {
-   if(gShkDir != 0) return gShkDir;
-   return NcLiveDir();
+   if(gShkDir != 0 && gShkConf) return gShkDir;
+   int nc = NcLiveDir();
+   return (nc != 0 && gNcEvDir == nc && gNcEvT >= gNcT) ? nc : 0;
+}
+
+// v18.49: a data surprise is confirmed once price moved its way (event for the DCA trend rule)
+void NcConfirmUpdate()
+{
+   if(gNcDir == 0 || gNcPx <= 0.0 || gNcEvT >= gNcT || TimeCurrent() - gNcT > NC_VALID_MIN * 60) return;
+   double a5 = CalcFastAtr(PERIOD_M5, 14), px = NewsMid();
+   if(a5 <= 0.0 || px <= 0.0) return;
+   double mv = (gNcDir > 0) ? px - gNcPx : gNcPx - px;
+   if(mv >= NC_CONFIRM_ATR * a5) { gNcEvDir = gNcDir; gNcEvT = TimeCurrent(); }
+}
+
+//+------------------------------------------------------------------+
+//| v18.49 STRUCTURE + LOCK CARE (built in, no inputs)                |
+//| Structure (indicators only confirm): body close past the last     |
+//| swing = BOS, else HH/HL up or LH/LL down, cached per bar.         |
+//| Broker relock order: an unwound basket keeps a Buy / Sell Stop    |
+//| for its net lots at the relock price on the broker's server.      |
+//| Lock peel: a locked pair that closes at net >= 0 is closed (same  |
+//| lots both sides, the lock stays even).                            |
+//+------------------------------------------------------------------+
+int StructDirC(ENUM_TIMEFRAMES tf)
+{
+   int i = -1;
+   if(tf == PERIOD_M5) i = 0;
+   else if(tf == PERIOD_M15) i = 1;
+   else if(tf == PERIOD_H1) i = 2;
+   else if(tf == PERIOD_H4) i = 3;
+   else if(tf == PERIOD_D1) i = 4;
+   else if(tf == PERIOD_W1) i = 5;
+   if(i < 0) return SmcStructDir(tf);
+   datetime t = iTime(_Symbol, tf, 0);
+   if(t != 0 && t == gStcBar[i]) return gStcDir[i];
+   gStcDir[i] = SmcStructDir(tf);
+   gStcBar[i] = t;
+   return gStcDir[i];
+}
+
+// H1 / H4 structure and the big trend, once per H1 candle (before swing entries and DCA)
+void UpdateTrendStruct()
+{
+   datetime t = iTime(_Symbol, PERIOD_H1, 0);
+   if(t == 0 || t == gTsBar) return;
+   if(iBars(_Symbol, PERIOD_H4) < 90 || iBars(_Symbol, PERIOD_H1) < 90) return; // history still loading
+   bool first = (gTsBar == 0);
+   gTsBar = t;
+   gTsH1 = StructDirC(PERIOD_H1);
+   gTsH4 = StructDirC(PERIOD_H4);
+   int d1 = StructDirC(PERIOD_D1), w1 = StructDirC(PERIOD_W1), x3 = gMtfEmaDir[8];
+   int up = (d1 > 0 ? 1 : 0) + (w1 > 0 ? 1 : 0) + (x3 > 0 ? 1 : 0);
+   int dn = (d1 < 0 ? 1 : 0) + (w1 < 0 ? 1 : 0) + (x3 < 0 ? 1 : 0);
+   gTsBig = (up >= 2) ? 1 : ((dn >= 2) ? -1 : 0);
+   int mid = (gTsH1 != 0 && gTsH1 == gTsH4) ? gTsH1 : 0;
+   if(mid != 0 && mid != gTsMid)
+   {
+      gTsMidT[(mid > 0) ? 1 : 0] = first ? (datetime)1 : TimeCurrent(); // at start: the state, older than any signal
+      gTsMid = mid;
+      if(!first) Print("H1 + H4 STRUCTURE ", (mid > 0 ? "UP" : "DOWN"), " (big trend ", BiasName(gTsBig), ")");
+   }
+}
+
+// swing direction allowed by the H1 + H4 structure (0 = they do not agree)
+int SwStructDir() { return (gTsH1 != 0 && gTsH1 == gTsH4) ? gTsH1 : 0; }
+
+int RlkIx(ulong magic)
+{
+   bool sc = false;
+   int k = MagicSlot(magic, sc);
+   if(k < 0) return 0;
+   return (sc ? 0 : SLOT_MAX) + k;
+}
+
+int RlkPendCount(ulong magic)
+{
+   int n = 0;
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = OrderGetTicket(i);
+      if(tk == 0 || OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
+      if((ulong)OrderGetInteger(ORDER_MAGIC) != magic) continue;
+      if(StringFind(OrderGetString(ORDER_COMMENT), RLK_TAG) >= 0) n++;
+   }
+   return n;
+}
+
+void RlkPendDelete(ulong magic)
+{
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = OrderGetTicket(i);
+      if(tk == 0 || OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
+      if((ulong)OrderGetInteger(ORDER_MAGIC) != magic) continue;
+      if(StringFind(OrderGetString(ORDER_COMMENT), RLK_TAG) >= 0) trade.OrderDelete(tk);
+   }
+}
+
+// keeps the broker relock order in step with the basket's net lots and relock price (called while an
+// unwound basket waits with its relock guard and price has not reached the relock price)
+void RlkPendSync(const BasketState &st, const BasketInfo &b, double px, int rdir)
+{
+   if(!IsTerminalTradeAllowed()) return;
+   double stepLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(stepLot <= 0.0) stepLot = 0.01;
+   double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double diff = b.buyLots - b.sellLots;
+   int    ldir = (diff > 0.0) ? -1 : 1;
+   double need = MathRound(MathAbs(diff) / stepLot) * stepLot;
+   double ts   = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(ts > 0.0) px = MathRound(px / ts) * ts;
+   px = NormalizeDouble(px, _Digits);
+   double ask  = SymbolInfoDouble(_Symbol, SYMBOL_ASK), bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double minD = (double)(SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) + 1) * _Point;
+   bool want = (px > 0.0 && rdir != 0 && ldir == rdir && need >= MathMax(minLot, stepLot) - 1e-9);
+   bool room = (rdir > 0) ? (px >= ask + minD) : (px <= bid - minD); // broker stop level
+   double have = 0.0;
+   bool   match = true;
+   int    cnt = 0;
+   ENUM_ORDER_TYPE ot = (rdir > 0) ? ORDER_TYPE_BUY_STOP : ORDER_TYPE_SELL_STOP;
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = OrderGetTicket(i);
+      if(tk == 0 || OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
+      if((ulong)OrderGetInteger(ORDER_MAGIC) != st.magic) continue;
+      if(StringFind(OrderGetString(ORDER_COMMENT), RLK_TAG) < 0) continue;
+      cnt++;
+      have += OrderGetDouble(ORDER_VOLUME_CURRENT);
+      if((ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE) != ot || MathAbs(OrderGetDouble(ORDER_PRICE_OPEN) - px) > _Point * 0.5) match = false;
+   }
+   if(want && cnt > 0 && match && MathAbs(have - need) < stepLot * 0.5) return; // in place
+   if(!want && cnt == 0) return;
+   if(want && !room) return; // price too close to place a new one: keep what is there, the EA guard locks at market
+   int ix = RlkIx(st.magic);
+   if(TimeCurrent() - gRlkT[ix] < 5) return; // at most one change every 5 s
+   gRlkT[ix] = TimeCurrent();
+   RlkPendDelete(st.magic);
+   if(!want) return;
+   long em = SymbolInfoInteger(_Symbol, SYMBOL_EXPIRATION_MODE);
+   ENUM_ORDER_TYPE_TIME tt = ((em & SYMBOL_EXPIRATION_GTC) != 0) ? ORDER_TIME_GTC : ORDER_TIME_DAY; // DAY: placed again next day
+   trade.SetExpertMagicNumber(st.magic);
+   SetAutoFilling(_Symbol);
+   string cmt = st.tag + "_FREEZE" + RLK_TAG + (rdir > 0 ? "B" : "S"); // a filled relock counts as a lock leg
+   double maxOrd = MaxOrdLot(), placed = 0.0;
+   for(int part = 0; part < 20 && need - placed >= stepLot * 0.5; part++)
+   {
+      double chunk = NormalizeLot(MathMin(need - placed, maxOrd), true);
+      if(chunk <= 0.0) break;
+      bool ok = (rdir > 0) ? trade.BuyStop(chunk, px, _Symbol, 0.0, 0.0, tt, 0, cmt)
+                           : trade.SellStop(chunk, px, _Symbol, 0.0, 0.0, tt, 0, cmt);
+      uint rc = trade.ResultRetcode();
+      if(!ok || (rc != TRADE_RETCODE_PLACED && rc != TRADE_RETCODE_DONE)) break;
+      placed += chunk;
+   }
+   if(placed > 0.0) Print(st.tag, " BROKER RELOCK ORDER ", (rdir > 0 ? "BUY STOP " : "SELL STOP "), DoubleToString(placed, 2), "L @ ", DoubleToString(px, _Digits));
+}
+
+// every 2 s: relock orders of baskets that are flat, balanced again, locked or without a relock guard go
+void RlkPendCleanup()
+{
+   if(TimeCurrent() - gRlkCleanT < 2) return;
+   gRlkCleanT = TimeCurrent();
+   double stepLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(stepLot <= 0.0) stepLot = 0.01;
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = OrderGetTicket(i);
+      if(tk == 0 || OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
+      if(StringFind(OrderGetString(ORDER_COMMENT), RLK_TAG) < 0) continue;
+      ulong mg = (ulong)OrderGetInteger(ORDER_MAGIC);
+      bool  sc = false;
+      int   k  = MagicSlot(mg, sc);
+      if(k < 0) continue;
+      bool   act  = (k == (sc ? gScAct : gSwAct));
+      bool   used = act || (sc ? gScPark[k].used : gSwPark[k].used);
+      double rl   = act ? (sc ? gScalpFreezeRelockPx : gSwingFreezeRelockPx) : (sc ? gScPark[k].rlPx : gSwPark[k].rlPx);
+      bool   frz  = act ? (sc ? gScalpFreezeLocked : gSwingFreezeLocked) : (sc ? gScPark[k].frz : gSwPark[k].frz);
+      BasketInfo bi;
+      GetBasketInfo(mg, bi);
+      bool flat = (bi.totalCount == 0);
+      bool bal  = (MathAbs(bi.buyLots - bi.sellLots) < stepLot * 0.5);
+      if(!used || flat || bal || frz || rl <= 0.0) trade.OrderDelete(tk);
+   }
+}
+
+// v18.49 LOCK PEEL: in a locked parked basket, the pair (one buy leg, one sell leg) with the best net per
+// lot closes the same lots on both sides when that net is >= 0 after costs. The lock stays even, margin
+// frees up, nothing closes at a net loss; the net goes to the bank. (A locked pair's net does not change
+// with price, so such pairs are rare: mostly after several hedge / relock rounds.)
+bool LockPeelOnce(double stepLot, double minLot, double cush1)
+{
+   for(int pass = 0; pass < 2; pass++)
+   {
+      bool sc = (pass == 0);
+      int  act = sc ? gScAct : gSwAct;
+      for(int k = 0; k < SLOT_MAX; k++)
+      {
+         if(k == act) continue;
+         if(!(sc ? gScPark[k].used : gSwPark[k].used)) continue;
+         if(!(sc ? gScPark[k].frz : gSwPark[k].frz)) continue;
+         ulong mg = SlotMagic(sc, k);
+         ulong  tkB[], tkS[];
+         double pB[], pS[], vB[], vS[];
+         int nB = 0, nS = 0;
+         for(int i = PositionsTotal() - 1; i >= 0; i--)
+         {
+            ulong tk = PositionGetTicket(i);
+            if(tk == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+            if((ulong)PositionGetInteger(POSITION_MAGIC) != mg) continue;
+            double vol = PositionGetDouble(POSITION_VOLUME);
+            if(vol <= 0.0) continue;
+            double ppl = (PositionGetDouble(POSITION_PROFIT) + (InpSwapFreeMode ? 0.0 : PositionGetDouble(POSITION_SWAP))) / vol;
+            if((int)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY)
+            { ArrayResize(tkB, nB + 1); ArrayResize(pB, nB + 1); ArrayResize(vB, nB + 1); tkB[nB] = tk; pB[nB] = ppl; vB[nB] = vol; nB++; }
+            else
+            { ArrayResize(tkS, nS + 1); ArrayResize(pS, nS + 1); ArrayResize(vS, nS + 1); tkS[nS] = tk; pS[nS] = ppl; vS[nS] = vol; nS++; }
+         }
+         if(nB == 0 || nS == 0) continue;
+         int bi = -1, si = -1;
+         double best = 0.0;
+         for(int i = 0; i < nB; i++)
+            for(int j = 0; j < nS; j++)
+            {
+               double net = pB[i] + pS[j] - 2.0 * cush1;
+               if(net >= 0.0 && (bi < 0 || net > best)) { bi = i; si = j; best = net; }
+            }
+         if(bi < 0) continue;
+         double x = FloorLotToStep(MathMin(MathMin(vB[bi], vS[si]), MaxOrdLot()));
+         if(x < vB[bi] - stepLot * 0.5 && vB[bi] - x < minLot) x = FloorLotToStep(vB[bi] - minLot);
+         if(x < vS[si] - stepLot * 0.5 && vS[si] - x < minLot) x = FloorLotToStep(vS[si] - minLot);
+         if(x < minLot) continue;
+         // loser first, then the winner (a missing second half is finished by the pair fix-up)
+         bool bLose = (pB[bi] < 0.0);
+         ulong  t1 = bLose ? tkB[bi] : tkS[si], t2 = bLose ? tkS[si] : tkB[bi];
+         double v1 = bLose ? vB[bi] : vS[si],  v2 = bLose ? vS[si] : vB[bi];
+         gSlotPayT = TimeCurrent();
+         double q1 = x, r1 = 0.0;
+         if(!SafeTrimPositionLot(mg, t1, v1, q1, r1)) return true;
+         gSlotPayBank += r1;
+         double q2 = q1, r2 = 0.0;
+         if(SafeTrimPositionLot(mg, t2, v2, q2, r2))
+         {
+            gSlotPayBank += r2;
+            if(q2 < q1 - stepLot * 0.5) { gPayFixTk = t2; gPayFixMagic = mg; gPayFixLots = q1 - q2; gPayFixTries = 0; }
+         }
+         else { gPayFixTk = t2; gPayFixMagic = mg; gPayFixLots = q1; gPayFixTries = 0; }
+         SaveSlotBankGV();
+         gStatusText = "LOCK PEEL " + SlotTag(sc, k) + ": " + DoubleToString(q1, 2) + "L each side closed, net $" + DoubleToString(r1 + r2, 2);
+         Print(gStatusText);
+         return true;
+      }
+   }
+   return false;
 }
 
 void ExecuteScalpEntry()
@@ -7050,6 +7384,13 @@ void ExecuteSwingEntry()
    if(hpCount >= InpHighProbMinSetups && (!InpHighProbNoOpp || hpOpp == 0)) NoteHpSignal(dir); // v18.45 (tightens opposite HP trades)
    if(!BiasAllows(dir)) { gSwing.statusText = "AGAINST HTF BIAS " + BiasName(ActiveBias()); NoteBlock("SWING AGAINST HTF BIAS"); return; } // v18.43
    if(!H1H4Ok(dir)) { gSwing.statusText = "WAIT H1+H4 " + (dir > 0 ? "BUY" : "SELL"); NoteBlock("SWING H1/H4 NOT ALIGNED"); return; }
+   // v18.49: swing trades only with the H1 + H4 structure (the panel BUY ONLY / SELL ONLY choice wins)
+   // and only at an H1 candle close (first minutes of the new H1 candle, one order per candle)
+   if(gSideMode == 0 && SwStructDir() != dir)
+   { gSwing.statusText = "WAIT H1+H4 STRUCTURE " + (dir > 0 ? "BUY" : "SELL"); NoteBlock("SWING H1/H4 STRUCTURE"); return; }
+   datetime h1Bar = iTime(_Symbol, PERIOD_H1, 0);
+   if(h1Bar == 0 || gSwH1Done == h1Bar || TimeCurrent() - h1Bar > SW_H1_WIN_SEC)
+   { gSwing.statusText = "WAIT H1 CLOSE " + (dir > 0 ? "BUY" : "SELL"); NoteBlock("SWING WAIT H1 CLOSE"); return; }
    if(RoomBlocksEntry(dir)) { gSwing.statusText = "ADR " + DoubleToString(gAdrUsedPct, 0) + "% NO CHASE"; NoteBlock("ADR USED / NO CHASE"); return; }
    if(MxBlocksEntry(dir)) { gSwing.statusText = "NEWS/MACRO BLOCK"; NoteBlock("NEWS/MACRO"); return; } // v18.28
 
@@ -7058,8 +7399,8 @@ void ExecuteSwingEntry()
       bool oneSd = (b.buyLots <= 0.0 || b.sellLots <= 0.0);
       if(oneSd && dir == ((b.buyLots > 0.0) ? 1 : -1))
       {
-         if(hp && hpAddOk && SendHpAdd(gSwing, b, dir, tag, HpLot(), hpCount)) return; // v18.45, v18.47 fixed HP lot
-         if(sigAddOk) { SendSignalAdd(gSwing, b, dir, tag, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * EqgLotMult())); return; }
+         if(hp && hpAddOk && SendHpAdd(gSwing, b, dir, tag, HpLot(), hpCount)) { gSwH1Done = h1Bar; return; } // v18.45, v18.47 fixed HP lot
+         if(sigAddOk) { if(SendSignalAdd(gSwing, b, dir, tag, ScaleLot(CalcBaseLot(false), LrnLotFactor(tag, dir) * EqgLotMult()))) gSwH1Done = h1Bar; return; }
       }
       // v18.45: HP signal against the basket, or with a losing / hedged basket -> park it (full management
       // goes on), the HP trade opens in a new slot. A same-side HP basket is left alone (no 5x stacking).
@@ -7094,6 +7435,7 @@ void ExecuteSwingEntry()
    {
       gBasketCacheValid    = false;
       gSwing.entryTag      = tag;
+      gSwH1Done            = h1Bar; // v18.49: one swing order per H1 candle
       if(tag == "SQZ_BRK") gSqzDir = 0; else if(tag == "VWAP_RV") gVrDir = 0; // v18.48: one trade per signal
       MarkTagEntry(tag); // v18.39
       gSwHp = hp;
@@ -7392,7 +7734,7 @@ void UpdatePanel(bool force = false)
    // v18.43 bias / trend room / guards
    CreateLabel(gPrefix + "L14", x + 10, y + 266,
                "BIAS D1:" + DirCh(gBiasD1) + " 3D:" + DirCh(gBias3D) + " W1:" + DirCh(gBiasW1) + " -> " +
-               (InpUseHtfBias ? BiasName(gHtfBias) : "OFF") + " | H1:" + DirCh(gMtfEmaDir[5]) + " H4:" + DirCh(gMtfEmaDir[6]) +
+               (InpUseHtfBias ? BiasName(gHtfBias) : "OFF") + " | STRUCT H1:" + DirCh(gTsH1) + " H4:" + DirCh(gTsH4) + " BIG:" + DirCh(gTsBig) +
                " | ADR " + DoubleToString(gAdrUsedPct, 0) + "% | Room B " + RoomTxt(gRoomB) + " S " + RoomTxt(gRoomS) + " ATR",
                C'255,225,150', 8);
    int ses = SesStrength();
@@ -9041,12 +9383,16 @@ void SlotPayLosers()
    }
 
    double cush1 = SlipCushionUsd(1.0);
+   if(LockPeelOnce(stepLot, minLot, cush1)) return; // v18.49 lock peel (net >= 0, needs no bank)
    if(gSlotPayBank <= MathMax(1.0, cush1 * minLot * 2.0)) return;
 
-   // 2) worst losing leg (loss per lot) in any parked basket
+   // 2) worst losing leg (loss per lot) in any parked basket; v18.49: locked / unwinding baskets first
    ulong  lTk = 0, lMg = 0;
    double lPpl = 0.0, lVol = 0.0;
    int    lType = -1;
+   ulong  kTk = 0, kMg = 0;
+   double kPpl = 0.0, kVol = 0.0;
+   int    kType = -1;
    for(int i = PositionsTotal() - 1; i >= 0; i--)
    {
       ulong tk = PositionGetTicket(i);
@@ -9064,7 +9410,9 @@ void SlotPayLosers()
       if(vol <= 0.0 || pl >= 0.0) continue;
       double ppl = pl / vol;
       if(lTk == 0 || ppl < lPpl) { lTk = tk; lMg = mg; lPpl = ppl; lVol = vol; lType = (int)PositionGetInteger(POSITION_TYPE); }
+      if(slotRec && (kTk == 0 || ppl < kPpl)) { kTk = tk; kMg = mg; kPpl = ppl; kVol = vol; kType = (int)PositionGetInteger(POSITION_TYPE); }
    }
+   if(kTk != 0) { lTk = kTk; lMg = kMg; lPpl = kPpl; lVol = kVol; lType = kType; } // v18.49 bank pays locked first
    if(lTk == 0) return;
 
    // 3) best opposite leg of the same basket
@@ -9122,7 +9470,8 @@ int OnInit()
    if(InpMagicScalp == InpMagicSwing || (((long)InpMagicSwing - (long)InpMagicScalp) % 2) == 0 || InpMaxSingleLot < 0.0 ||
       InpMaxBasketLots < 0.0 || InpMaxCombinedLots < 0.0 ||
       InpMaxDailyDDPct < 0.0 || InpMaxPeakDDPct < 0.0 ||
-      InpDcaMultiplier < 1.0 || InpHedgeMultiplier <= 0.0 || InpMaxDcaCount < 0)
+      InpDcaMultiplier < 1.0 || InpHedgeMultiplier <= 0.0 || InpMaxDcaCount < 0 ||
+      InpDcaStepUsd < 0.0 || InpLotIncrement < 0.0)
    {
       Print("INIT FAILED: Invalid magic numbers or risk/recovery inputs.");
       return INIT_PARAMETERS_INCORRECT;
@@ -9455,6 +9804,9 @@ void OnTick()
       DetectBreakoutBoom(); // v18.33
       SmcScanAll();         // v18.42 SMC setup pack
    }
+   UpdateTrendStruct();   // v18.49 H1 / H4 / big-trend structure (once per H1 candle)
+   NcConfirmUpdate();     // v18.49 data surprise confirmed by price
+   RlkPendCleanup();      // v18.49 stale broker relock orders
 
    datetime m5Time = iTime(_Symbol, PERIOD_M5, 0);
    if(m5Time != gLastM5BarTime)

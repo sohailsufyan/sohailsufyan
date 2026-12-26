@@ -1,10 +1,12 @@
-; V.1.1 Dual Quant (DualQuant_V1_1.mq5) - BTCUSD - FINAL Moderate: the 9 main inputs only, everything else is built in
+; V.1.1 Dual Quant (DualQuant_V1_1.mq5) - BTCUSD - FINAL Moderate: the 11 main inputs only, everything else is built in
 ; Load on a BTCUSD chart. Base lot 10, high probability fixed lot 5 (+ up to 5 extra legs); new trades never stop (hedged/locked baskets are parked) - watch manually
 InpTradeMode=0
 InpScalpBaseLot=10.0
 InpSwingBaseLot=10.0
 InpProfitRetracePct=32.0
 InpMartiMaxMult=1.8
+InpDcaStepUsd=200.0
+InpLotIncrement=0.1
 InpFreezeTriggerLegs=4
 InpMaxDDPct=25.0
 InpHighProbLot=5.0
