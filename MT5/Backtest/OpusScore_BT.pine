@@ -1,0 +1,84 @@
+//@version=6
+// Opus Score strategy - backtest port of the MIT-licensed "Claude Opus 5.6 Indicator" (roan-maverick)
+// Same five-factor score, regime filter and ATR risk map. Entry at signal bar close. Risk % sizing.
+strategy("Opus Score BT", overlay = true, initial_capital = 10000, commission_type = strategy.commission.percent, commission_value = 0.005, margin_long = 1, margin_short = 1, process_orders_on_close = true)
+
+int    thr      = input.int(70, "Score threshold")
+float  riskPct  = input.float(1.0, "Risk % per trade")
+string exitMode = input.string("Full T2", "Exit", options = ["Full T2", "Half T1 + BE"])
+float  stopAtr  = input.float(1.5, "Stop x ATR")
+float  t1R      = input.float(1.5, "T1 R")
+float  t2R      = input.float(3.0, "T2 R")
+string htfTf    = input.timeframe("240", "HTF")
+
+float emaF = ta.ema(close, 20)
+float emaM = ta.ema(close, 50)
+float emaS = ta.ema(close, 200)
+float rsiV = ta.rsi(close, 14)
+[m1, m2, hist] = ta.macd(close, 12, 26, 9)
+[diP, diM, adxV] = ta.dmi(14, 14)
+float atrV = ta.atr(14)
+float atrPct = ta.percentrank(atrV, 100)
+float volAvg = ta.sma(volume, 20)
+float relVol = volAvg > 0 ? volume / volAvg : na
+
+bool htfValid = timeframe.in_seconds(htfTf) > timeframe.in_seconds()
+[hC, hE] = request.security(syminfo.tickerid, htfTf, [close[1], ta.ema(close, 50)[1]], lookahead = barmerge.lookahead_on)
+int htf = not htfValid ? 0 : hC > hE ? 1 : hC < hE ? -1 : 0
+
+bool highVol = atrPct >= 90
+bool tUp = close > emaS and emaS > emaS[5] and adxV >= 20
+bool tDn = close < emaS and emaS < emaS[5] and adxV >= 20
+
+int L = (emaF > emaM ? 7 : 0) + (emaM > emaS ? 7 : 0) + (close > emaF ? 6 : 0)
+L += (rsiV > 50 ? (rsiV >= 75 ? 4 : 10) : 0) + (hist > 0 ? 5 : 0) + (hist > hist[1] ? 5 : 0)
+L += (diP > diM ? 10 : 0) + (diP > diM and adxV >= 20 ? 10 : 0)
+L += close > open ? (relVol >= 1.5 ? 20 : relVol >= 1.0 ? 12 : 6) : 0
+L += htf == 1 ? 20 : htf == 0 ? 10 : 0
+int S = (emaF < emaM ? 7 : 0) + (emaM < emaS ? 7 : 0) + (close < emaF ? 6 : 0)
+S += (rsiV < 50 ? (rsiV <= 25 ? 4 : 10) : 0) + (hist < 0 ? 5 : 0) + (hist < hist[1] ? 5 : 0)
+S += (diM > diP ? 10 : 0) + (diM > diP and adxV >= 20 ? 10 : 0)
+S += close < open ? (relVol >= 1.5 ? 20 : relVol >= 1.0 ? 12 : 6) : 0
+S += htf == -1 ? 20 : htf == 0 ? 10 : 0
+
+bool lc = L >= thr and L[1] < thr and not highVol and not tDn
+bool sc = S >= thr and S[1] < thr and not highVol and not tUp
+bool ok = bar_index > 250
+bool lSig = ok and lc and not sc and strategy.position_size <= 0
+bool sSig = ok and sc and not lc and strategy.position_size >= 0
+
+var float sl = na
+var float t1 = na
+var float t2 = na
+var float en = na
+var bool  be = false
+float d = stopAtr * atrV
+float qty = strategy.equity * riskPct / 100 / d
+
+if strategy.position_size > 0 and not lSig and not sSig and high >= t1
+    be := true
+if strategy.position_size < 0 and not lSig and not sSig and low <= t1
+    be := true
+
+if lSig
+    en := close
+    sl := close - d
+    t1 := close + t1R * d
+    t2 := close + t2R * d
+    be := false
+    strategy.entry("L", strategy.long, qty)
+if sSig
+    en := close
+    sl := close + d
+    t1 := close - t1R * d
+    t2 := close - t2R * d
+    be := false
+    strategy.entry("S", strategy.short, qty)
+
+bool half = exitMode == "Half T1 + BE"
+float st = half and be ? en : sl
+if half
+    strategy.exit("L1", "L", qty_percent = 50, stop = st, limit = t1)
+    strategy.exit("S1", "S", qty_percent = 50, stop = st, limit = t1)
+strategy.exit("L2", "L", stop = st, limit = t2)
+strategy.exit("S2", "S", stop = st, limit = t2)
