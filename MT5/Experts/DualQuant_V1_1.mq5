@@ -118,6 +118,12 @@
 //|           ($) and Lot Increment (11 main inputs). Lock: broker    |
 //|           relock stop order, lock peel (net >= 0), unwind on M5 / |
 //|           M15 structure, bank pays locked baskets first.          |
+//|   v18.50: Bollinger (20, 2) + volatility every minute (closed M1  |
+//|           candles), confirmation and learning only: expansion     |
+//|           with price on the band settles a setup conflict,        |
+//|           squeeze / shrinking bands stop pyramids, win rate per   |
+//|           band state on the panel. Scalp fast mode: TICK_MOM vote |
+//|           (10 s burst held 2.5 s, M5 structure agrees).           |
 //|           (was M15); a fresh HP signal the other way banks the    |
 //|           whole winning side at once.                             |
 //|           candle -> entry on 50% pullback; failed breakout never |
@@ -211,7 +217,7 @@ struct BasketState
    string   statusText;
 };
 
-#define TAG_MAX 34   // v18.42: number of tracked setups (v18.48: + SQZ_BRK, VWAP_RV, NEWS_CAL, NEWS_SHK)
+#define TAG_MAX 35   // v18.42: number of tracked setups (v18.48: + SQZ_BRK, VWAP_RV, NEWS_CAL, NEWS_SHK; v18.50: + TICK_MOM)
 #define SLOT_MAX 30  // v18.45: baskets per engine (slot k magic = engine magic + 2k)
 
 struct TagStat
@@ -574,6 +580,7 @@ struct SlotCtx
    double      brkLvl; int brkDir;
    bool        strong; double peakPx;
    int         entSes, entReg, entBia, entSesStr;
+   int         entBol;   // v18.50 Bollinger state at entry (learning)
    double      entRoom, lastTrl;
    bool        hp, liqDone, wasLock, rcv;
    int         rideDir; datetime rideOff;
@@ -601,7 +608,7 @@ const double STRUCT_STOP_ATR  = 0.2;   // runner stop at least this x ATR beyond
 const int    STRUCT_LOOK      = 60;    // bars searched for the protected swing
 const double VR_SD_MULT       = 2.0;   // range reversion: VWAP +/- 2 standard deviations
 const double VR_MIN_ROOM_ATR  = 1.0;   // ... and at least 1 x ATR(M5) of room back to the VWAP
-const double VOL_SPIKE_RATIO  = 1.3;   // DCA step: last hour's M15 range vs the day's ATR above this -> wider step
+const double VOL_SPIKE_RATIO  = 1.3;   // DCA step: last hour's M1 range vs the day's M1 range above this -> wider step (v18.50: every minute)
 const double VOL_STEP_MAX     = 2.0;   // ... at most 2x
 const double VOL_WEEKEND_MULT = 1.25;  // crypto weekend (thin market): step x1.25
 int      gSqzDir = 0;   datetime gSqzExp = 0, gSqzBarT = 0, gSqzSigT = 0; double gSqzEdge = 0.0;
@@ -644,6 +651,29 @@ datetime gSwH1Done = 0;            // H1 bar of the last swing order
 int      gShkEvDir = 0, gNcEvDir = 0;  datetime gShkEvT = 0, gNcEvT = 0;   // last confirmed news events
 datetime gStcBar[6];  int gStcDir[6];  // structure cache: M5, M15, H1, H4, D1, W1
 datetime gRlkT[60], gRlkBreachT[60];  datetime gRlkCleanT = 0;
+// v18.50 BOLLINGER + VOLATILITY every 1 min (confirmation and learning only) and SCALP FAST MODE (built in)
+const int    BOL_LEN       = 20;     // Bollinger 20, 2
+const double BOL_K         = 2.0;
+const int    BOL_HIST      = 50;     // band width compared with its own last 50 bars
+const double BOL_SQZ_FRAC  = 0.75;   // width <= 0.75 x its average -> squeeze
+const double BOL_EXP_FRAC  = 1.25;   // width >= 1.25 x its average and rising -> expansion
+const double BOL_RIDE_SD   = 0.5;    // close within 0.5 SD of the outer band = price walks the band
+const int    TM_WIN_MS     = 10000;  // tick momentum: a move inside the last 10 s
+const double TM_ATR_M1     = 0.8;    // ... of at least 0.8 x ATR(M1)
+const double TM_MIN_ATR15  = 0.15;   // ... and at least 0.15 x ATR(M15)
+const int    TM_HOLD_MS    = 2500;   // the move must hold 2.5 s
+const double TM_KEEP_FRAC  = 0.6;    // ... keeping 60% of it
+const int    TM_VALID_SEC  = 60;     // signal valid 60 s, one trade per signal
+const double TM_CHASE_ATR  = 0.6;    // no vote once price ran 0.6 x ATR(M15) past the move's peak
+int      gBolSt[2], gBolDir[2], gBolRide[2];  // [0] M5 (scalp), [1] M15 (swing): -1 squeeze / 0 normal / 1 expansion
+bool     gBolShrink[2];
+double   gBolWid[2], gBolAvg[2];
+int      gScEntBol = -1, gSwEntBol = -1;      // Bollinger state at entry: 0 squeeze, 1 normal, 2 expansion
+int      gBolLW[6], gBolLL[6];                // wins / losses: engine (0 scalp, 1 swing) x 3 + state
+int      gTmCand = 0, gTmDir = 0;
+long     gTmCandMs = 0, gTmSigMs = 0;
+double   gTmPx0 = 0.0, gTmPeak = 0.0, gTmSigPx0 = 0.0, gTmSigPeak = 0.0;
+datetime gTmT = 0;
 // v18.46: the account lock % is now the input InpMaxDDPct (default 25, 0 = off)
 double      gSlotPayBank = 0.0;       // $ from profitable closes waiting to pay parked losers
 datetime    gSlotPayT    = 0;
@@ -926,6 +956,8 @@ int    RlkIx(ulong magic);                                     // v18.49
 int    RlkPendCount(ulong magic);                              // v18.49
 void   RlkPendDelete(ulong magic);                             // v18.49
 void   RlkPendSync(const BasketState &st, const BasketInfo &b, double px, int rdir); // v18.49
+bool   BolPyrOk(int i, int d);                                 // v18.50
+void   BolLearnAdd(int e, int st, bool win);                   // v18.50
 void   HppRecord(bool sc, int entReg, bool win); // v18.46
 void   DrawSignalArrow(string tag, int dir, double price);
 double CalcFastAtr(ENUM_TIMEFRAMES tf, int period);
@@ -1958,6 +1990,8 @@ void SaveCoreStateGV()
    GlobalVariableSet(CoreGvKey("SC_EREG"),     (double)gScEntReg);
    GlobalVariableSet(CoreGvKey("SW_ESES"),     (double)gSwEntSes);
    GlobalVariableSet(CoreGvKey("SW_EREG"),     (double)gSwEntReg);
+   GlobalVariableSet(CoreGvKey("SC_EBOL"),     (double)gScEntBol); // v18.50
+   GlobalVariableSet(CoreGvKey("SW_EBOL"),     (double)gSwEntBol);
    GlobalVariableSet(CoreGvKey("SC_LIQ"),      gScLiqDone ? 1.0 : 0.0); // v18.43
    GlobalVariableSet(CoreGvKey("SC_RIDE"),     (double)gScRideDir);
    GlobalVariableSet(CoreGvKey("SW_RIDE"),     (double)gSwRideDir);
@@ -2013,6 +2047,13 @@ void LoadCoreStateGV()
    if(GlobalVariableCheck(CoreGvKey("SC_EREG")))   gScEntReg = (int)MathRound(GlobalVariableGet(CoreGvKey("SC_EREG")));
    if(GlobalVariableCheck(CoreGvKey("SW_ESES")))   gSwEntSes = (int)MathRound(GlobalVariableGet(CoreGvKey("SW_ESES")));
    if(GlobalVariableCheck(CoreGvKey("SW_EREG")))   gSwEntReg = (int)MathRound(GlobalVariableGet(CoreGvKey("SW_EREG")));
+   if(GlobalVariableCheck(CoreGvKey("SC_EBOL")))   gScEntBol = (int)MathRound(GlobalVariableGet(CoreGvKey("SC_EBOL"))); // v18.50
+   if(GlobalVariableCheck(CoreGvKey("SW_EBOL")))   gSwEntBol = (int)MathRound(GlobalVariableGet(CoreGvKey("SW_EBOL")));
+   for(int bl = 0; bl < 6; bl++)
+   {
+      if(GlobalVariableCheck(CoreGvKey("BOLW" + IntegerToString(bl)))) gBolLW[bl] = (int)MathRound(GlobalVariableGet(CoreGvKey("BOLW" + IntegerToString(bl))));
+      if(GlobalVariableCheck(CoreGvKey("BOLL" + IntegerToString(bl)))) gBolLL[bl] = (int)MathRound(GlobalVariableGet(CoreGvKey("BOLL" + IntegerToString(bl))));
+   }
    if(GlobalVariableCheck(CoreGvKey("SC_LIQ")))    gScLiqDone = (GlobalVariableGet(CoreGvKey("SC_LIQ")) > 0.5); // v18.43
    if(GlobalVariableCheck(CoreGvKey("SC_RIDE")))   gScRideDir = (int)MathRound(GlobalVariableGet(CoreGvKey("SC_RIDE")));
    if(GlobalVariableCheck(CoreGvKey("SW_RIDE")))   gSwRideDir = (int)MathRound(GlobalVariableGet(CoreGvKey("SW_RIDE")));
@@ -2138,7 +2179,8 @@ void InitAdaptiveTagWeights()
       "BRK_BOOM", "RE_TREND", "MISS_TR", "RUN_PULL",
       "SWP_POI", "SES_SWP", "SLV_BLT", "NY_ORB", "LDN_ORB",          // v18.42 SMC pack
       "OTE_FIB", "EQL_EQH", "H1C3", "IFVG_M1", "NEWS_CONT",
-      "SQZ_BRK", "VWAP_RV", "NEWS_CAL", "NEWS_SHK"                    // v18.48
+      "SQZ_BRK", "VWAP_RV", "NEWS_CAL", "NEWS_SHK",                   // v18.48
+      "TICK_MOM"                                                       // v18.50
    };
    gTagStatCount = TAG_MAX;
    for(int i = 0; i < gTagStatCount; i++)
@@ -2257,6 +2299,7 @@ void LrnMarkEntry(bool isScalp, string tag, int dir, bool countCap = true)
 {
    if(isScalp) { gScEntSes = LrnSesIdx(); gScEntReg = LrnRegIdx(); gScEntBia = LrnBiasIdx(dir); }
    else        { gSwEntSes = LrnSesIdx(); gSwEntReg = LrnRegIdx(); gSwEntBia = LrnBiasIdx(dir); }
+   if(isScalp) gScEntBol = gBolSt[0] + 1; else gSwEntBol = gBolSt[1] + 1; // v18.50 Bollinger state (learning)
    int jx = isScalp ? 0 : 1; // v18.43 journal snapshot
    gEntRoom[jx]   = (dir != 0) ? ((dir > 0) ? gRoomB : gRoomS) : -1.0;
    gEntSesStr[jx] = SesStrength();
@@ -2287,6 +2330,9 @@ void LrnRecordCtx(bool isScalp, string tag, double netPL)
    int ses = isScalp ? gScEntSes : gSwEntSes;
    int reg = isScalp ? gScEntReg : gSwEntReg;
    int bia = isScalp ? gScEntBia : gSwEntBia;
+   int bol = isScalp ? gScEntBol : gSwEntBol; // v18.50
+   if(isScalp) gScEntBol = -1; else gSwEntBol = -1;
+   if(bol >= 0 && bol <= 2) BolLearnAdd(isScalp ? 0 : 1, bol, netPL >= 0.0);
    if(isScalp) { gScEntSes = -1; gScEntReg = -1; gScEntBia = -1; } else { gSwEntSes = -1; gSwEntReg = -1; gSwEntBia = -1; }
    SaveCoreStateGV();
    int i = TagIndex(tag);
@@ -4913,7 +4959,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
                        (stAtr > 0.0 && stRef > 0.0 &&
                         ((domDir > 0 && stPx >= stRef + InpPyrStepAtr * stAtr) ||
                          (domDir < 0 && stPx <= stRef - InpPyrStepAtr * stAtr)));
-      if(strongDir && pyrStepOk && BiasAllows(domDir) && SideAllowed(domDir) && !RoomBlocksEntry(domDir) && !gTradingPaused && !gDayProfitLocked && !FriEntryBlock() && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
+      if(strongDir && pyrStepOk && BolPyrOk(1, domDir) && BiasAllows(domDir) && SideAllowed(domDir) && !RoomBlocksEntry(domDir) && !gTradingPaused && !gDayProfitLocked && !FriEntryBlock() && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
       {
          double pyrLot = NormalizeLot(CalcBaseLot(st.isScalp) * 0.50, false);
          ENUM_ORDER_TYPE oType = (domDir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
@@ -4942,7 +4988,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
       bool stepOk = (atrP > 0.0 && b.lastOpenPrice > 0.0 &&
                      ((pd > 0 && pPx >= b.lastOpenPrice + SW_PYR_STEP_ATR * atrP) ||
                       (pd < 0 && pPx <= b.lastOpenPrice - SW_PYR_STEP_ATR * atrP)));
-      if(stepOk && StrongTrendDir() == pd && !MxBlocksEntry(pd) && BiasAllows(pd) && SideAllowed(pd) && !RoomBlocksEntry(pd)) // v18.43
+      if(stepOk && StrongTrendDir() == pd && BolPyrOk(1, pd) && !MxBlocksEntry(pd) && BiasAllows(pd) && SideAllowed(pd) && !RoomBlocksEntry(pd)) // v18.43, v18.50 Bollinger
       {
          double pyrLot  = NormalizeLot(CalcBaseLot(false) * SW_PYR_LOT_FRAC, false);
          double curLots = (pd > 0) ? b.buyLots : b.sellLots;
@@ -6555,21 +6601,26 @@ bool VrVoteOk()
    return (gVrDir > 0) ? (px > 0.0 && px < gSessionVwap) : (px > gSessionVwap);
 }
 
-// runs on each new M5 bar: DCA step multiplier
+// v18.50: runs on each new M1 bar (closed M1 candles only): DCA step multiplier = the last hour's
+// average M1 range against the last day's
 void VolStepUpdate()
 {
    double m = 1.0;
-   double base = CalcFastAtr(PERIOD_M15, 96); // about one day of M15
-   double tr = 0.0;
-   int n = 0;
-   for(int i = 1; i <= 4; i++) // the last hour
+   MqlRates r[];
+   ArraySetAsSeries(r, true);
+   int got = CopyRates(_Symbol, PERIOD_M1, 1, 1441, r); // r[0] = last closed M1 candle
+   double trD = 0.0, trH = 0.0;
+   int nD = 0, nH = 0;
+   for(int i = 0; i + 1 < got; i++)
    {
-      double h = iHigh(_Symbol, PERIOD_M15, i), l = iLow(_Symbol, PERIOD_M15, i), pc = iClose(_Symbol, PERIOD_M15, i + 1);
+      double h = r[i].high, l = r[i].low, pc = r[i + 1].close;
       if(h <= 0.0 || l <= 0.0 || pc <= 0.0) continue;
-      tr += MathMax(h - l, MathMax(MathAbs(h - pc), MathAbs(l - pc)));
-      n++;
+      double tr = MathMax(h - l, MathMax(MathAbs(h - pc), MathAbs(l - pc)));
+      trD += tr; nD++;
+      if(i < 60) { trH += tr; nH++; }
    }
-   double recent = (n > 0) ? tr / n : 0.0;
+   double base   = (nD >= 300) ? trD / nD : 0.0; // needs at least 5 hours of M1 history
+   double recent = (nH > 0) ? trH / nH : 0.0;
    if(base > 0.0 && recent > VOL_SPIKE_RATIO * base) m = MathMin(VOL_STEP_MAX, recent / base);
    if(gAssetProfile == "CRYPTO")
    {
@@ -6819,6 +6870,166 @@ void NcConfirmUpdate()
    if(a5 <= 0.0 || px <= 0.0) return;
    double mv = (gNcDir > 0) ? px - gNcPx : gNcPx - px;
    if(mv >= NC_CONFIRM_ATR * a5) { gNcEvDir = gNcDir; gNcEvT = TimeCurrent(); }
+}
+
+//+------------------------------------------------------------------+
+//| v18.50 BOLLINGER (20, 2) every minute: confirmation + learning    |
+//| only. M5 for scalp, M15 for swing. The bar still forming counts   |
+//| with the close of the last closed M1 candle, so the state moves   |
+//| every minute and never repaints. Squeeze / normal / expansion;    |
+//| expansion with price walking the band confirms that side (a setup |
+//| conflict goes its way); squeeze or shrinking bands stop pyramids. |
+//+------------------------------------------------------------------+
+void BolCalcTf(int i, ENUM_TIMEFRAMES tf)
+{
+   gBolSt[i] = 0; gBolDir[i] = 0; gBolRide[i] = 0; gBolShrink[i] = false;
+   int need = BOL_LEN + BOL_HIST + 3;
+   double c[];
+   ArraySetAsSeries(c, true);
+   int got = CopyClose(_Symbol, tf, 1, need, c); // c[0] = last closed bar of tf
+   if(got < need) return;
+   double cl[];
+   ArrayResize(cl, need + 1);
+   int n = 0;
+   if(iTime(_Symbol, tf, 0) < iTime(_Symbol, PERIOD_M1, 0)) { cl[n] = iClose(_Symbol, PERIOD_M1, 1); n++; }
+   for(int j = 0; j < got; j++) { cl[n] = c[j]; n++; }
+   double w[];
+   ArrayResize(w, BOL_HIST + 3);
+   double mid0 = 0.0, sd0 = 0.0;
+   for(int s0 = 0; s0 < BOL_HIST + 3; s0++)
+   {
+      if(s0 + BOL_LEN > n) return;
+      double sum = 0.0;
+      for(int j = s0; j < s0 + BOL_LEN; j++) sum += cl[j];
+      double m = sum / BOL_LEN;
+      if(m <= 0.0) return;
+      double v = 0.0;
+      for(int j = s0; j < s0 + BOL_LEN; j++) v += (cl[j] - m) * (cl[j] - m);
+      double sd = MathSqrt(v / BOL_LEN);
+      w[s0] = 2.0 * BOL_K * sd / m;
+      if(s0 == 0) { mid0 = m; sd0 = sd; }
+   }
+   double avg = 0.0;
+   for(int s0 = 1; s0 <= BOL_HIST; s0++) avg += w[s0];
+   avg /= BOL_HIST;
+   gBolWid[i] = w[0];
+   gBolAvg[i] = avg;
+   gBolShrink[i] = (w[0] < w[1] && w[1] < w[2]);
+   if(avg > 0.0 && w[0] <= BOL_SQZ_FRAC * avg) gBolSt[i] = -1;
+   else if(avg > 0.0 && w[0] >= BOL_EXP_FRAC * avg && w[0] > w[1]) gBolSt[i] = 1;
+   double c0 = cl[0];
+   if(gBolSt[i] == 1) gBolDir[i] = (c0 > mid0) ? 1 : ((c0 < mid0) ? -1 : 0);
+   if(sd0 > 0.0 && c0 >= mid0 + (BOL_K - BOL_RIDE_SD) * sd0) gBolRide[i] = 1;
+   else if(sd0 > 0.0 && c0 <= mid0 - (BOL_K - BOL_RIDE_SD) * sd0) gBolRide[i] = -1;
+}
+
+void BolUpdate() { BolCalcTf(0, PERIOD_M5); BolCalcTf(1, PERIOD_M15); }
+
+// bands expanding with price walking the outer band: that side is confirmed (0 = none)
+int BolConfirmDir(int i) { return (gBolSt[i] == 1 && gBolDir[i] != 0 && gBolRide[i] == gBolDir[i]) ? gBolDir[i] : 0; }
+
+// pyramid (scaling) allowed: not in a squeeze, bands not shrinking, no expansion against the trade
+bool BolPyrOk(int i, int d)
+{
+   if(gBolSt[i] < 0 || gBolShrink[i]) return false;
+   if(gBolSt[i] == 1 && gBolDir[i] == -d) return false;
+   return true;
+}
+
+void BolLearnAdd(int e, int st, bool win)
+{
+   int ix = e * 3 + st;
+   if(ix < 0 || ix > 5) return;
+   if(win) gBolLW[ix]++; else gBolLL[ix]++;
+   if(gBolLW[ix] + gBolLL[ix] > 100) { gBolLW[ix] = (gBolLW[ix] + 1) / 2; gBolLL[ix] = (gBolLL[ix] + 1) / 2; }
+   if(InpPersistStateGV)
+   {
+      GlobalVariableSet(CoreGvKey("BOLW" + IntegerToString(ix)), (double)gBolLW[ix]);
+      GlobalVariableSet(CoreGvKey("BOLL" + IntegerToString(ix)), (double)gBolLL[ix]);
+   }
+}
+
+string BolTxt(int i)
+{
+   string t = (gBolSt[i] < 0) ? "SQZ" : ((gBolSt[i] > 0) ? "EXP" : "NRM");
+   if(gBolDir[i] > 0) t += "^"; else if(gBolDir[i] < 0) t += "v";
+   if(gBolShrink[i]) t += "-";
+   return t;
+}
+
+// win rate per Bollinger state at entry, both engines ("-" below 5 closed baskets)
+string BolWinTxt(int st)
+{
+   int w = gBolLW[st] + gBolLW[3 + st], l = gBolLL[st] + gBolLL[3 + st];
+   if(w + l < 5) return "-";
+   return DoubleToString(100.0 * w / (w + l), 0);
+}
+
+//+------------------------------------------------------------------+
+//| v18.50 SCALP FAST MODE: tick momentum. A burst inside the last    |
+//| 10 s of at least 0.8 x ATR(M1) (min 0.15 x ATR M15) that holds    |
+//| 2.5 s keeping 60%, with the M5 structure the same way -> scalp    |
+//| vote TICK_MOM (60 s, one trade). A new burst must start after the |
+//| last one. No signal while a news shock is live (it has its own).  |
+//+------------------------------------------------------------------+
+void TmUpdate()
+{
+   if(gTmDir != 0 && TimeCurrent() - gTmT > TM_VALID_SEC) gTmDir = 0;
+   if(gShkCnt < 3) return;
+   long   ms  = gShkMs[gShkHead];
+   double bid = gShkBid[gShkHead], ask = gShkAsk[gShkHead];
+   if(bid <= 0.0 || ask <= 0.0) return;
+   if(gTmCand != 0) // a burst waits for its hold
+   {
+      double p = (gTmCand > 0) ? bid : ask;
+      if((gTmCand > 0 && p > gTmPeak) || (gTmCand < 0 && p < gTmPeak)) gTmPeak = p;
+      double full = MathAbs(gTmPeak - gTmPx0);
+      double kept = (gTmCand > 0) ? p - gTmPx0 : gTmPx0 - p;
+      if(full <= 0.0 || kept < TM_KEEP_FRAC * full) { gTmCand = 0; gTmSigMs = ms; return; } // faded
+      if(ms - gTmCandMs < TM_HOLD_MS) return;
+      int d = gTmCand;
+      gTmCand  = 0;
+      gTmSigMs = ms;
+      if(StructDirC(PERIOD_M5) != d || !NewsSpreadOk()) return; // M5 structure must agree
+      gTmDir = d; gTmT = TimeCurrent(); gTmSigPx0 = gTmPx0; gTmSigPeak = gTmPeak;
+      Print("TICK_MOM ", (d > 0 ? "BUY " : "SELL "), DoubleToString(full, _Digits), " held 2.5s, M5 structure agrees");
+      return;
+   }
+   if(gShkDir != 0) return;
+   double a1 = gShkAtr1, a15 = GetAtrM15();
+   if(a1 <= 0.0 || a15 <= 0.0) return;
+   double thr = MathMax(TM_ATR_M1 * a1, TM_MIN_ATR15 * a15);
+   double lo = bid, hi = ask;
+   int nn = 0;
+   for(int j = 0; j < gShkCnt; j++)
+   {
+      int ix = (gShkHead - j + SHK_BUF) % SHK_BUF;
+      if(ms - gShkMs[ix] > TM_WIN_MS || gShkMs[ix] <= gTmSigMs) break;
+      if(gShkBid[ix] < lo) lo = gShkBid[ix];
+      if(gShkAsk[ix] > hi) hi = gShkAsk[ix];
+      nn++;
+   }
+   if(nn < 3) return;
+   double upMv = bid - lo, dnMv = hi - ask;
+   int d = 0;
+   double px0 = 0.0;
+   if(upMv >= thr && upMv >= dnMv) { d = 1;  px0 = lo; }
+   else if(dnMv >= thr)            { d = -1; px0 = hi; }
+   if(d == 0) return;
+   gTmCand = d; gTmCandMs = ms; gTmPx0 = px0; gTmPeak = (d > 0) ? bid : ask;
+}
+
+// the burst still holds (half of it kept) and price has not run far past its peak
+bool TmVoteOk()
+{
+   if(gTmDir == 0 || TimeCurrent() - gTmT > TM_VALID_SEC || !NewsSpreadOk()) return false;
+   double a15 = GetAtrM15();
+   double px  = (gTmDir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_BID) : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   if(a15 <= 0.0 || px <= 0.0) return false;
+   double full = MathAbs(gTmSigPeak - gTmSigPx0);
+   double kept = (gTmDir > 0) ? px - gTmSigPx0 : gTmSigPx0 - px;
+   double past = (gTmDir > 0) ? px - gTmSigPeak : gTmSigPeak - px;
+   return (full > 0.0 && kept >= 0.5 * full && past <= TM_CHASE_ATR * a15);
 }
 
 //+------------------------------------------------------------------+
@@ -7164,6 +7375,8 @@ void ExecuteScalpEntry()
    // v18.48 news engine: data surprise / confirmed price shock, only when no setup votes the other way
    if(NcVoteOk()  && ((gNcDir  > 0) ? vS : vB) == 0) EngVote(gNcDir,  "NEWS_CAL", vB, vS, tB, tS);
    if(ShkVoteOk() && ((gShkDir > 0) ? vS : vB) == 0) EngVote(gShkDir, "NEWS_SHK", vB, vS, tB, tS);
+   // v18.50 scalp fast mode: tick momentum, only when no setup votes the other way
+   if(TmVoteOk() && ((gTmDir > 0) ? vS : vB) == 0) EngVote(gTmDir, "TICK_MOM", vB, vS, tB, tS);
    // v18.48 range reversion: only when no other setup votes (never makes a conflict)
    if(vB == 0 && vS == 0 && VrVoteOk()) EngVote(gVrDir, "VWAP_RV", vB, vS, tB, tS);
    if(gImDir > 0 && vB > 0) vB++; else if(gImDir < 0 && vS > 0) vS++; // v18.46 C: intermarket vote
@@ -7172,6 +7385,9 @@ void ExecuteScalpEntry()
    if(gSideMode > 0) { vS = 0; tS = ""; } else if(gSideMode < 0) { vB = 0; tB = ""; } // v18.43 panel side switch
    if(gSideMode != 0 && ActiveBias() == -gSideMode)
    { gScalp.statusText = SideName() + " vs BIAS " + BiasName(ActiveBias()) + ": no entries"; NoteBlock("SIDE vs HTF BIAS"); return; }
+   // v18.50 Bollinger confirmation (M5): a setup conflict goes the way the bands expand with price on the band
+   int bolC = BolConfirmDir(0);
+   if(vB > 0 && vB == vS && bolC != 0) { if(bolC > 0) vB++; else vS++; }
 
    int dir = 0;
    if(vB > vS) dir = 1;
@@ -7238,8 +7454,8 @@ void ExecuteScalpEntry()
       bool oneSd = (b.buyLots <= 0.0 || b.sellLots <= 0.0);
       if(oneSd && dir == ((b.buyLots > 0.0) ? 1 : -1))
       {
-         if(hp && hpAddOk && SendHpAdd(gScalp, b, dir, tag, HpLot(), hpCount)) return; // v18.45, v18.47 fixed HP lot
-         if(sigAddOk) { SendSignalAdd(gScalp, b, dir, tag, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * SesLotMult() * EqgLotMult())); return; }
+         if(hp && hpAddOk && SendHpAdd(gScalp, b, dir, tag, HpLot(), hpCount)) { if(tag == "TICK_MOM") gTmDir = 0; return; } // v18.45, v18.47 fixed HP lot
+         if(sigAddOk) { if(SendSignalAdd(gScalp, b, dir, tag, ScaleLot(CalcBaseLot(true), LrnLotFactor(tag, dir) * SesLotMult() * EqgLotMult())) && tag == "TICK_MOM") gTmDir = 0; return; }
       }
       // v18.45: HP signal against the basket, or with a losing / hedged basket -> park it (full management
       // goes on), the HP trade opens in a new slot. A same-side HP basket is left alone (no 5x stacking).
@@ -7283,7 +7499,7 @@ void ExecuteScalpEntry()
    {
       gBasketCacheValid    = false;
       gScalp.entryTag      = tag;
-      if(tag == "SQZ_BRK") gSqzDir = 0; else if(tag == "VWAP_RV") gVrDir = 0; // v18.48: one trade per signal
+      if(tag == "SQZ_BRK") gSqzDir = 0; else if(tag == "VWAP_RV") gVrDir = 0; else if(tag == "TICK_MOM") gTmDir = 0; // v18.48, v18.50: one trade per signal
       MarkTagEntry(tag); // v18.39
       gScHp = hp;
       gScRcv = false; // v18.46
@@ -7361,6 +7577,9 @@ void ExecuteSwingEntry()
    if(gSideMode > 0) { vS = 0; tS = ""; } else if(gSideMode < 0) { vB = 0; tB = ""; } // v18.43 panel side switch
    if(gSideMode != 0 && ActiveBias() == -gSideMode)
    { gSwing.statusText = SideName() + " vs BIAS " + BiasName(ActiveBias()) + ": no entries"; NoteBlock("SIDE vs HTF BIAS"); return; }
+   // v18.50 Bollinger confirmation (M15): a setup conflict goes the way the bands expand with price on the band
+   int bolC = BolConfirmDir(1);
+   if(vB > 0 && vB == vS && bolC != 0) { if(bolC > 0) vB++; else vS++; }
 
    int dir = 0;
    if(vB > vS) dir = 1;
@@ -7436,7 +7655,7 @@ void ExecuteSwingEntry()
       gBasketCacheValid    = false;
       gSwing.entryTag      = tag;
       gSwH1Done            = h1Bar; // v18.49: one swing order per H1 candle
-      if(tag == "SQZ_BRK") gSqzDir = 0; else if(tag == "VWAP_RV") gVrDir = 0; // v18.48: one trade per signal
+      if(tag == "SQZ_BRK") gSqzDir = 0; else if(tag == "VWAP_RV") gVrDir = 0; else if(tag == "TICK_MOM") gTmDir = 0; // v18.48, v18.50: one trade per signal
       MarkTagEntry(tag); // v18.39
       gSwHp = hp;
       gSwRcv = false; // v18.46
@@ -7678,11 +7897,13 @@ void UpdatePanel(bool force = false)
                (gVrDir  != 0 ? (" | VWAP-RV:" + (gVrDir > 0 ? "B" : "S")) : "") +
                (gVolStepMult > 1.0 + 1e-9 ? (" | DCA step x" + DoubleToString(gVolStepMult, 2)) : "") +
                (NcLiveDir() != 0 ? (" | NEWS:" + (gNcDir > 0 ? "B" : "S")) : "") +
-               (gShkDir != 0 ? (" | SHOCK:" + (gShkDir > 0 ? "UP" : "DN") + (gShkConf ? "" : "?")) : ""), C'150,210,255', 8);
+               (gShkDir != 0 ? (" | SHOCK:" + (gShkDir > 0 ? "UP" : "DN") + (gShkConf ? "" : "?")) : "") +
+               (gTmDir != 0 ? (" | TICK:" + (gTmDir > 0 ? "B" : "S")) : ""), C'150,210,255', 8); // v18.50
 
    CreateLabel(gPrefix + "L5", x + 10, y + 100,
                "Bayes B/S:" + DoubleToString(gLastBayesBuy, 2) + "/" + DoubleToString(gLastBayesSell, 2) +
-               " | MC:" + DoubleToString(gMcWinProbBuy * 100.0, 0) + "% | Top:" + gTopSetupText, clrSilver, 8);
+               " | MC:" + DoubleToString(gMcWinProbBuy * 100.0, 0) + "% | BB M5:" + BolTxt(0) + " M15:" + BolTxt(1) +
+               " win S/N/E " + BolWinTxt(0) + "/" + BolWinTxt(1) + "/" + BolWinTxt(2) + "% | Top:" + gTopSetupText, clrSilver, 8); // v18.50
 
    CreateLabel(gPrefix + "L6", x + 10, y + 120,
                "SCALP [" + IntegerToString(sc.totalCount) + "]: P/L $" + DoubleToString(sc.netPL, 2) +
@@ -9065,7 +9286,7 @@ void CtxSave(bool sc, SlotCtx &c)
       c.pcl = gPendingClosePLScalp; c.harvT = gLastHarvestScalpTime;
       c.partDone = gScPartDone; c.partBk = gScPartBooked; c.closeDir = gScCloseDir;
       c.brkLvl = gScalpBrkLevel; c.brkDir = gScalpBrkDir;
-      c.entSes = gScEntSes; c.entReg = gScEntReg; c.entBia = gScEntBia;
+      c.entSes = gScEntSes; c.entReg = gScEntReg; c.entBia = gScEntBia; c.entBol = gScEntBol;
       c.hp = gScHp; c.liqDone = gScLiqDone; c.wasLock = gScWasLock; c.rcv = gScRcv;
       c.rideDir = gScRideDir; c.rideOff = gScRideOff;
    }
@@ -9076,7 +9297,7 @@ void CtxSave(bool sc, SlotCtx &c)
       c.pcl = gPendingClosePLSwing; c.harvT = gLastHarvestSwingTime;
       c.partDone = gSwPartDone; c.partBk = gSwPartBooked; c.closeDir = gSwCloseDir;
       c.strong = gSwingStrong; c.peakPx = gSwingPeakPx;
-      c.entSes = gSwEntSes; c.entReg = gSwEntReg; c.entBia = gSwEntBia;
+      c.entSes = gSwEntSes; c.entReg = gSwEntReg; c.entBia = gSwEntBia; c.entBol = gSwEntBol;
       c.hp = gSwHp; c.liqDone = gSwLiqDone; c.wasLock = gSwWasLock; c.rcv = gSwRcv;
       c.rideDir = gSwRideDir; c.rideOff = gSwRideOff;
    }
@@ -9095,7 +9316,7 @@ void CtxLoad(bool sc, const SlotCtx &c)
       gPendingClosePLScalp = c.pcl; gLastHarvestScalpTime = c.harvT;
       gScPartDone = c.partDone; gScPartBooked = c.partBk; gScCloseDir = c.closeDir;
       gScalpBrkLevel = c.brkLvl; gScalpBrkDir = c.brkDir;
-      gScEntSes = c.entSes; gScEntReg = c.entReg; gScEntBia = c.entBia;
+      gScEntSes = c.entSes; gScEntReg = c.entReg; gScEntBia = c.entBia; gScEntBol = c.entBol;
       gScHp = c.hp; gScLiqDone = c.liqDone; gScWasLock = c.wasLock; gScRcv = c.rcv;
       gScRideDir = c.rideDir; gScRideOff = c.rideOff;
    }
@@ -9106,7 +9327,7 @@ void CtxLoad(bool sc, const SlotCtx &c)
       gPendingClosePLSwing = c.pcl; gLastHarvestSwingTime = c.harvT;
       gSwPartDone = c.partDone; gSwPartBooked = c.partBk; gSwCloseDir = c.closeDir;
       gSwingStrong = c.strong; gSwingPeakPx = c.peakPx;
-      gSwEntSes = c.entSes; gSwEntReg = c.entReg; gSwEntBia = c.entBia;
+      gSwEntSes = c.entSes; gSwEntReg = c.entReg; gSwEntBia = c.entBia; gSwEntBol = c.entBol;
       gSwHp = c.hp; gSwLiqDone = c.liqDone; gSwWasLock = c.wasLock; gSwRcv = c.rcv;
       gSwRideDir = c.rideDir; gSwRideOff = c.rideOff;
    }
@@ -9120,7 +9341,7 @@ void CtxClear(SlotCtx &c, bool sc, int k)
    c.used = false;
    c.frz = false; c.rlPx = 0.0; c.rlDir = 0; c.uwSt = 0; c.pcl = 0.0; c.harvT = 0;
    c.partDone = false; c.partBk = 0.0; c.closeDir = 0; c.brkLvl = 0.0; c.brkDir = 0;
-   c.strong = false; c.peakPx = 0.0; c.entSes = -1; c.entReg = -1; c.entBia = -1; c.entSesStr = 0;
+   c.strong = false; c.peakPx = 0.0; c.entSes = -1; c.entReg = -1; c.entBia = -1; c.entSesStr = 0; c.entBol = -1;
    c.entRoom = 0.0; c.lastTrl = 0.0; c.hp = false; c.liqDone = false; c.wasLock = false; c.rcv = false;
    c.rideDir = 0; c.rideOff = 0; c.pplLastT = 0; c.pplDcaHold = 0;
    InitBasketState(c.st, SlotMagic(sc, k), SlotTag(sc, k), sc);
@@ -9794,6 +10015,7 @@ void OnTick()
    UpdateKalmanFilter();
    UpdateTickTapePressure();
    ShkUpdate();     // v18.48 news engine: tick price-shock detector
+   TmUpdate();      // v18.50 scalp fast mode: tick momentum
 
    datetime m1Time = iTime(_Symbol, PERIOD_M1, 0);
    if(m1Time != gLastM1BarTime)
@@ -9803,6 +10025,8 @@ void OnTick()
       UpdateMtfWickTrendMatrix();
       DetectBreakoutBoom(); // v18.33
       SmcScanAll();         // v18.42 SMC setup pack
+      VolStepUpdate();      // v18.48 DCA step in spikes / crypto weekend (v18.50: every minute)
+      BolUpdate();          // v18.50 Bollinger state every minute
    }
    UpdateTrendStruct();   // v18.49 H1 / H4 / big-trend structure (once per H1 candle)
    NcConfirmUpdate();     // v18.49 data surprise confirmed by price
@@ -9816,7 +10040,6 @@ void OnTick()
       UpdateMonteCarloProb();
       UpdateInstitutionalVolumeSuite();
       VrUpdate();          // v18.48 range reversion at the VWAP bands
-      VolStepUpdate();     // v18.48 DCA step in spikes / crypto weekend
       DetectMissedTrend(); // v18.37
       LrnTrailCheck();     // v18.42 trail self-tune
       UpdateHtfBias();     // v18.43 D1 / 3D / W1 bias
