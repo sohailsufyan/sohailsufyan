@@ -1,0 +1,193 @@
+//@version=6
+// Opus Score indicator - trend score, LONG/SHORT setups, SL/T1/T2 boxes and a live win/loss record.
+// Based on "Claude Opus 5.6 Indicator", MIT License, Copyright (c) 2026 roan-maverick.
+// License text: https://opensource.org/licenses/MIT
+// Signals use closed bars only (no repaint). Study tool, not financial advice.
+indicator("Opus Score - Setups + Record", shorttitle = "OpusScore", overlay = true, max_labels_count = 500, max_boxes_count = 500)
+
+string G1 = "Signals"
+string G2 = "Risk and exit"
+string G3 = "Display"
+int    thr      = input.int(70, "Score threshold", minval = 50, maxval = 100, group = G1)
+string dirMode  = input.string("Both", "Direction", options = ["Both", "Long only", "Short only"], group = G1)
+string htfTf    = input.timeframe("240", "Higher timeframe (must be above chart)", group = G1)
+bool   blockVol = input.bool(true, "Block setups in high volatility", group = G1)
+float  stopAtr  = input.float(1.5, "Stop x ATR", minval = 0.1, step = 0.1, group = G2)
+float  t1R      = input.float(1.5, "Target 1 (R)", minval = 0.1, step = 0.1, group = G2)
+float  t2R      = input.float(3.0, "Target 2 (R)", minval = 0.1, step = 0.1, group = G2)
+string exitMode = input.string("Full T2", "Exit", options = ["Full T2", "Half T1 + BE"], group = G2, tooltip = "Half T1 + BE: book 50% at target 1, move the stop to entry, rest to target 2.")
+float  costPct  = input.float(0.005, "Cost % per side (gold 0.005, BTC 0.05)", minval = 0, step = 0.005, group = G2, tooltip = "Subtracted from every trade in the record.")
+bool   showEma  = input.bool(true, "EMA ribbon", group = G3)
+bool   showLvl  = input.bool(true, "Previous day high/low and VWAP", group = G3)
+bool   showBox  = input.bool(true, "Trade boxes", group = G3)
+bool   showPan  = input.bool(true, "Panel", group = G3)
+string panPos   = input.string("Top right", "Panel position", options = ["Top right", "Bottom right", "Top left", "Bottom left"], group = G3)
+
+color UP = #2EBD85
+color DN = #F6465D
+color GR = #8A8F98
+color WH = #ECEAE4
+
+// ---- Calculations
+float emaF = ta.ema(close, 20)
+float emaM = ta.ema(close, 50)
+float emaS = ta.ema(close, 200)
+float rsiV = ta.rsi(close, 14)
+[m1, m2, hist] = ta.macd(close, 12, 26, 9)
+[diP, diM, adxV] = ta.dmi(14, 14)
+float atrV   = ta.atr(14)
+float atrPct = ta.percentrank(atrV, 100)
+float volAvg = ta.sma(volume, 20)
+float relVol = volAvg > 0 ? volume / volAvg : na
+float vwapV  = ta.vwap(hlc3)
+[pdh, pdl] = request.security(syminfo.tickerid, "D", [high[1], low[1]], lookahead = barmerge.lookahead_on)
+bool htfOk = timeframe.in_seconds(htfTf) > timeframe.in_seconds()
+[hC, hE] = request.security(syminfo.tickerid, htfTf, [close[1], ta.ema(close, 50)[1]], lookahead = barmerge.lookahead_on)
+int htf = not htfOk ? 0 : hC > hE ? 1 : hC < hE ? -1 : 0
+
+bool highVol = atrPct >= 90
+bool tUp = close > emaS and emaS > emaS[5] and adxV >= 20
+bool tDn = close < emaS and emaS < emaS[5] and adxV >= 20
+string regime = highVol ? "HIGH VOL" : tUp ? "TREND UP" : tDn ? "TREND DOWN" : "RANGE"
+
+// ---- Score: five factors x 20
+int L = (emaF > emaM ? 7 : 0) + (emaM > emaS ? 7 : 0) + (close > emaF ? 6 : 0)
+L += (rsiV > 50 ? (rsiV >= 75 ? 4 : 10) : 0) + (hist > 0 ? 5 : 0) + (hist > hist[1] ? 5 : 0)
+L += (diP > diM ? 10 : 0) + (diP > diM and adxV >= 20 ? 10 : 0)
+L += close > open ? (relVol >= 1.5 ? 20 : relVol >= 1.0 ? 12 : 6) : 0
+L += htf == 1 ? 20 : htf == 0 ? 10 : 0
+int S = (emaF < emaM ? 7 : 0) + (emaM < emaS ? 7 : 0) + (close < emaF ? 6 : 0)
+S += (rsiV < 50 ? (rsiV <= 25 ? 4 : 10) : 0) + (hist < 0 ? 5 : 0) + (hist < hist[1] ? 5 : 0)
+S += (diM > diP ? 10 : 0) + (diM > diP and adxV >= 20 ? 10 : 0)
+S += close < open ? (relVol >= 1.5 ? 20 : relVol >= 1.0 ? 12 : 6) : 0
+S += htf == -1 ? 20 : htf == 0 ? 10 : 0
+
+bool lc = L >= thr and L[1] < thr and not (blockVol and highVol) and (highVol or not tDn)
+bool sc = S >= thr and S[1] < thr and not (blockVol and highVol) and (highVol or not tUp)
+bool ready = bar_index > 250 and barstate.isconfirmed
+
+// ---- Trade tracking and record (closed bars, stop checked before targets)
+var int   side = 0
+var float en = na
+var float sl = na
+var float t1 = na
+var float t2 = na
+var float cost = 0.0
+var bool  gotT1 = false
+var int   nTr = 0
+var int   nWin = 0
+var float netR = 0.0
+var float winR = 0.0
+var float losR = 0.0
+var float peakR = 0.0
+var float ddR = 0.0
+var string last = "-"
+var box riskBox = na
+var box rewBox = na
+bool half = exitMode == "Half T1 + BE"
+bool openL = false
+bool openS = false
+bool hitT1 = false
+float closedR = na
+string why = ""
+
+if ready and side != 0
+    float risk = math.abs(t1 - en) / t1R
+    bool stopHit = side == 1 ? low <= sl : high >= sl
+    bool t2Hit = side == 1 ? high >= t2 : low <= t2
+    bool t1Hit = side == 1 ? high >= t1 : low <= t1
+    bool flip = (side == 1 and sc and not lc and dirMode != "Long only") or (side == -1 and lc and not sc and dirMode != "Short only")
+    if showBox
+        riskBox.set_right(bar_index)
+        rewBox.set_right(bar_index)
+    if stopHit
+        closedR := half and gotT1 ? 0.5 * t1R : -1.0
+        why := half and gotT1 ? "BREAKEVEN" : "STOP"
+    else if t2Hit
+        closedR := half ? 0.5 * t1R + 0.5 * t2R : t2R
+        why := "TARGET 2"
+    else
+        if t1Hit and not gotT1
+            gotT1 := true
+            hitT1 := true
+            if half
+                sl := en
+        if flip
+            float nowR = side * (close - en) / risk
+            closedR := half and gotT1 ? 0.5 * t1R + 0.5 * nowR : nowR
+            why := "REVERSED"
+    if not na(closedR)
+        closedR -= cost
+        nTr += 1
+        netR += closedR
+        if closedR > 0
+            nWin += 1
+            winR += closedR
+        else
+            losR -= closedR
+        peakR := math.max(peakR, netR)
+        ddR := math.max(ddR, peakR - netR)
+        last := why + " " + (closedR > 0 ? "+" : "") + str.tostring(closedR, "0.00") + "R"
+        side := 0
+
+if ready and side == 0 and (lc != sc)
+    openL := lc and dirMode != "Short only"
+    openS := sc and dirMode != "Long only"
+    if openL or openS
+        side := openL ? 1 : -1
+        float d = stopAtr * atrV
+        en := close
+        sl := close - side * d
+        t1 := close + side * t1R * d
+        t2 := close + side * t2R * d
+        cost := 2 * costPct / 100 * close / d
+        gotT1 := false
+        if showBox
+            riskBox := box.new(bar_index, math.max(en, sl), bar_index + 1, math.min(en, sl), border_color = color.new(DN, 60), bgcolor = color.new(DN, 85))
+            rewBox := box.new(bar_index, math.max(en, t2), bar_index + 1, math.min(en, t2), border_color = color.new(UP, 60), bgcolor = color.new(UP, 88))
+        string tip = "Entry " + str.tostring(en, format.mintick) + "\nSL " + str.tostring(sl, format.mintick) + "\nT1 " + str.tostring(t1, format.mintick) + "\nT2 " + str.tostring(t2, format.mintick) + "\nRegime " + regime
+        label.new(bar_index, openL ? low : high, openL ? "LONG " + str.tostring(L) : "SHORT " + str.tostring(S), yloc = openL ? yloc.belowbar : yloc.abovebar, style = openL ? label.style_label_up : label.style_label_down, color = openL ? UP : DN, textcolor = color.white, size = size.small, tooltip = tip)
+
+// ---- Alerts: create one alert with condition "Any alert() function call"
+string head = syminfo.ticker + " " + timeframe.period + " "
+if not na(closedR)
+    alert(head + "CLOSED: " + last, alert.freq_once_per_bar_close)
+if hitT1
+    alert(head + "TARGET 1 hit" + (half ? ": book 50%, SL to entry" : ""), alert.freq_once_per_bar_close)
+if openL or openS
+    alert(head + (openL ? "LONG" : "SHORT") + " score " + str.tostring(openL ? L : S) + " | Entry " + str.tostring(en, format.mintick) + " | SL " + str.tostring(sl, format.mintick) + " | T1 " + str.tostring(t1, format.mintick) + " | T2 " + str.tostring(t2, format.mintick), alert.freq_once_per_bar_close)
+alertcondition(openL, "LONG setup", "LONG setup {{ticker}} {{interval}} at {{close}}")
+alertcondition(openS, "SHORT setup", "SHORT setup {{ticker}} {{interval}} at {{close}}")
+
+// ---- Plots
+pF = plot(showEma ? emaF : na, "EMA 20", color = color.new(#D97757, 10))
+pM = plot(showEma ? emaM : na, "EMA 50", color = color.new(#F2C14E, 10))
+fill(pF, pM, color = emaF > emaM ? color.new(UP, 82) : color.new(DN, 82), title = "Ribbon")
+plot(showEma ? emaS : na, "EMA 200", color = #9B87F5, linewidth = 2)
+bool intra = timeframe.isintraday
+plot(showLvl and intra ? pdh : na, "Prev day high", color = color.new(GR, 20), style = plot.style_circles)
+plot(showLvl and intra ? pdl : na, "Prev day low", color = color.new(GR, 20), style = plot.style_circles)
+plot(showLvl and intra ? vwapV : na, "VWAP", color = color.new(#4C8DFF, 30))
+plot(L, "Long score", display = display.data_window)
+plot(S, "Short score", display = display.data_window)
+plot(nTr, "Record: trades", display = display.data_window)
+plot(nWin, "Record: wins", display = display.data_window)
+plot(netR, "Record: net R", display = display.data_window)
+
+// ---- Panel
+var table tb = table.new(panPos == "Top right" ? position.top_right : panPos == "Bottom right" ? position.bottom_right : panPos == "Top left" ? position.top_left : position.bottom_left, 2, 10, bgcolor = color.new(#0D0D0F, 5), border_width = 1, border_color = #1A1A1E)
+row(int r, string k, string v, color c) =>
+    table.cell(tb, 0, r, k, text_color = GR, text_size = size.small, text_halign = text.align_left)
+    table.cell(tb, 1, r, v, text_color = c, text_size = size.small, text_halign = text.align_right)
+
+if showPan and barstate.islast
+    row(0, "Opus Score", side == 1 ? "LONG open" : side == -1 ? "SHORT open" : "WAIT", side == 1 ? UP : side == -1 ? DN : WH)
+    row(1, "Long / Short", str.tostring(L) + " / " + str.tostring(S), L > S ? UP : S > L ? DN : WH)
+    row(2, "Regime", regime, tUp and not highVol ? UP : tDn and not highVol ? DN : WH)
+    row(3, "HTF bias", htf == 1 ? "UP" : htf == -1 ? "DOWN" : "N/A", htf == 1 ? UP : htf == -1 ? DN : GR)
+    row(4, "Entry / SL", side != 0 ? str.tostring(en, format.mintick) + " / " + str.tostring(sl, format.mintick) : "-", WH)
+    row(5, "T1 / T2", side != 0 ? str.tostring(t1, format.mintick) + " / " + str.tostring(t2, format.mintick) : "-", WH)
+    row(6, "Last trade", last, WH)
+    row(7, "Record", str.tostring(nTr) + " trades, " + (nTr > 0 ? str.tostring(100.0 * nWin / nTr, "0.0") + "% win" : "-"), WH)
+    row(8, "Profit factor", losR > 0 ? str.tostring(winR / losR, "0.00") : "-", losR > 0 and winR > losR ? UP : DN)
+    row(9, "Net / Max DD", str.tostring(netR, "0.0") + "R / " + str.tostring(ddR, "0.0") + "R", netR > 0 ? UP : DN)
