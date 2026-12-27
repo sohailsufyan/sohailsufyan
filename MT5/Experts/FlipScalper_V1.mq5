@@ -32,11 +32,15 @@
 //|   up to 2 recovery trades (half lot) go that way, each gets its   |
 //|   SL at entry once 0.5R in profit; the whole group closes once it |
 //|   nets +10% of the risk. No fixed TP:                             |
-//|   half closes at 1R, SL to entry, the rest trails. Trend strong   |
-//|   in the trade direction -> loose trail (1.5 x), trend turned     |
-//|   against -> tight (0.4 x).                                       |
+//|   half closes at 1R. Trail lock: when price moves the Trail start |
+//|   ($ of price) in profit, or 1R, whichever comes first, the SL    |
+//|   goes to entry and trailing starts. Trend strong in the trade    |
+//|   direction -> loose trail (1.5 x), trend turned against -> tight |
+//|   (0.4 x). The SL never goes back behind the entry.               |
 //|   Lot from the risk % of the EA capital; it grows with the        |
-//|   capital (compounding). Confidence score 0-5 (H1 trend,          |
+//|   capital (compounding). Risk is booked at the lot really sent    |
+//|   (max lot, min lot, margin), not the planned amount.             |
+//|   Confidence score 0-5 (H1 trend,                                 |
 //|   discount/premium, sweep before, tick tape, London/NY): 3+ full  |
 //|   risk, 2 = 75%, 0-1 = half. Self-learning per setup and session  |
 //|   lowers the lot of a weak setup (never to zero). Room to move:   |
@@ -63,7 +67,7 @@
 //|   on demo first, "Every tick based on real ticks" in the tester.  |
 //+------------------------------------------------------------------+
 #property copyright "FlipScalper"
-#property version   "1.00"
+#property version   "1.10"
 #property description "Aggressive any-symbol scalper: tick momentum, swing breakout, 15M zone reclaim, liquidity sweep."
 #property description "SL beyond the swing, half at 1R, trend-aware trailing, compounding, flip alert + ratchet lock."
 
@@ -83,6 +87,7 @@ input double          InpSlBufAtr   = 0.3;           // SL buffer beyond the swi
 input group "Exit"
 input double          InpPartialPct = 50.0;          // Close this % at 1R, then SL to entry
 input double          InpTrailAtr   = 1.0;           // Trailing distance (x ATR M5; loose 1.5x, tight 0.4x)
+input double          InpTrailStartUsd = 0.0;        // Trail start: price move ($) that locks SL at entry (0 = at 1R)
 input group "Flip"
 input double          InpFlipTarget = 2.0;           // Flip target (x the cycle start)
 input double          InpRatchetPct = 50.0;          // Ratchet: % of the profit locked at each flip
@@ -679,7 +684,7 @@ double OpenRiskMoney()
       if(tk == 0 || !IsOurs((ulong)PositionGetInteger(POSITION_MAGIC), PositionGetString(POSITION_SYMBOL))) continue;
       ulong id = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
       if(InGroup(id)) { if(MathRound(TkGet(id, "ROLE")) == 0.0) s += MathMax(TkGet(id, "GM"), 0.0); continue; }
-      if(TkGet(id, "P") > 0.5) continue;
+      if(TkGet(id, "P") > 0.5 || TkGet(id, "L") > 0.5) continue; // SL at entry: no risk left
       s += MathMax(TkGet(id, "M"), 0.0);
    }
    for(int i = OrdersTotal() - 1; i >= 0; i--)
@@ -713,15 +718,27 @@ bool PlanTrade(int setup, int dir, double px, double &sl, double &lots, double &
    double mult = ScoreMult(score) * LearnMult(setup, ses) * RoomMult(dir, px, dist) *
                  ((InpMode == FS_AGGRESSIVE) ? 1.0 : 0.5) * gLotAdj;
    money = cap * InpRiskPct / 100.0 * mult;
-   double room = RiskCapMoney() - OpenRiskMoney(); // how many trades: the capital decides
-   if(room < 0.25 * money)
+   double used = OpenRiskMoney(), capM = RiskCapMoney();
+   double room = capM - used; // how many trades: the capital decides
+   if(room <= 0.0)
    {
-      gStatus = "RISK CAP: open risk $" + DoubleToString(OpenRiskMoney(), 0) + " of $" + DoubleToString(RiskCapMoney(), 0);
+      gStatus = "RISK CAP: open risk $" + DoubleToString(used, 2) + " of $" + DoubleToString(capM, 2);
       return false;
    }
    if(money > room) money = room;
-   lots  = FitLots(LotForRisk(money, dist), dir, px, money, dist);
-   return (lots > 0.0);
+   lots = FitLots(LotForRisk(money, dist), dir, px, money, dist);
+   if(lots <= 0.0) return false;
+   double act = RiskOfLots(lots, dist); // the risk of the lot really sent (max lot, min lot, margin)
+   if(act > 0.0)
+   {
+      if(act > room + 1e-9)
+      {
+         gStatus = "RISK CAP: this trade $" + DoubleToString(act, 2) + ", room $" + DoubleToString(room, 2);
+         return false;
+      }
+      money = act;
+   }
+   return true;
 }
 
 void SaveTicketInfo(ulong id, double dist, double money, int setup, int ses, int score, datetime lt)
@@ -774,7 +791,7 @@ bool OpenTrade(int setup, int dir, double sl, datetime lt)
    if(any)
    {
       gLastSig = gSetupCode[setup] + " " + ((dir > 0) ? "BUY" : "SELL") + " score " + IntegerToString(score) + " lot " +
-                 DoubleToString(lots, 2) + " risk $" + DoubleToString(money, 0) + " " + TimeToString(TimeCurrent(), TIME_MINUTES);
+                 DoubleToString(lots, 2) + " risk $" + DoubleToString(money, 2) + " " + TimeToString(TimeCurrent(), TIME_MINUTES);
       gStatus = "TRADE OPEN";
       gKick = false;
    }
@@ -794,7 +811,12 @@ bool PlacePending(int dir, double price, double sl, datetime lt)
    int score, ses;
    if(!PlanTrade(ST_SWB, dir, price, sl, lots, money, score, ses)) return false;
    double vmax = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
-   if(vmax > 0.0 && lots > vmax) lots = NormLotDown(vmax);
+   if(vmax > 0.0 && lots > vmax)
+   {
+      lots = NormLotDown(vmax);
+      double act = RiskOfLots(lots, MathAbs(price - sl));
+      if(act > 0.0) money = act;
+   }
    double slSend = gSlOn ? sl : 0.0;
    string cmt = Cmt(ST_SWB, dir, score);
    ENUM_ORDER_TYPE_TIME tt = PendTimeType();
@@ -1069,7 +1091,8 @@ void DeleteAllPending()
 }
 
 //+------------------------------------------------------------------+
-//| management: half at 1R + SL to entry, then trend-aware trailing   |
+//| management: trail lock (SL to entry) at Trail start $ or 1R,      |
+//| half closes at 1R, then trend-aware trailing                      |
 //+------------------------------------------------------------------+
 double TrailMult(int dir)
 {
@@ -1110,8 +1133,12 @@ void ManagePositions()
       double R   = TkGet(id, "R");
       if(R <= 0.0) { R = (sl > 0.0) ? MathAbs(op - sl) : a5; if(R <= 0.0) R = a5; TkSet(id, "R", R); }
       double prof = (dir > 0) ? CurBid() - op : op - CurAsk();
-      bool part = (TkGet(id, "P") > 0.5);
-      if(!part)
+      double be  = NormPx(op);
+      bool beSet = (sl > 0.0 && (dir > 0 ? sl >= be : sl <= be)); // SL already at or past the entry
+      bool part  = (TkGet(id, "P") > 0.5);               // partial at 1R done
+      bool lock  = (TkGet(id, "L") > 0.5);               // SL at entry, trailing running
+      if(!lock && part && beSet) { TkSet(id, "L", 1.0); lock = true; }
+      if(!lock)
       {
          if(!gSlOn && -prof >= R && HedgeAllowed()) // HEDGE MODE: lock at -1R instead of a stop loss
          {
@@ -1129,17 +1156,25 @@ void ManagePositions()
             else gHedgeRetry = TimeCurrent() + 2;
             continue;
          }
-         if(prof < R) continue;
+         // trail lock: the Trail start ($ of price) or 1R, whichever comes first
+         double startD = (InpTrailStartUsd > 0.0) ? MathMin(InpTrailStartUsd, R) : R;
+         if(prof < startD) continue;
+      }
+      if(!part && prof >= R)
+      {
          double cv = NormLotDown(vol * InpPartialPct / 100.0);
-         bool split = (cv >= vmin - 1e-9 && vol - cv >= vmin - 1e-9); // too small to split: only SL to entry
+         bool split = (cv >= vmin - 1e-9 && vol - cv >= vmin - 1e-9); // too small to split: nothing closes
          if(split && !trade.PositionClosePartial(tk, cv))
          {
             Print("Partial close failed #", IntegerToString((long)tk), ": ", trade.ResultRetcodeDescription(), " (retry)");
-            continue;
+            if(!lock) continue;
          }
-         TkSet(id, "P", 1.0);
-         double be = NormPx(op);
-         if(ValidSl(dir, be) && (sl <= 0.0 || (dir > 0 ? be > sl : be < sl))) trade.PositionModify(tk, be, tp);
+         else TkSet(id, "P", 1.0);
+      }
+      if(!lock)
+      {
+         // locked only once the SL really sits at the entry
+         if(beSet || (ValidSl(dir, be) && trade.PositionModify(tk, be, tp))) TkSet(id, "L", 1.0);
          continue; // trail from the next pass
       }
       double tdist = InpTrailAtr * a5 * TrailMult(dir); // loose in a strong trend, tight once it turns
@@ -1621,7 +1656,7 @@ void DrawPanel()
               " | " + side + " | " + (gSlOn ? "SL ON" : "HEDGE MODE") + " | LOT x" + DoubleToString(gLotAdj, 2) +
               (gPaused ? " | PAUSED" : ""), gPaused ? clrOrange : clrGold, 9);
    PanelLabel("L2", x, y + lh, "TREND " + TfName(InpTrendTF) + ":" + DirTxt(dt) + " H1:" + DirTxt(h1) + " M5:" + DirTxt(d5) +
-              " | TRAIL:" + trail + " | TAPE:" + DoubleToString(tape, 2) + " | SPREAD:" +
+              " | TRAIL:" + trail + ((InpTrailStartUsd > 0.0) ? (" @$" + DoubleToString(InpTrailStartUsd, 2)) : " @1R") + " | TAPE:" + DoubleToString(tape, 2) + " | SPREAD:" +
               IntegerToString(SymbolInfoInteger(_Symbol, SYMBOL_SPREAD)), C'150,210,255', 8);
    PanelLabel("L3", x, y + 2 * lh, "EQUITY $" + DoubleToString(eq, 2) + " / START $" + DoubleToString(gStart, 2) + " = " +
               DoubleToString(mult, 2) + "x | NEXT FLIP $" + DoubleToString(gCycleBase * InpFlipTarget, 2) + " | FLIPS " +
@@ -1660,10 +1695,10 @@ void DrawPanel()
 int OnInit()
 {
    if(InpRiskPct <= 0.0 || InpRiskPct > 20.0 || InpCapital < 0.0 || InpMaxLot < 0.0 || InpSlBufAtr < 0.0 || InpSlBufAtr > 5.0 ||
-      InpPartialPct < 0.0 || InpPartialPct > 100.0 || InpTrailAtr <= 0.0 || InpTrailAtr > 10.0 || InpFlipTarget <= 1.0 ||
+      InpPartialPct < 0.0 || InpPartialPct > 100.0 || InpTrailAtr <= 0.0 || InpTrailAtr > 10.0 || InpTrailStartUsd < 0.0 || InpFlipTarget <= 1.0 ||
       InpFlipTarget > 100.0 || InpRatchetPct < 0.0 || InpRatchetPct > 100.0 || InpMagic == 0 || PeriodSeconds(InpTrendTF) < 300)
    {
-      Print("FlipScalper: invalid inputs (risk 0-20%, capital >= 0, SL buffer 0-5, partial 0-100%, trail 0-10, flip target 1-100, ratchet 0-100%, magic > 0, trend timeframe M5 or higher)");
+      Print("FlipScalper: invalid inputs (risk 0-20%, capital >= 0, SL buffer 0-5, partial 0-100%, trail 0-10, trail start >= 0, flip target 1-100, ratchet 0-100%, magic > 0, trend timeframe M5 or higher)");
       return INIT_PARAMETERS_INCORRECT;
    }
    if(InpMagic >= 182001 && InpMagic <= 182061)

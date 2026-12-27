@@ -7,6 +7,7 @@ InpMaxLot=0.0
 InpSlBufAtr=0.3
 InpPartialPct=50.0
 InpTrailAtr=1.0
+InpTrailStartUsd=2.0
 InpFlipTarget=2.0
 InpRatchetPct=60.0
 InpTrendTF=15
