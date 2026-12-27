@@ -1,5 +1,5 @@
 ; FlipScalper V1 (FlipScalper_V1.mq5) - XAUUSD - Moderate: Aggressive mode, 2% risk a trade
-; Load on a XAUUSD chart (any timeframe). SET InpCapital to the money this EA may use (0 = whole account equity, shared with other EAs).
+; Load on a XAUUSD chart (any timeframe). InpCapital 0 = whole account equity: run only this EA on the account. Set it only if other EAs or manual trades share the account.
 ; SL ON by default; HEDGE MODE and Buy/Sell only are on the panel. Test on demo first.
 InpRiskPct=2.0
 InpCapital=0.0
