@@ -135,6 +135,11 @@
 //|           kept free per basket) instead of 3 locked baskets; the  |
 //|           FAST $ total counts harvest / trims / pair closes, the  |
 //|           FAST profit check counts broker swap. 12 main inputs.   |
+//|   v18.53: locked FAST baskets do not count in the 20 trades; new   |
+//|           input FAST Max DD % (default 15): FAST's own open loss   |
+//|           at this % of balance -> no new FAST trade, a losing FAST |
+//|           basket locks 1:1. FAST uses at most 20 of the 30 slots,  |
+//|           so the scalp engine always has room. 13 main inputs.     |
 //|           (was M15); a fresh HP signal the other way banks the    |
 //|           whole winning side at once.                             |
 //|           candle -> entry on 50% pullback; failed breakout never |
@@ -262,6 +267,7 @@ const double             InpCompoundStartBal     = 0.0   ; // Compounding: start
 
 // v18.47: no $ min-profit inputs: the trail arms at an ATR(M15) move on the open lots (scalp 0.5 ATR,
 // swing 1 ATR), at least 2x the spread cost (ArmUsd). No TP: the trail closes only in profit.
+input double             InpFastMaxDDPct         = 15.0  ; // FAST Max DD %: open loss of FAST trades at this % of balance -> no new FAST trade (0 = off)
 input double             InpProfitRetracePct     = 32.0  ; // Trail Retrace % from Peak Profit
 const double             InpRunnerPartialPct     = 30.0  ; // Runner partial: book this % of lots once (0 = off, profit only)
 const double             InpRunnerPartialAtr     = 2.0   ; // Runner partial at this x ATR from average (swing M15, scalp M5)
@@ -714,7 +720,8 @@ const double FS_LVL_NEAR   = 0.30;    // level order placed within 0.30 x ATR(M5
 const double FS_LVL_BUF    = 0.05;    // ... 0.05 x ATR(M5) past the level
 const int    FS_PEND_SEC   = 300;     // level order checked again after one M5 candle
 const int    FS_QUICK_SEC  = 300;     // statistics: a quick win closes within 5 min, no recovery
-const int    FS_MAX_TRADES = 20;      // v18.52: FAST trades open at the same time (every leg counts)
+const int    FS_MAX_TRADES = 20;      // v18.52: FAST trades open at the same time (v18.53: locked baskets not counted)
+const int    FS_SLOTS      = 20;      // v18.53: FAST uses at most 20 of the 30 slots, the rest stay free for scalps
 bool     gFastOn = true;              // panel button
 int      gFsDir = 0, gFsSetup = 0;    // waiting signal: 0 burst, 1 level, 2 re-entry
 bool     gFsPb = false;
@@ -1031,7 +1038,9 @@ void   FstInit();                                              // v18.51
 string FstPanel1();                                            // v18.51
 string FstPanel2();                                            // v18.51
 double FstLot();                                               // v18.52 fixed FAST lot
-bool   FstLegRoom(const BasketInfo &b, int d, double lot);     // v18.52 room under the 20-trade limit
+bool   FstLegRoom(double lot);                                 // v18.52 room under the 20-trade limit
+double FstDDPct();                                             // v18.53 FAST's own open loss, % of balance
+bool   FstDDHit();                                             // v18.53
 void   HppRecord(bool sc, int entReg, bool win); // v18.46
 void   DrawSignalArrow(string tag, int dir, double price);
 double CalcFastAtr(ENUM_TIMEFRAMES tf, int period);
@@ -5470,10 +5479,8 @@ bool TryAvgRecovery(BasketState &st, const BasketInfo &b)
    if(!tighter || !clear) return false;
    double gain = MathAbs(newRl - rlPx);
    double risk = AVG_GUARD_ATR * atr + (ask - bid);
-   bool   fst  = FstIs(st);
-   double lot  = FloorLotToStep(MathMin(fst ? FstLot() : CalcBaseLot(st.isScalp), netL * gain / risk));
+   double lot  = FloorLotToStep(MathMin(FstIs(st) ? FstLot() : CalcBaseLot(st.isScalp), netL * gain / risk));
    if(lot <= 0.0) return false;
-   if(fst && !FstLegRoom(b, ld, lot)) return false; // v18.52: FAST trade limit
    ENUM_ORDER_TYPE t = (ld > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    // margin for this leg and one normal trade after it (normal trades keep their room)
    if(!HasEnoughMargin(t, lot * 2.0) || !CanAddExposure(st.magic, lot)) { st.statusText = "AVG RECOVERY: MARGIN"; return true; }
@@ -5512,7 +5519,8 @@ void ManageSmartRecovery(BasketState &st)
       // v18.45 account-wide lock: account deep in loss -> a losing basket locks 1:1 instead of adding
       // legs (only once it is a full recovery step against, so a fresh trade is not locked on spread)
       bool accLock = false;
-      if(!relockGuard && InpMaxDDPct > 0.0 && AccDDPct() >= InpMaxDDPct)
+      bool fstDD = (!relockGuard && FstIs(st) && FstDDHit()); // v18.53: FAST at its own Max DD % -> the same for its basket
+      if(fstDD || (!relockGuard && InpMaxDDPct > 0.0 && AccDDPct() >= InpMaxDDPct))
       {
          double netL = MathAbs(b.buyLots - b.sellLots);
          accLock = (netL > 0.0 && -b.netPL >= MoneyPerPriceUnit(netL) * GetRecoveryStepRaw(st.isScalp));
@@ -5530,7 +5538,7 @@ void ManageSmartRecovery(BasketState &st)
       int  vd0 = (b.buyLots > b.sellLots) ? 1 : -1;
       bool dcaSlowed = (gVolStepMult > 1.0 + 1e-9 || gMxBlock || IsFridayGuardWindow() || DcaTrendHold(b, vd0) ||
                         TimeCurrent() < gPplDcaHold[st.isScalp ? 0 : 1] ||
-                        (FstIs(st) && !FstLegRoom(b, vd0, FstLot()))); // v18.52: FAST trade limit reached
+                        (FstIs(st) && !FstLegRoom(FstLot()))); // v18.52: FAST trade limit reached
       if(!relockGuard && !isFrc && dcaSlowed && InpFreezeTriggerLegs > 1 && b.buyLots != b.sellLots)
       {
          int    vd   = vd0;
@@ -5546,7 +5554,7 @@ void ManageSmartRecovery(BasketState &st)
       if((!relockGuard && recLegs >= InpFreezeTriggerLegs) || accLock || frcLock || volLock || (InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct))
       {
          string rsn = frcLock ? "FAST RECOVERY 1 STEP"
-                      : (accLock ? ("ACCOUNT DD " + DoubleToString(AccDDPct(), 1) + "%")
+                      : (accLock ? (fstDD ? ("FAST DD " + DoubleToString(FstDDPct(), 1) + "%") : ("ACCOUNT DD " + DoubleToString(AccDDPct(), 1) + "%"))
                       : ((InpFreezeTriggerDDPct > 0.0 && basketDDPct >= InpFreezeTriggerDDPct)
                          ? ("DD " + DoubleToString(basketDDPct, 1) + "%")
                          : ((volLock && recLegs < InpFreezeTriggerLegs) ? "NORMAL LOCK DISTANCE" : ("LEGS " + IntegerToString(recLegs)))));
@@ -5757,7 +5765,7 @@ void ManageSmartRecovery(BasketState &st)
       st.statusText = "RECOVERY BLOCKED: LOT/MARGIN CAP";
       return;
    }
-   if(FstIs(st) && !FstLegRoom(b, wantDir, nextLot)) // v18.52: the last free place is for the lock order
+   if(FstIs(st) && !FstLegRoom(nextLot)) // v18.52
    {
       st.statusText = "FAST " + IntegerToString(FS_MAX_TRADES) + " TRADES: NO DCA, LOCK NEXT";
       return;
@@ -10285,9 +10293,9 @@ int OnInit()
       Print("INIT FAILED: an SMC pack / learning input (groups 16-17) is out of range. Check the journal values.");
       return INIT_PARAMETERS_INCORRECT;
    }
-   if(InpMaxDDPct < 0.0 || InpMaxDDPct >= 100.0) // v18.46
+   if(InpMaxDDPct < 0.0 || InpMaxDDPct >= 100.0 || InpFastMaxDDPct < 0.0 || InpFastMaxDDPct >= 100.0) // v18.46, v18.53
    {
-      Print("INIT FAILED: Max DD % must be 0 (off) .. 99.");
+      Print("INIT FAILED: Max DD % and FAST Max DD % must be 0 (off) .. 99.");
       return INIT_PARAMETERS_INCORRECT;
    }
    // v18.43 range check for group 18
@@ -10599,8 +10607,9 @@ void FastRecoveryEntry()
 //|                  in the M15 structure direction                   |
 //|          REENTRY after a quick win, M5 structure + tape agree     |
 //| Lot: fixed (InpFastLot), entry and DCA. Limit: 20 FAST trades     |
-//| open, every leg counts. DD guard: one unlocked FAST basket at a   |
-//| time, no new FAST trade while the account is at Max DD.           |
+//| open (locked baskets not counted). DD guard: one unlocked FAST    |
+//| basket at a time, no new FAST trade while the account is at Max   |
+//| DD or the FAST loss is at FAST Max DD %.                          |
 //+------------------------------------------------------------------+
 int FstIx(string tag)
 {
@@ -10682,40 +10691,36 @@ int FstParts(double lots)
    return (mx > 0.0) ? (int)MathCeil(lots / mx - 1e-9) : 1;
 }
 
-// v18.52: places taken under the FAST trade limit = open FAST trades + one lock order for each basket
-// that is not 1:1 + (pend) a waiting stop order with its lock. open = the trades only
-int FstNeed(bool pend, int &open)
+// v18.52: FAST trades open now, every leg. v18.53: a locked basket (1:1, or unlocked in steps behind its
+// relock guard) does not count; pend = with a waiting stop order
+int FstOpenTrades(bool pend)
 {
-   int need = 0;
-   open = 0;
+   int n = 0;
    for(int k = 0; k < SLOT_MAX; k++)
    {
       if(k == gScAct || !gScPark[k].used || !FstIs(gScPark[k].st)) continue;
+      if(gScPark[k].frz || gScPark[k].rlPx > 0.0) continue;
       BasketInfo b;
       GetBasketInfo(SlotMagic(true, k), b);
-      if(b.totalCount == 0) continue;
-      open += b.totalCount;
-      need += b.totalCount + FstParts(MathAbs(b.buyLots - b.sellLots));
+      n += b.totalCount;
    }
-   if(pend && gFsPendSlot >= 0) need += 2 * FstParts(FstLot());
-   return need;
+   if(pend && gFsPendSlot >= 0) n += FstParts(FstLot());
+   return n;
 }
 
-// one more leg in this FAST basket: does it still fit with the lock order after it?
-bool FstLegRoom(const BasketInfo &b, int d, double lot)
-{
-   int    open = 0;
-   double net  = b.buyLots - b.sellLots;
-   int    need = FstNeed(true, open) + FstParts(lot) + FstParts(MathAbs(net + d * lot)) - FstParts(MathAbs(net));
-   return (need <= FS_MAX_TRADES);
-}
+// one more leg in a FAST basket / a new FAST trade: still inside the limit?
+bool FstLegRoom(double lot) { return (FstOpenTrades(true) + FstParts(lot) <= FS_MAX_TRADES); }
+bool FstEntryRoom()         { return (FstOpenTrades(false) + FstParts(FstLot()) <= FS_MAX_TRADES); }
 
-// a new FAST trade needs its own orders and the lock order after it
-bool FstEntryRoom()
+// v18.53: open loss of every FAST basket (locked ones too) as % of balance
+double FstDDPct()
 {
-   int open = 0;
-   return (FstNeed(false, open) + 2 * FstParts(FstLot()) <= FS_MAX_TRADES);
+   int    live = 0, locked = 0;
+   double pl = 0.0, bal = AccountInfoDouble(ACCOUNT_BALANCE);
+   FstCount(live, locked, pl);
+   return (bal > 0.0 && pl < 0.0) ? -pl / bal * 100.0 : 0.0;
 }
+bool FstDDHit() { return (InpFastMaxDDPct > 0.0 && FstDDPct() >= InpFastMaxDDPct); }
 
 // v18.52: booked $ of a FAST basket since it opened: every deal of its trades (quick close, harvest,
 // trims, pair closes). The entry commission of a trade still open is in the open P/L, not here.
@@ -10788,7 +10793,7 @@ void FstPendDelete()
 // a free slot from the top, so it never meets the slots the scalp engine parks into (lowest first)
 int FstFreeSlot()
 {
-   for(int k = SLOT_MAX - 1; k >= 0; k--)
+   for(int k = SLOT_MAX - 1; k >= SLOT_MAX - FS_SLOTS; k--)
    {
       if(k == gScAct || k == gFsPendSlot || gScPark[k].used) continue;
       BasketInfo b;
@@ -10998,6 +11003,7 @@ bool FstAllowed()
    else if(FriEntryBlock())                                  why = "FRIDAY GUARD";
    else if(!IsSpreadAcceptable())                            why = "SPREAD LIMIT";
    else if(InpMaxDDPct > 0.0 && AccDDPct() >= InpMaxDDPct)   why = "WAIT: DD " + DoubleToString(AccDDPct(), 0) + "% >= MAX " + DoubleToString(InpMaxDDPct, 0) + "%";
+   else if(FstDDHit())                                       why = "WAIT: FAST DD " + DoubleToString(FstDDPct(), 0) + "% >= " + DoubleToString(InpFastMaxDDPct, 0) + "%";
    if(why == "") return true;
    gFsTxt = why;
    return false;
@@ -11042,7 +11048,7 @@ void FstLevelOrder()
    double lot = FstLot();
    if(lot <= 0.0 || !HasEnoughMargin((d > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, lot * 2.0)) { gFsTxt = "LOT / MARGIN"; return; }
    int k = FstFreeSlot();
-   if(k < 0 || !CanAddExposure(SlotMagic(true, k), lot)) return;
+   if(k < 0 || !CanAddExposure(SlotMagic(true, k), lot)) { gFsTxt = "NO FREE SLOT / LOT LIMIT"; return; }
    long em = SymbolInfoInteger(_Symbol, SYMBOL_EXPIRATION_MODE);
    bool sp = ((em & SYMBOL_EXPIRATION_SPECIFIED) != 0); // the broker drops it itself if the EA goes offline
    ENUM_ORDER_TYPE_TIME tt = sp ? ORDER_TIME_SPECIFIED : (((em & SYMBOL_EXPIRATION_GTC) != 0) ? ORDER_TIME_GTC : ORDER_TIME_DAY);
@@ -11147,9 +11153,7 @@ string FstPanel1()
    int    live = 0, locked = 0;
    double pl = 0.0;
    FstCount(live, locked, pl);
-   int open = 0;
-   FstNeed(false, open);
-   return StringSubstr("FAST " + IntegerToString(open) + "/" + IntegerToString(FS_MAX_TRADES) + ": P/L " + FstUsd(pl) +
+   return StringSubstr("FAST " + IntegerToString(FstOpenTrades(false)) + "/" + IntegerToString(FS_MAX_TRADES) + ": P/L " + FstUsd(pl) +
           (locked > 0 ? " lock " + IntegerToString(locked) : "") + " | " + gFsTxt, 0, 63);
 }
 string FstPct(int s) { return (gFsN[s] < 5) ? "-" : DoubleToString(100.0 * gFsQ[s] / gFsN[s], 0); }
