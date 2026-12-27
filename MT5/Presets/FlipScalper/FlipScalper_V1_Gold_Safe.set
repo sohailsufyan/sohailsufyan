@@ -1,0 +1,14 @@
+; FlipScalper V1 (FlipScalper_V1.mq5) - XAUUSD - Safe: Normal mode (risk is halved again inside: about 0.5% a trade)
+; Load on a XAUUSD chart (any timeframe). SET InpCapital to the money this EA may use (0 = whole account equity, shared with other EAs).
+; SL ON by default; HEDGE MODE and Buy/Sell only are on the panel. Test on demo first.
+InpRiskPct=1.0
+InpCapital=0.0
+InpMaxLot=0.0
+InpSlBufAtr=0.3
+InpPartialPct=50.0
+InpTrailAtr=1.0
+InpFlipTarget=2.0
+InpRatchetPct=60.0
+InpTrendTF=15
+InpMagic=183001
+InpMode=1
