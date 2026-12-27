@@ -124,6 +124,12 @@
 //|           squeeze / shrinking bands stop pyramids, win rate per   |
 //|           band state on the panel. Scalp fast mode: TICK_MOM vote |
 //|           (10 s burst held 2.5 s, M5 structure agrees).           |
+//|   v18.51: third engine FAST (panel button, default ON): own slots |
+//|           and magic, tick burst / M5 level stop order / re-entry, |
+//|           whole basket closed the moment it is in profit after    |
+//|           costs, never in loss (loser = scalp recovery and lock). |
+//|           Learning tags N, O, 20A-C, 21-27, VWAP, POC: win rate   |
+//|           on the panel and in the journal, no vote, no block.     |
 //|           (was M15); a fresh HP signal the other way banks the    |
 //|           whole winning side at once.                             |
 //|           candle -> entry on 50% pullback; failed breakout never |
@@ -581,6 +587,7 @@ struct SlotCtx
    bool        strong; double peakPx;
    int         entSes, entReg, entBia, entSesStr;
    int         entBol;   // v18.50 Bollinger state at entry (learning)
+   int         entLx;    // v18.51 learning tag states at entry
    double      entRoom, lastTrl;
    bool        hp, liqDone, wasLock, rcv;
    int         rideDir; datetime rideOff;
@@ -674,6 +681,47 @@ int      gTmCand = 0, gTmDir = 0;
 long     gTmCandMs = 0, gTmSigMs = 0;
 double   gTmPx0 = 0.0, gTmPeak = 0.0, gTmSigPx0 = 0.0, gTmSigPeak = 0.0;
 datetime gTmT = 0;
+// v18.51 LEARNING TAGS (no vote, no block, no lot change)
+#define LX_N 14                       // N O 20A 20B 20C 21 22 23 24 25 27 26 VWAP POC
+#define LX_CELLS 43                   // 14 tags x silent / with / against + all trades
+const int    LX_VALID_SEC  = 900;     // a tag's signal counts for 15 min
+int      gLxSig[LX_N];                // last signal direction
+datetime gLxT[LX_N];
+int      gLxW[LX_CELLS], gLxL[LX_CELLS];
+int      gScEntLx = -1, gSwEntLx = -1; // tag states at entry (packed), -1 = no snapshot
+// v18.51 THIRD ENGINE: FAST SCALPER (built in)
+#define FS_LOG 120
+const double FS_ATR_M1     = 0.5;     // burst: 0.5 x ATR(M1) inside 10 s
+const double FS_MIN_ATR15  = 0.10;    // ... and at least 0.10 x ATR(M15), never below the spread
+const double FS_SES_FAC    = 0.8;     // London / New York: 20% smaller burst is enough
+const int    FS_HOLD_MS    = 1500;    // the burst must hold 1.5 s
+const double FS_TAPE       = 55.0;    // tape buy % that counts as buyers (45 = sellers)
+const double FS_CUSHION    = 0.5;     // close once net >= exit commission + 0.5 x spread cost
+const int    FS_RE_SEC     = 120;     // re-entry only within 2 min of a quick win
+const double FS_PB_ATR     = 0.2;     // re-entry waits for a 0.2 x ATR(M1) pullback ...
+const int    FS_PB_MS      = 15000;   // ... at most 15 s, then market
+const double FS_SPR_X      = 2.0;     // spread above 2 x normal ...
+const int    FS_SPR_MS     = 5000;    // ... waits at most 5 s, then market
+const int    FS_SIG_MS     = 30000;   // a signal is dropped after 30 s
+const int    FS_FAIL_SEC   = 3;       // after a rejected order
+const double FS_LVL_NEAR   = 0.30;    // level order placed within 0.30 x ATR(M5) of the price
+const double FS_LVL_BUF    = 0.05;    // ... 0.05 x ATR(M5) past the level
+const int    FS_PEND_SEC   = 300;     // level order checked again after one M5 candle
+const int    FS_QUICK_SEC  = 300;     // statistics: a quick win closes within 5 min, no recovery
+const int    FS_MAX_LOCKED = 3;       // DD guard: locked FAST baskets at the same time
+bool     gFastOn = true;              // panel button
+int      gFsDir = 0, gFsSetup = 0;    // waiting signal: 0 burst, 1 level, 2 re-entry
+bool     gFsPb = false;
+long     gFsMs = 0, gFsSprMs = 0;
+double   gFsPx = 0.0;
+int      gFbCand = 0;  long gFbCandMs = 0, gFbMs = 0;  double gFbPx0 = 0.0, gFbPeak = 0.0;
+double   gFsLv = 0.0, gFsLvDone = 0.0, gFsAtr5 = 0.0;  int gFsLvDir = 0;
+int      gFsPendSlot = -1, gFsPendDir = 0;  datetime gFsPendT = 0;  double gFsPendLv = 0.0;
+int      gFsWinDir = 0;  datetime gFsWinT = 0, gFsFailT = 0, gFsScanT = 0;
+int      gFsN[3], gFsQ[3], gFsOpens = 0;  // closed trades / quick wins per setup, trades opened
+double   gFsHold = 0.0, gFsSpr = 0.0, gFsBooked = 0.0;
+datetime gFsLog[FS_LOG];  int gFsLogH = 0;
+string   gFsTxt = "READY";
 // v18.46: the account lock % is now the input InpMaxDDPct (default 25, 0 = off)
 double      gSlotPayBank = 0.0;       // $ from profitable closes waiting to pay parked losers
 datetime    gSlotPayT    = 0;
@@ -958,6 +1006,23 @@ void   RlkPendDelete(ulong magic);                             // v18.49
 void   RlkPendSync(const BasketState &st, const BasketInfo &b, double px, int rdir); // v18.49
 bool   BolPyrOk(int i, int d);                                 // v18.50
 void   BolLearnAdd(int e, int st, bool win);                   // v18.50
+int    LxPack(int dir);                                        // v18.51 learning tags
+void   LxLearnAdd(int p, bool win);                            // v18.51
+void   LxLoad();                                               // v18.51
+string LxEntryTxt(int p);                                      // v18.51
+string LxPanelTxt(int from, int to);                           // v18.51
+string LxPct(int ix);                                          // v18.51
+int    FstIx(string tag);                                      // v18.51 third engine
+string FstTag(int s);                                          // v18.51
+bool   FstIs(const BasketState &st);                           // v18.51
+int    FstSetupOf(ulong magic);                                // v18.51
+bool   FstQuickClose(BasketState &st, const BasketInfo &b);    // v18.51
+void   FstOnClose(const BasketState &st, string reason, double pl, int dir, datetime openT); // v18.51
+void   FstPendDelete();                                        // v18.51
+void   FstSaveGV();                                            // v18.51
+void   FstInit();                                              // v18.51
+string FstPanel1();                                            // v18.51
+string FstPanel2();                                            // v18.51
 void   HppRecord(bool sc, int entReg, bool win); // v18.46
 void   DrawSignalArrow(string tag, int dir, double price);
 double CalcFastAtr(ENUM_TIMEFRAMES tf, int period);
@@ -1992,6 +2057,8 @@ void SaveCoreStateGV()
    GlobalVariableSet(CoreGvKey("SW_EREG"),     (double)gSwEntReg);
    GlobalVariableSet(CoreGvKey("SC_EBOL"),     (double)gScEntBol); // v18.50
    GlobalVariableSet(CoreGvKey("SW_EBOL"),     (double)gSwEntBol);
+   GlobalVariableSet(CoreGvKey("SC_ELX"),      (double)gScEntLx); // v18.51
+   GlobalVariableSet(CoreGvKey("SW_ELX"),      (double)gSwEntLx);
    GlobalVariableSet(CoreGvKey("SC_LIQ"),      gScLiqDone ? 1.0 : 0.0); // v18.43
    GlobalVariableSet(CoreGvKey("SC_RIDE"),     (double)gScRideDir);
    GlobalVariableSet(CoreGvKey("SW_RIDE"),     (double)gSwRideDir);
@@ -2049,6 +2116,9 @@ void LoadCoreStateGV()
    if(GlobalVariableCheck(CoreGvKey("SW_EREG")))   gSwEntReg = (int)MathRound(GlobalVariableGet(CoreGvKey("SW_EREG")));
    if(GlobalVariableCheck(CoreGvKey("SC_EBOL")))   gScEntBol = (int)MathRound(GlobalVariableGet(CoreGvKey("SC_EBOL"))); // v18.50
    if(GlobalVariableCheck(CoreGvKey("SW_EBOL")))   gSwEntBol = (int)MathRound(GlobalVariableGet(CoreGvKey("SW_EBOL")));
+   if(GlobalVariableCheck(CoreGvKey("SC_ELX")))    gScEntLx = (int)MathRound(GlobalVariableGet(CoreGvKey("SC_ELX"))); // v18.51
+   if(GlobalVariableCheck(CoreGvKey("SW_ELX")))    gSwEntLx = (int)MathRound(GlobalVariableGet(CoreGvKey("SW_ELX")));
+   LxLoad();
    for(int bl = 0; bl < 6; bl++)
    {
       if(GlobalVariableCheck(CoreGvKey("BOLW" + IntegerToString(bl)))) gBolLW[bl] = (int)MathRound(GlobalVariableGet(CoreGvKey("BOLW" + IntegerToString(bl))));
@@ -2300,6 +2370,7 @@ void LrnMarkEntry(bool isScalp, string tag, int dir, bool countCap = true)
    if(isScalp) { gScEntSes = LrnSesIdx(); gScEntReg = LrnRegIdx(); gScEntBia = LrnBiasIdx(dir); }
    else        { gSwEntSes = LrnSesIdx(); gSwEntReg = LrnRegIdx(); gSwEntBia = LrnBiasIdx(dir); }
    if(isScalp) gScEntBol = gBolSt[0] + 1; else gSwEntBol = gBolSt[1] + 1; // v18.50 Bollinger state (learning)
+   if(isScalp) gScEntLx = LxPack(dir); else gSwEntLx = LxPack(dir);       // v18.51 learning tags
    int jx = isScalp ? 0 : 1; // v18.43 journal snapshot
    gEntRoom[jx]   = (dir != 0) ? ((dir > 0) ? gRoomB : gRoomS) : -1.0;
    gEntSesStr[jx] = SesStrength();
@@ -2333,6 +2404,9 @@ void LrnRecordCtx(bool isScalp, string tag, double netPL)
    int bol = isScalp ? gScEntBol : gSwEntBol; // v18.50
    if(isScalp) gScEntBol = -1; else gSwEntBol = -1;
    if(bol >= 0 && bol <= 2) BolLearnAdd(isScalp ? 0 : 1, bol, netPL >= 0.0);
+   int lxp = isScalp ? gScEntLx : gSwEntLx; // v18.51: clean win = profit without DCA / hedge / lock
+   if(isScalp) gScEntLx = -1; else gSwEntLx = -1;
+   if(FstIx(tag) < 0) LxLearnAdd(lxp, netPL > 0.0 && !(isScalp ? gScRcv : gSwRcv) && !(isScalp ? gScWasLock : gSwWasLock));
    if(isScalp) { gScEntSes = -1; gScEntReg = -1; gScEntBia = -1; } else { gSwEntSes = -1; gSwEntReg = -1; gSwEntBia = -1; }
    SaveCoreStateGV();
    int i = TagIndex(tag);
@@ -2469,7 +2543,7 @@ void UpdateTopSetupLabel()
 void LogTradeJournalCSV(const BasketState &st, string reason, double netPL, double partBooked = 0.0)
 {
    if(!InpLogCsvJournal) return;
-   string fn = "UQ_Journal3_" + _Symbol + ".csv"; // v18.43: NetPL incl. partial + PartialBooked column -> new file
+   string fn = "UQ_Journal4_" + _Symbol + ".csv"; // v18.51: + LearnTags column -> new file
    bool exists = FileIsExist(fn);
    int h = FileOpen(fn, FILE_CSV | FILE_READ | FILE_WRITE | FILE_ANSI, ',');
    if(h == INVALID_HANDLE) return;
@@ -2477,7 +2551,7 @@ void LogTradeJournalCSV(const BasketState &st, string reason, double netPL, doub
    FileSeek(h, 0, SEEK_END);
    if(!exists)
       FileWrite(h, "Time", "Symbol", "Engine", "EntryTag", "ExitReason", "NetPL", "Session", "HMM", "MTF_Bull", "MTF_Bear",
-                "BiasAtEntry", "HtfBiasNow", "RoomAtEntryATR", "SessionStrength", "HighProb", "TrailPct", "AdrUsedPct", "WasLocked", "PartialBooked");
+                "BiasAtEntry", "HtfBiasNow", "RoomAtEntryATR", "SessionStrength", "HighProb", "TrailPct", "AdrUsedPct", "WasLocked", "PartialBooked", "LearnTags");
 
    string hmmStr = (gHmmState == HMM_TRENDING) ? "TREND" : (gHmmState == HMM_PANIC ? "PANIC" : "RANGE");
    int jx  = st.isScalp ? 0 : 1;
@@ -2488,7 +2562,8 @@ void LogTradeJournalCSV(const BasketState &st, string reason, double netPL, doub
              reason, DoubleToString(netPL, 2), gCurrentSession, hmmStr, gMtfBullCount, gMtfBearCount,
              biaTxt, BiasName(gHtfBias), DoubleToString(gEntRoom[jx], 2), (ss > 0) ? "PRIME" : ((ss < 0) ? "ASIA" : "NORM"),
              (st.isScalp ? gScHp : gSwHp) ? "YES" : "NO", DoubleToString(gLastTrailPct[jx], 0),
-             DoubleToString(gAdrUsedPct, 0), (st.isScalp ? gScWasLock : gSwWasLock) ? "YES" : "NO", DoubleToString(partBooked, 2));
+             DoubleToString(gAdrUsedPct, 0), (st.isScalp ? gScWasLock : gSwWasLock) ? "YES" : "NO", DoubleToString(partBooked, 2),
+             LxEntryTxt(st.isScalp ? gScEntLx : gSwEntLx)); // v18.51
    FileClose(h);
 }
 
@@ -3241,6 +3316,8 @@ void CloseBasketSafe(BasketState &st, string reason)
    GetBasketInfo(st.magic, b);
    int closedDir = (b.buyLots > b.sellLots) ? 1 : ((b.sellLots > b.buyLots) ? -1 : 0); // v18.37
    bool frcBasket = (st.entryTag == "FRC" || BasketHasTag(st.magic, "_FRC_")); // v18.47 fast-recovery trade
+   bool     fstBasket = FstIs(st);       // v18.51 third engine
+   datetime fstOpenT  = b.firstOpenTime;
    if(closedDir != 0) { if(st.isScalp) gScCloseDir = closedDir; else gSwCloseDir = closedDir; }
    else closedDir = st.isScalp ? gScCloseDir : gSwCloseDir; // v18.38: retry after a partial close
    double pendingPL = st.isScalp ? gPendingClosePLScalp : gPendingClosePLSwing;
@@ -3289,7 +3366,7 @@ void CloseBasketSafe(BasketState &st, string reason)
    double realizedPL = pendingPL;
    gLastCloseRealized = realizedPL; // v18.43: real booked $ (profit pays loser uses it, no estimate)
    // v18.45: part of every profitable close pays the losers of parked baskets
-   if(realizedPL > 0.0 && StringFind(reason, "MANUAL") < 0 && StringFind(reason, "PAYS") < 0 && SlotParkedCount() > 0)
+   if(realizedPL > 0.0 && StringFind(reason, "MANUAL") < 0 && StringFind(reason, "PAYS") < 0 && SlotParkedCount() > (fstBasket ? 1 : 0)) // v18.51: a FAST basket is itself in a slot
    {
       gSlotPayBank += realizedPL * (frcBasket ? 100.0 : SLOT_PAY_PCT) / 100.0; // v18.47: fast recovery pays all
       SaveSlotBankGV();
@@ -3297,7 +3374,7 @@ void CloseBasketSafe(BasketState &st, string reason)
    if(st.isScalp) gPendingClosePLScalp = 0.0;
    else           gPendingClosePLSwing = 0.0;
    // v18.37: profitable close while the trend is still strong -> re-enter on the next pullback
-   if(realizedPL > 0.0 && closedDir != 0 && StrongTrendDir() == closedDir && !frcBasket && // v18.47: not after a fast-recovery trade
+   if(realizedPL > 0.0 && closedDir != 0 && StrongTrendDir() == closedDir && !frcBasket && !fstBasket && // v18.47: not after a fast-recovery trade
       StringFind(reason, "MANUAL") < 0 && StringFind(reason, "FRIDAY") < 0)
    {
       if(st.isScalp) { gScReDir = closedDir; gScReExp = TimeCurrent() + (int)MathRound(RE_SCALP_MIN * 60.0 * ((ActiveBias() == closedDir) ? MathMax(1.0, InpBiasReScalpMult) : 1.0)); } // v18.43
@@ -3309,7 +3386,8 @@ void CloseBasketSafe(BasketState &st, string reason)
    LogTradeJournalCSV(st, reason, realizedPL + partBk, partBk); // v18.43: before the entry snapshot is cleared; NetPL incl. partial
    RecordTagOutcome(st.entryTag, realizedPL + partBk);
    LrnRecordCtx(st.isScalp, st.entryTag, realizedPL + partBk); // v18.42
-   if(!frcBasket) EqgRecord(realizedPL + partBk, st.isScalp ? gScWasLock : gSwWasLock); // v18.43; v18.47: a fast-recovery trade never cuts the normal lot
+   if(fstBasket) FstOnClose(st, reason, realizedPL + partBk, closedDir, fstOpenT); // v18.51 own statistics
+   if(!frcBasket && !fstBasket) EqgRecord(realizedPL + partBk, st.isScalp ? gScWasLock : gSwWasLock); // v18.43; v18.47: a fast-recovery trade never cuts the normal lot
    // v18.46 A: HP record (manual closes and the promo hand-over do not count)
    if((st.isScalp ? gScHp : gSwHp) && StringFind(reason, "MANUAL") < 0 && StringFind(reason, "PROMO") < 0)
       HppRecord(st.isScalp, st.isScalp ? gScEntReg : gSwEntReg,
@@ -4887,6 +4965,10 @@ void ManageUnlimitedTrendExit(BasketState &st)
       return;
    }
 
+   // v18.51 third engine: the whole basket closes the moment it is in profit after costs
+   bool isFast = FstIs(st);
+   if(isFast && FstQuickClose(st, b)) return;
+
    // v18.23 Upgrade 5: Scalp-to-Swing Cross-Rescue
    if(!st.isScalp && InpUseCrossRescue && b.netPL < 0.0 && gScalpRescueBank >= InpCrossRescueMinUsd)
    {
@@ -4908,6 +4990,8 @@ void ManageUnlimitedTrendExit(BasketState &st)
    {
       if(ManageHedgeHarvesting(st, b)) return;
    }
+
+   if(isFast) return; // v18.51: no promotion, pyramid or trail
 
    // Prevent stale trailing peak after drawdown dip
    if(b.netPL < -0.50 && st.trailArmed) ResetTrailPeaks(st);
@@ -6966,6 +7050,440 @@ string BolWinTxt(int st)
 }
 
 //+------------------------------------------------------------------+
+//| v18.51 LEARNING TAGS: the price-action / scalping strategies the  |
+//| user sent, plus VWAP and POC. LEARNING ONLY: no vote, no block,   |
+//| no lot change. At entry the EA notes for every tag whether it     |
+//| pointed WITH the trade, AGAINST it, or was silent; when the       |
+//| basket closes the tag gets a win (closed in profit with no DCA,   |
+//| hedge or lock) or a loss. Closed candles only.                    |
+//+------------------------------------------------------------------+
+string LxName(int i)
+{
+   if(i == 0)  return "N";     // H1 trend + M5 break, retest, rejection candle
+   if(i == 1)  return "O";     // H1 > M15 zone > M5 sweep + market shift
+   if(i == 2)  return "20A";   // M30 FVG + M5 liquidity grab
+   if(i == 3)  return "20B";   // M30 draw on liquidity + opposite M5 grab
+   if(i == 4)  return "20C";   // equal highs / lows break + retest
+   if(i == 5)  return "21";    // M1 EMA 9/21 pocket + S/R + RSI 50
+   if(i == 6)  return "22";    // M5 multi-touch S/R bias + M1 breakout
+   if(i == 7)  return "23";    // M15 one-candle zone + M1 20-MA reclaim
+   if(i == 8)  return "24";    // H1 trend + M15 zone + M5 shift
+   if(i == 9)  return "25";    // M5 swing breakout
+   if(i == 10) return "27";    // triple MACD histogram
+   if(i == 11) return "26";    // London / New York open window (not a direction)
+   if(i == 12) return "VWAP";  // price on the trade's side of the session VWAP
+   return "POC";               // price on the trade's side of the session POC
+}
+
+double LxSma(ENUM_TIMEFRAMES tf, int n, int shift)
+{
+   double s = 0.0;
+   for(int i = shift; i < shift + n; i++)
+   {
+      double c = iClose(_Symbol, tf, i);
+      if(c <= 0.0) return 0.0;
+      s += c;
+   }
+   return s / (double)n;
+}
+
+// closed bar i rejects in direction d: engulfing body, or a wick of at least 2x the body
+bool LxRejCandle(ENUM_TIMEFRAMES tf, int i, int d)
+{
+   double o = iOpen(_Symbol, tf, i),     c = iClose(_Symbol, tf, i);
+   double h = iHigh(_Symbol, tf, i),     l = iLow(_Symbol, tf, i);
+   double o2 = iOpen(_Symbol, tf, i + 1), c2 = iClose(_Symbol, tf, i + 1);
+   if(o <= 0.0 || c <= 0.0 || o2 <= 0.0 || c2 <= 0.0) return false;
+   double body = MathMax(MathAbs(c - o), _Point);
+   if(d > 0) return ((c > o && c2 < o2 && c >= o2 && o <= c2) || (MathMin(o, c) - l >= 2.0 * body));
+   return ((c < o && c2 > o2 && c <= o2 && o >= c2) || (h - MathMax(o, c) >= 2.0 * body));
+}
+
+// first M5 close beyond lvl after bar "from" (0 = none; bar 1 does not count: never on the breakout candle)
+int LxBreakBar(int from, int d, double lvl)
+{
+   for(int k = from - 1; k >= 2; k--)
+   {
+      double ck = iClose(_Symbol, PERIOD_M5, k);
+      if((d > 0 && ck > lvl) || (d < 0 && ck < lvl)) return k;
+   }
+   return 0;
+}
+
+// price came back to the broken level after bar j
+bool LxRetested(int j, int d, double lvl, double tol)
+{
+   for(int k = 1; k < j; k++)
+   {
+      if(d > 0 && iLow(_Symbol, PERIOD_M5, k)  <= lvl + tol) return true;
+      if(d < 0 && iHigh(_Symbol, PERIOD_M5, k) >= lvl - tol) return true;
+   }
+   return false;
+}
+
+// M5 liquidity grab in favour of d inside the last "bars" closed bars (a swing low taken for buys)
+bool LxGrab(int d, int bars, double &wick)
+{
+   double sp[];
+   int    si[];
+   int n = SmcSwings(PERIOD_M5, 40, d < 0, sp, si, 3);
+   for(int k = 1; k <= bars; k++)
+      for(int s = 0; s < n; s++)
+         if(si[s] > k && SmcSweptAt(PERIOD_M5, k, d, sp[s]))
+         {
+            wick = (d > 0) ? iLow(_Symbol, PERIOD_M5, k) : iHigh(_Symbol, PERIOD_M5, k);
+            return true;
+         }
+   return false;
+}
+
+int LxN()
+{
+   int    h1 = StructDirC(PERIOD_H1);
+   double a5 = CalcFastAtr(PERIOD_M5, 14), c1 = iClose(_Symbol, PERIOD_M5, 1);
+   if(a5 <= 0.0) return 0;
+   for(int d = 1; d >= -1; d -= 2)
+   {
+      if(h1 == -d) continue;
+      double px[];
+      int    ix[];
+      int n = SmcSwings(PERIOD_M5, 60, d > 0, px, ix, 3);
+      for(int s = 0; s < n; s++)
+      {
+         int j = LxBreakBar(ix[s], d, px[s]);
+         if(j == 0) continue;
+         bool held = (d > 0) ? (c1 > px[s]) : (c1 < px[s]);
+         if(held && LxRetested(j, d, px[s], 0.25 * a5) && LxRejCandle(PERIOD_M5, 1, d)) return d;
+         break; // only the newest broken level counts
+      }
+   }
+   return 0;
+}
+
+int LxO()
+{
+   int d = StructDirC(PERIOD_H1);
+   if(d == 0) d = StructDirC(PERIOD_M15);
+   if(d == 0) return 0;
+   int hI = iHighest(_Symbol, PERIOD_M15, MODE_HIGH, 60, 1), lI = iLowest(_Symbol, PERIOD_M15, MODE_LOW, 60, 1);
+   if(hI < 0 || lI < 0) return 0;
+   double eq = (iHigh(_Symbol, PERIOD_M15, hI) + iLow(_Symbol, PERIOD_M15, lI)) / 2.0;
+   double c1 = iClose(_Symbol, PERIOD_M5, 1);
+   if((d > 0 && c1 >= eq) || (d < 0 && c1 <= eq)) return 0; // buys in discount, sells in premium
+   double zt = 0.0, zb = 0.0, w = 0.0;
+   int    age = 0;
+   if(!SmcPoi(PERIOD_M15, d, zt, zb, age) || !SmcTappedAny(PERIOD_M15, d, zt, zb, 6)) return 0;
+   if(!LxGrab(d, 8, w)) return 0;
+   double bp[];
+   int    bi[];
+   if(SmcSwings(PERIOD_M5, 40, d > 0, bp, bi, 1) < 1) return 0;
+   for(int k = 1; k <= 4; k++) // body close beyond the last internal high / low
+   {
+      double ck = iClose(_Symbol, PERIOD_M5, k);
+      if(bi[0] > k && ((d > 0 && ck > bp[0]) || (d < 0 && ck < bp[0]))) return d;
+   }
+   return 0;
+}
+
+int Lx20A()
+{
+   int d = SmcStructDir(PERIOD_M30);
+   if(d == 0) return 0;
+   double ft = 0.0, fb = 0.0, w = 0.0;
+   int    fi = -1;
+   if(!SmcFindFvg(PERIOD_M30, d, 30, ft, fb, fi)) return 0;
+   double tol = 0.2 * CalcFastAtr(PERIOD_M30, 14);
+   if(!LxGrab(d, 3, w)) return 0;
+   return (w >= fb - tol && w <= ft + tol) ? d : 0; // the grab is inside the M30 gap
+}
+
+int Lx20B()
+{
+   int d = SmcStructDir(PERIOD_M30);
+   if(d == 0) d = StructDirC(PERIOD_M15);
+   if(d == 0) return 0;
+   double c1 = iClose(_Symbol, PERIOD_M5, 1), w = 0.0;
+   double lp[];
+   int    li[];
+   int  n = SmcSwings(PERIOD_M30, 60, d > 0, lp, li, 3);
+   bool dol = false; // resting liquidity ahead of price
+   for(int s = 0; s < n && !dol; s++) dol = (d > 0) ? (lp[s] > c1) : (lp[s] < c1);
+   return (dol && LxGrab(d, 3, w)) ? d : 0;
+}
+
+int Lx20C()
+{
+   int    d  = StructDirC(PERIOD_M15);
+   double a5 = CalcFastAtr(PERIOD_M5, 14);
+   if(d == 0 || a5 <= 0.0) return 0;
+   double p[];
+   int    ix[];
+   int n = SmcSwings(PERIOD_M5, 80, d > 0, p, ix, 4);
+   for(int s = 0; s + 1 < n; s++)
+   {
+      if(MathAbs(p[s] - p[s + 1]) > 0.15 * a5) continue;
+      double lvl = (d > 0) ? MathMax(p[s], p[s + 1]) : MathMin(p[s], p[s + 1]);
+      int j = LxBreakBar(ix[s], d, lvl);
+      if(j == 0 || !LxRetested(j, d, lvl, 0.25 * a5)) return 0;
+      double c1 = iClose(_Symbol, PERIOD_M5, 1);
+      bool trig = (d > 0) ? (c1 > iHigh(_Symbol, PERIOD_M5, 2) && c1 > lvl) : (c1 < iLow(_Symbol, PERIOD_M5, 2) && c1 < lvl);
+      return trig ? d : 0;
+   }
+   return 0;
+}
+
+int Lx21()
+{
+   if(LrnSesIdx() == 0) return 0; // London / New York only
+   double e9 = CalcFastEma(PERIOD_M1, 9, 1), e21 = CalcFastEma(PERIOD_M1, 21, 1), e9b = CalcFastEma(PERIOD_M1, 9, 4);
+   double a1 = CalcFastAtr(PERIOD_M1, 14), rsi = CalcFastRsi(PERIOD_M1, 14, 1);
+   if(e9 <= 0.0 || e21 <= 0.0 || e9b <= 0.0 || a1 <= 0.0) return 0;
+   int d = (e9 > e21 && rsi > 50.0) ? 1 : ((e9 < e21 && rsi < 50.0) ? -1 : 0);
+   if(d == 0 || (e9 - e9b) * (double)d < 0.3 * a1) return 0; // flat EMA9 = chop
+   double o1 = iOpen(_Symbol, PERIOD_M1, 1), c1 = iClose(_Symbol, PERIOD_M1, 1);
+   double h1 = iHigh(_Symbol, PERIOD_M1, 1), l1 = iLow(_Symbol, PERIOD_M1, 1);
+   if((c1 - o1) * (double)d <= 0.0) return 0;
+   if(d > 0 ? !(c1 >= e21 && l1 <= e9 + 0.1 * a1) : !(c1 <= e21 && h1 >= e9 - 0.1 * a1)) return 0; // EMA pocket
+   int tx = (d > 0) ? iLowest(_Symbol, PERIOD_M1, MODE_LOW, 5, 1) : iHighest(_Symbol, PERIOD_M1, MODE_HIGH, 5, 1);
+   if(tx < 0) return 0;
+   double ext = (d > 0) ? iLow(_Symbol, PERIOD_M1, tx) : iHigh(_Symbol, PERIOD_M1, tx);
+   for(int side = 0; side < 2; side++) // a level of the last 60 bars, touched or overshot and recovered in 5 bars
+   {
+      double p[];
+      int    ix[];
+      int n = SmcSwings(PERIOD_M1, 60, side == 0, p, ix, 4);
+      for(int s = 0; s < n; s++)
+      {
+         if(ix[s] < 6) continue;
+         bool touch = (d > 0) ? (ext <= p[s] + 0.3 * a1 && c1 > p[s]) : (ext >= p[s] - 0.3 * a1 && c1 < p[s]);
+         if(touch && MathAbs(c1 - p[s]) <= 1.5 * a1) return d; // not chasing
+      }
+   }
+   return 0;
+}
+
+int Lx22()
+{
+   double a5 = CalcFastAtr(PERIOD_M5, 14);
+   int hI = iHighest(_Symbol, PERIOD_M5, MODE_HIGH, 48, 1), lI = iLowest(_Symbol, PERIOD_M5, MODE_LOW, 48, 1);
+   if(a5 <= 0.0 || hI < 0 || lI < 0) return 0;
+   double hi = iHigh(_Symbol, PERIOD_M5, hI), lo = iLow(_Symbol, PERIOD_M5, lI);
+   int tl = 0, th = 0;
+   for(int k = 1; k <= 48; k++)
+   {
+      if(iLow(_Symbol, PERIOD_M5, k)  <= lo + 0.3 * a5) tl++;
+      if(iHigh(_Symbol, PERIOD_M5, k) >= hi - 0.3 * a5) th++;
+   }
+   double c1 = iClose(_Symbol, PERIOD_M1, 1), c2 = iClose(_Symbol, PERIOD_M1, 2);
+   int d = 0;
+   if(tl >= 3 && th >= 3) d = (c1 - lo < hi - c1) ? 1 : -1;
+   else if(tl >= 3)       d = 1;
+   else if(th >= 3)       d = -1;
+   if(d == 0 || SmcStructDir(PERIOD_M1) == -d) return 0;
+   int r = (d > 0) ? iHighest(_Symbol, PERIOD_M1, MODE_HIGH, 14, 3) : iLowest(_Symbol, PERIOD_M1, MODE_LOW, 14, 3);
+   if(r < 0) return 0;
+   double lvl = (d > 0) ? iHigh(_Symbol, PERIOD_M1, r) : iLow(_Symbol, PERIOD_M1, r);
+   return (d > 0 ? (c1 > lvl && c2 <= lvl) : (c1 < lvl && c2 >= lvl)) ? d : 0;
+}
+
+int Lx23()
+{
+   int    d    = StructDirC(PERIOD_M15);
+   double ma15 = LxSma(PERIOD_M15, 20, 1), c15 = iClose(_Symbol, PERIOD_M15, 1), a15 = GetAtrM15();
+   if(d == 0 || ma15 <= 0.0 || a15 <= 0.0 || (c15 - ma15) * (double)d <= 0.0) return 0;
+   double zt = 0.0, zb = 0.0;
+   for(int i = 1; i <= 12; i++)
+   {
+      double o = iOpen(_Symbol, PERIOD_M15, i), c = iClose(_Symbol, PERIOD_M15, i);
+      if(d > 0 && c > o) { zt = c; zb = iLow(_Symbol, PERIOD_M15, i); break; }
+      if(d < 0 && c < o) { zt = iHigh(_Symbol, PERIOD_M15, i); zb = c; break; }
+   }
+   if(zt <= zb) return 0;
+   int lx = iLowest(_Symbol, PERIOD_M1, MODE_LOW, 3, 1), hx = iHighest(_Symbol, PERIOD_M1, MODE_HIGH, 3, 1);
+   if(lx < 0 || hx < 0) return 0;
+   if(iLow(_Symbol, PERIOD_M1, lx) > zt + 0.2 * a15 || iHigh(_Symbol, PERIOD_M1, hx) < zb - 0.2 * a15) return 0;
+   double m1 = LxSma(PERIOD_M1, 20, 1), m2 = LxSma(PERIOD_M1, 20, 2);
+   double c1 = iClose(_Symbol, PERIOD_M1, 1), c2 = iClose(_Symbol, PERIOD_M1, 2);
+   if(m1 <= 0.0 || m2 <= 0.0) return 0;
+   if(d > 0 && c2 < m2 && c1 > m1) return 1;
+   if(d < 0 && c2 > m2 && c1 < m1) return -1;
+   return 0;
+}
+
+int Lx24()
+{
+   int d = StructDirC(PERIOD_H1);
+   if(d == 0 || StructDirC(PERIOD_M15) == -d) return 0;
+   double zt = 0.0, zb = 0.0;
+   int    age = 0;
+   if(!SmcPoi(PERIOD_M15, d, zt, zb, age) || !SmcTappedAny(PERIOD_M15, d, zt, zb, 4)) return 0;
+   return SmcCisd(PERIOD_M5, d) ? d : 0;
+}
+
+int Lx25()
+{
+   double hp[], lp[];
+   int    hi[], li[];
+   int nh = SmcSwings(PERIOD_M5, 50, true, hp, hi, 1), nl = SmcSwings(PERIOD_M5, 50, false, lp, li, 1);
+   for(int k = 1; k <= 3; k++)
+   {
+      double ck = iClose(_Symbol, PERIOD_M5, k), cp = iClose(_Symbol, PERIOD_M5, k + 1);
+      if(nh > 0 && hi[0] > k && ck > hp[0] && cp <= hp[0]) return 1;
+      if(nl > 0 && li[0] > k && ck < lp[0] && cp >= lp[0]) return -1;
+   }
+   return 0;
+}
+
+// MACD histogram on an oldest-to-newest close series
+void LxHist(const double &cl[], int n, int fast, int slow, double &h[])
+{
+   ArrayResize(h, n);
+   double kf = 2.0 / (fast + 1.0), ks = 2.0 / (slow + 1.0), kg = 2.0 / 10.0;
+   double ef = cl[0], es = cl[0], sg = 0.0;
+   for(int i = 0; i < n; i++)
+   {
+      ef = cl[i] * kf + ef * (1.0 - kf);
+      es = cl[i] * ks + es * (1.0 - ks);
+      double m = ef - es;
+      sg = (i == 0) ? m : (m * kg + sg * (1.0 - kg));
+      h[i] = m - sg;
+   }
+}
+
+int Lx27()
+{
+   double cl[], hL[], hM[], hS[];
+   int n = CopyClose(_Symbol, PERIOD_M1, 1, 600, cl);
+   if(n < 500) return 0;
+   LxHist(cl, n, 34, 144, hL);
+   LxHist(cl, n, 13, 21, hM);
+   LxHist(cl, n, 5, 8, hS);
+   int z = n - 1; // newest closed bar
+   if(hL[z] == 0.0) return 0;
+   double d = (hL[z] > 0.0) ? 1.0 : -1.0;
+   int flips = 0;
+   for(int k = 0; k < 18; k++) if((hL[z - k] > 0.0) != (hL[z - k - 1] > 0.0)) flips++;
+   if(flips >= 2) return 0; // flat market
+   bool weak = false, armed = false, deep = false;
+   for(int k = 15; k >= 1; k--)
+   {
+      double m = hM[z - k] * d, mp = hM[z - k - 1] * d;
+      if(!weak) { weak = (m > 0.0 && m < mp); continue; } // stage 1: mid momentum fades
+      if(hS[z - k] * d < 0.0) armed = true;               // stage 2: short pullback
+      if(m < 0.0) deep = true;                            // deep pullback: the long MACD decides
+   }
+   if(!armed) return 0;
+   bool midGo = (hM[z] * d > 0.0 && hM[z] * d > hM[z - 1] * d && hM[z - 1] * d <= hM[z - 2] * d);
+   bool lngGo = (hL[z] * d > hL[z - 1] * d && hL[z - 1] * d <= hL[z - 2] * d);
+   return (deep ? lngGo : midGo) ? (int)d : 0;
+}
+
+// first 2 hours after the London and the New York open
+bool LxOpenWindow()
+{
+   datetime utc = TimeCurrent() - (datetime)SrvGmtOffsetSec();
+   MqlDateTime t;
+   TimeToStruct(utc, t);
+   int m   = t.hour * 60 + t.min;
+   int ldn = (SmcUkDst(utc) ? 7 : 8) * 60;
+   int ny  = (SmcUsDst(utc) ? 12 : 13) * 60;
+   return ((m >= ldn && m < ldn + 120) || (m >= ny && m < ny + 120));
+}
+
+// once per closed M1 candle
+void LxUpdate()
+{
+   if(iBars(_Symbol, PERIOD_M1) < 200 || iBars(_Symbol, PERIOD_M5) < 120 || iBars(_Symbol, PERIOD_M15) < 120) return;
+   int s[11];
+   s[0] = LxN();  s[1] = LxO();  s[2] = Lx20A(); s[3] = Lx20B(); s[4] = Lx20C(); s[5]  = Lx21();
+   s[6] = Lx22(); s[7] = Lx23(); s[8] = Lx24();  s[9] = Lx25();  s[10] = Lx27();
+   for(int i = 0; i < 11; i++)
+      if(s[i] != 0) { gLxSig[i] = s[i]; gLxT[i] = TimeCurrent(); }
+}
+
+// state of tag i for a trade in direction dir: 0 silent, 1 with, 2 against
+int LxState(int i, int dir)
+{
+   if(i == 11) return LxOpenWindow() ? 1 : 0;
+   double px = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   int s = 0;
+   if(i == 12)      s = (gSessionVwap > 0.0) ? ((px > gSessionVwap) ? 1 : -1) : 0;
+   else if(i == 13) s = (gSessionPoc > 0.0)  ? ((px > gSessionPoc)  ? 1 : -1) : 0;
+   else if(gLxT[i] > 0 && TimeCurrent() - gLxT[i] <= LX_VALID_SEC) s = gLxSig[i];
+   if(s == 0) return 0;
+   return (s == dir) ? 1 : 2;
+}
+
+// all tag states in one number (base 3)
+int LxPack(int dir)
+{
+   if(dir == 0) return -1;
+   int p = 0, m = 1;
+   for(int i = 0; i < LX_N; i++) { p += LxState(i, dir) * m; m *= 3; }
+   return p;
+}
+
+int LxUnpack(int p, int i)
+{
+   for(int k = 0; k < i; k++) p /= 3;
+   return p % 3;
+}
+
+void LxCount(int ix, bool win)
+{
+   if(win) gLxW[ix]++; else gLxL[ix]++;
+   if(gLxW[ix] + gLxL[ix] > 200) { gLxW[ix] = (gLxW[ix] + 1) / 2; gLxL[ix] = (gLxL[ix] + 1) / 2; }
+   if(!InpPersistStateGV) return;
+   GlobalVariableSet(CoreGvKey("LXW" + IntegerToString(ix)), (double)gLxW[ix]);
+   GlobalVariableSet(CoreGvKey("LXL" + IntegerToString(ix)), (double)gLxL[ix]);
+}
+
+void LxLearnAdd(int p, bool win)
+{
+   if(p < 0) return;
+   for(int i = 0; i < LX_N; i++) LxCount(i * 3 + LxUnpack(p, i), win);
+   LxCount(LX_N * 3, win); // all trades = the rate to compare with
+}
+
+void LxLoad()
+{
+   if(!InpPersistStateGV) return;
+   for(int ix = 0; ix < LX_CELLS; ix++)
+   {
+      string kw = CoreGvKey("LXW" + IntegerToString(ix)), kl = CoreGvKey("LXL" + IntegerToString(ix));
+      if(GlobalVariableCheck(kw)) gLxW[ix] = (int)MathRound(GlobalVariableGet(kw));
+      if(GlobalVariableCheck(kl)) gLxL[ix] = (int)MathRound(GlobalVariableGet(kl));
+   }
+}
+
+string LxPct(int ix)
+{
+   int n = gLxW[ix] + gLxL[ix];
+   return (n < 5) ? "-" : DoubleToString(100.0 * gLxW[ix] / n, 0);
+}
+
+// panel: clean-win % of the trades each tag pointed WITH ("-" below 5 trades)
+string LxPanelTxt(int from, int to)
+{
+   string t = "";
+   for(int i = from; i <= to; i++) t += LxName(i) + ":" + LxPct(i * 3 + 1) + " ";
+   return t;
+}
+
+// journal: tags with the trade (+) and against it (-) at entry
+string LxEntryTxt(int p)
+{
+   if(p < 0) return "NONE";
+   string t = "";
+   for(int i = 0; i < LX_N; i++)
+   {
+      int s = LxUnpack(p, i);
+      if(s != 0) t += (t == "" ? "" : " ") + (s == 1 ? "+" : "-") + LxName(i);
+   }
+   return (t == "") ? "NONE" : t;
+}
+
+//+------------------------------------------------------------------+
 //| v18.50 SCALP FAST MODE: tick momentum. A burst inside the last    |
 //| 10 s of at least 0.8 x ATR(M1) (min 0.15 x ATR M15) that holds    |
 //| 2.5 s keeping 60%, with the M5 structure the same way -> scalp    |
@@ -7864,7 +8382,7 @@ void UpdatePanel(bool force = false)
    GetBasketInfo(gScalp.magic, sc);
    GetBasketInfo(gSwing.magic, sw);
 
-   int x = 12, y = 18, w = 445, h = 390;
+   int x = 12, y = 18, w = 445, h = 462; // v18.51: + 4 lines
    CreateRect(gPrefix + "BG", x, y, w, h, C'16,20,28', C'55,80,120');
 
    string advTag = (gSwingFreezeLocked || gScalpFreezeLocked)
@@ -7965,21 +8483,29 @@ void UpdatePanel(bool force = false)
                " | " + (ses > 0 ? "PRIME" : (ses < 0 ? "ASIA" : "NORM")) + (EqgActive() ? " | EQG" : "") +
                " | PPL $" + DoubleToString(gPplBooked, 0) + " | " + ImText(), C'170,210,255', 8); // v18.46 C
 
+   // v18.51 third engine + learning tags
+   CreateLabel(gPrefix + "L16", x + 10, y + 302, FstPanel1(), gFastOn ? C'255,235,120' : clrGray, 8);
+   CreateLabel(gPrefix + "L17", x + 10, y + 320, FstPanel2(), C'255,235,120', 8);
+   CreateLabel(gPrefix + "L18", x + 10, y + 338, "TAGS% ALL:" + LxPct(LX_N * 3) + " | " + LxPanelTxt(0, 6), C'160,230,220', 8);
+   CreateLabel(gPrefix + "L19", x + 10, y + 356, "TAGS% " + LxPanelTxt(7, LX_N - 1), C'160,230,220', 8);
+
    // One-Click Live Control Buttons
-   CreateButton(gPrefix + "BTN_PAUSE", x + 10,  y + 306, 135, 32,
+   CreateButton(gPrefix + "BTN_PAUSE", x + 10,  y + 378, 135, 32,
                 gTradingPaused ? "RESUME ENTRIES" : "PAUSE ENTRIES",
                 gTradingPaused ? C'40,140,70' : C'170,120,25', clrWhite);
-   CreateButton(gPrefix + "BTN_CLOSE", x + 155, y + 306, 135, 32,
+   CreateButton(gPrefix + "BTN_CLOSE", x + 155, y + 378, 135, 32,
                 "CLOSE ALL", C'185,45,45', clrWhite);
-   CreateButton(gPrefix + "BTN_RESET", x + 300, y + 306, 135, 32,
+   CreateButton(gPrefix + "BTN_RESET", x + 300, y + 378, 135, 32,
                 "RESET HALT", gDailyHalted ? C'60,90,170' : C'60,65,80', clrWhite);
    // v18.43 side switch: new trades only on the chosen side (open baskets keep DCA / hedge / lock)
-   CreateButton(gPrefix + "BTN_BUYONLY",  x + 10,  y + 346, 135, 32, (gSideMode > 0)  ? "[ON] BUY ONLY"  : "BUY ONLY",
+   CreateButton(gPrefix + "BTN_BUYONLY",  x + 10,  y + 418, 102, 32, (gSideMode > 0)  ? "[ON] BUY ONLY"  : "BUY ONLY",
                 (gSideMode > 0)  ? C'30,150,80' : C'60,65,80', clrWhite);
-   CreateButton(gPrefix + "BTN_SELLONLY", x + 155, y + 346, 135, 32, (gSideMode < 0)  ? "[ON] SELL ONLY" : "SELL ONLY",
+   CreateButton(gPrefix + "BTN_SELLONLY", x + 118, y + 418, 102, 32, (gSideMode < 0)  ? "[ON] SELL ONLY" : "SELL ONLY",
                 (gSideMode < 0)  ? C'190,60,60' : C'60,65,80', clrWhite);
-   CreateButton(gPrefix + "BTN_BOTH",     x + 300, y + 346, 135, 32, (gSideMode == 0) ? "[ON] BOTH"      : "BOTH",
+   CreateButton(gPrefix + "BTN_BOTH",     x + 226, y + 418, 102, 32, (gSideMode == 0) ? "[ON] BOTH"      : "BOTH",
                 (gSideMode == 0) ? C'60,110,190' : C'60,65,80', clrWhite);
+   CreateButton(gPrefix + "BTN_FAST",     x + 334, y + 418, 101, 32, gFastOn ? "[ON] FAST" : "FAST OFF", // v18.51
+                gFastOn ? C'170,130,20' : C'60,65,80', clrWhite);
 }
 
 
@@ -9208,7 +9734,7 @@ void MxOnTimer(int sec)
 void MxDrawPanel()
 {
    if(!InpShowHUD || (!InpUseNewsFilter && !InpUseMacroBias)) return;
-   int x = 12, y = 414, w = 560, lh = 15; // v18.43: below the taller main HUD (18 + 390 + gap)
+   int x = 12, y = 486, w = 560, lh = 15; // below the main HUD (18 + 462 + gap)
    int lines = 6 + MathMin(gMxUpN, 4) + MathMin(gMxRelN, 3);
    CreateRect(gPrefix + "MX_BG", x, y, w, 14 + lines * lh, C'14,18,26', C'90,70,140');
    int k = 0;
@@ -9286,7 +9812,7 @@ void CtxSave(bool sc, SlotCtx &c)
       c.pcl = gPendingClosePLScalp; c.harvT = gLastHarvestScalpTime;
       c.partDone = gScPartDone; c.partBk = gScPartBooked; c.closeDir = gScCloseDir;
       c.brkLvl = gScalpBrkLevel; c.brkDir = gScalpBrkDir;
-      c.entSes = gScEntSes; c.entReg = gScEntReg; c.entBia = gScEntBia; c.entBol = gScEntBol;
+      c.entSes = gScEntSes; c.entReg = gScEntReg; c.entBia = gScEntBia; c.entBol = gScEntBol; c.entLx = gScEntLx;
       c.hp = gScHp; c.liqDone = gScLiqDone; c.wasLock = gScWasLock; c.rcv = gScRcv;
       c.rideDir = gScRideDir; c.rideOff = gScRideOff;
    }
@@ -9297,7 +9823,7 @@ void CtxSave(bool sc, SlotCtx &c)
       c.pcl = gPendingClosePLSwing; c.harvT = gLastHarvestSwingTime;
       c.partDone = gSwPartDone; c.partBk = gSwPartBooked; c.closeDir = gSwCloseDir;
       c.strong = gSwingStrong; c.peakPx = gSwingPeakPx;
-      c.entSes = gSwEntSes; c.entReg = gSwEntReg; c.entBia = gSwEntBia; c.entBol = gSwEntBol;
+      c.entSes = gSwEntSes; c.entReg = gSwEntReg; c.entBia = gSwEntBia; c.entBol = gSwEntBol; c.entLx = gSwEntLx;
       c.hp = gSwHp; c.liqDone = gSwLiqDone; c.wasLock = gSwWasLock; c.rcv = gSwRcv;
       c.rideDir = gSwRideDir; c.rideOff = gSwRideOff;
    }
@@ -9316,7 +9842,7 @@ void CtxLoad(bool sc, const SlotCtx &c)
       gPendingClosePLScalp = c.pcl; gLastHarvestScalpTime = c.harvT;
       gScPartDone = c.partDone; gScPartBooked = c.partBk; gScCloseDir = c.closeDir;
       gScalpBrkLevel = c.brkLvl; gScalpBrkDir = c.brkDir;
-      gScEntSes = c.entSes; gScEntReg = c.entReg; gScEntBia = c.entBia; gScEntBol = c.entBol;
+      gScEntSes = c.entSes; gScEntReg = c.entReg; gScEntBia = c.entBia; gScEntBol = c.entBol; gScEntLx = c.entLx;
       gScHp = c.hp; gScLiqDone = c.liqDone; gScWasLock = c.wasLock; gScRcv = c.rcv;
       gScRideDir = c.rideDir; gScRideOff = c.rideOff;
    }
@@ -9327,7 +9853,7 @@ void CtxLoad(bool sc, const SlotCtx &c)
       gPendingClosePLSwing = c.pcl; gLastHarvestSwingTime = c.harvT;
       gSwPartDone = c.partDone; gSwPartBooked = c.partBk; gSwCloseDir = c.closeDir;
       gSwingStrong = c.strong; gSwingPeakPx = c.peakPx;
-      gSwEntSes = c.entSes; gSwEntReg = c.entReg; gSwEntBia = c.entBia; gSwEntBol = c.entBol;
+      gSwEntSes = c.entSes; gSwEntReg = c.entReg; gSwEntBia = c.entBia; gSwEntBol = c.entBol; gSwEntLx = c.entLx;
       gSwHp = c.hp; gSwLiqDone = c.liqDone; gSwWasLock = c.wasLock; gSwRcv = c.rcv;
       gSwRideDir = c.rideDir; gSwRideOff = c.rideOff;
    }
@@ -9341,7 +9867,7 @@ void CtxClear(SlotCtx &c, bool sc, int k)
    c.used = false;
    c.frz = false; c.rlPx = 0.0; c.rlDir = 0; c.uwSt = 0; c.pcl = 0.0; c.harvT = 0;
    c.partDone = false; c.partBk = 0.0; c.closeDir = 0; c.brkLvl = 0.0; c.brkDir = 0;
-   c.strong = false; c.peakPx = 0.0; c.entSes = -1; c.entReg = -1; c.entBia = -1; c.entSesStr = 0; c.entBol = -1;
+   c.strong = false; c.peakPx = 0.0; c.entSes = -1; c.entReg = -1; c.entBia = -1; c.entSesStr = 0; c.entBol = -1; c.entLx = -1;
    c.entRoom = 0.0; c.lastTrl = 0.0; c.hp = false; c.liqDone = false; c.wasLock = false; c.rcv = false;
    c.rideDir = 0; c.rideOff = 0; c.pplLastT = 0; c.pplDcaHold = 0;
    InitBasketState(c.st, SlotMagic(sc, k), SlotTag(sc, k), sc);
@@ -9374,6 +9900,8 @@ void SaveSlotFields(bool sc, int k, const SlotCtx &c)
    GlobalVariableSet(SlotKey(sc, k, "RC"), c.rcv ? 1.0 : 0.0);
    GlobalVariableSet(SlotKey(sc, k, "ST"), c.strong ? 1.0 : 0.0);
    GlobalVariableSet(SlotKey(sc, k, "PX"), c.peakPx);
+   GlobalVariableSet(SlotKey(sc, k, "LX"), (double)c.entLx);                     // v18.51
+   GlobalVariableSet(SlotKey(sc, k, "FS"), (double)(FstIx(c.st.entryTag) + 1));  // v18.51: 0 = not a FAST basket
 }
 
 void SaveSlotGV(bool sc, int k)
@@ -9413,6 +9941,9 @@ void LoadSlotFields(bool sc, int k, SlotCtx &c)
    c.rcv      = (SlotGv(sc, k, "RC", 0.0) > 0.5);
    c.strong   = (SlotGv(sc, k, "ST", 0.0) > 0.5);
    c.peakPx   = SlotGv(sc, k, "PX", 0.0);
+   c.entLx    = (int)MathRound(SlotGv(sc, k, "LX", -1.0));
+   int fsS    = (int)MathRound(SlotGv(sc, k, "FS", 0.0)) - 1; // v18.51: a FAST basket stays one
+   if(sc && fsS >= 0) c.st.entryTag = FstTag(fsS);
    c.st.statusText = "RESTORED (PARKED)";
 }
 
@@ -9427,6 +9958,11 @@ void LoadSlotsGV(bool sc)
       BasketInfo b;
       GetBasketInfo(SlotMagic(sc, k), b);
       if(sc) gScPark[k].used = (b.totalCount > 0); else gSwPark[k].used = (b.totalCount > 0);
+      if(sc && b.totalCount > 0 && !FstIs(gScPark[k].st)) // v18.51: no saved state -> the order comment tells
+      {
+         int fsO = FstSetupOf(SlotMagic(true, k));
+         if(fsO >= 0) gScPark[k].st.entryTag = FstTag(fsO);
+      }
       SaveSlotGV(sc, k);
    }
 }
@@ -9509,6 +10045,7 @@ bool SlotParkNow(bool sc, string why)
    {
       if(k == act) continue;
       if(sc ? gScPark[k].used : gSwPark[k].used) continue;
+      if(sc && k == gFsPendSlot) continue; // v18.51: a FAST stop order waits there
       BasketInfo fb;
       GetBasketInfo(SlotMagic(sc, k), fb);
       if(fb.totalCount == 0) nk = k;
@@ -9556,11 +10093,11 @@ string SlotSummary()
    for(int k = 0; k < SLOT_MAX; k++)
    {
       BasketInfo b;
-      if(k != gScAct && gScPark[k].used) { GetBasketInfo(SlotMagic(true, k), b);  nSc++; plSc += b.netPL; }
+      if(k != gScAct && gScPark[k].used && !FstIs(gScPark[k].st)) { GetBasketInfo(SlotMagic(true, k), b);  nSc++; plSc += b.netPL; } // v18.51: FAST has its own line
       if(k != gSwAct && gSwPark[k].used) { GetBasketInfo(SlotMagic(false, k), b); nSw++; plSw += b.netPL; }
    }
    string acc = (InpMaxDDPct > 0.0 && AccDDPct() >= InpMaxDDPct) ? (" | ACC DD " + DoubleToString(AccDDPct(), 0) + "% LOCK") : "";
-   if(nSc + nSw == 0) return acc;
+   if(nSc + nSw == 0) return (gSlotPayBank > 0.0 ? " | BANK $" + DoubleToString(gSlotPayBank, 0) : "") + acc;
    return " | PARKED SC " + IntegerToString(nSc) + " $" + DoubleToString(plSc, 0) +
           " SW " + IntegerToString(nSw) + " $" + DoubleToString(plSw, 0) +
           (gSlotPayBank > 0.0 ? " BANK $" + DoubleToString(gSlotPayBank, 0) : "") + acc;
@@ -9626,6 +10163,7 @@ void SlotPayLosers()
       // v18.47: a fast-recovery trade that is not locked / unwinding is a live trade, not a loser to pay
       bool slotRec = sc ? (gScPark[k].frz || gScPark[k].rlPx > 0.0) : (gSwPark[k].frz || gSwPark[k].rlPx > 0.0);
       if(!slotRec && StringFind(PositionGetString(POSITION_COMMENT), "_FRC_") >= 0) continue;
+      if(!slotRec && sc && FstIs(gScPark[k].st) && !gScPark[k].rcv) continue; // v18.51: a live FAST trade is not a loser yet
       double vol = PositionGetDouble(POSITION_VOLUME);
       double pl  = PositionGetDouble(POSITION_PROFIT) + (InpSwapFreeMode ? 0.0 : PositionGetDouble(POSITION_SWAP));
       if(vol <= 0.0 || pl >= 0.0) continue;
@@ -9805,6 +10343,7 @@ int OnInit()
    if(InpPersistStateGV && GlobalVariableCheck(CoreGvKey("SLOT_BANK"))) gSlotPayBank = GlobalVariableGet(CoreGvKey("SLOT_BANK")); // v18.46: a debt is kept
    if(InpPersistStateGV && GlobalVariableCheck(CoreGvKey("HPS_B"))) gHpSigTimeB = (datetime)GlobalVariableGet(CoreGvKey("HPS_B"));
    if(InpPersistStateGV && GlobalVariableCheck(CoreGvKey("HPS_S"))) gHpSigTimeS = (datetime)GlobalVariableGet(CoreGvKey("HPS_S"));
+   FstInit();   // v18.51 third engine
    LoadHppGV(); // v18.46 A
    LoadPbGV();  // v18.46 B
    ImInit();    // v18.46 C
@@ -9830,6 +10369,7 @@ void OnDeinit(const int reason)
 {
    EventKillTimer();
    if(gDomSubscribed) MarketBookRelease(_Symbol);
+   if(gFsPendSlot >= 0) FstPendDelete(); // v18.51: no FAST stop order without the EA
    SaveCoreStateGV();
    SaveAdvHedgeStateGV();
    ObjectsDeleteAll(0, gPrefix);
@@ -9855,10 +10395,21 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    else if(sparam == gPrefix + "BTN_CLOSE")
    {
       ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
+      FstPendDelete(); gFsDir = 0; gFsWinDir = 0; // v18.51
       CloseBasketSafe(gScalp, "MANUAL CLOSE ALL");
       CloseBasketSafe(gSwing, "MANUAL CLOSE ALL");
       ManageParkedSlots(true, 1);  // v18.45: parked baskets too
       ManageParkedSlots(false, 1);
+      UpdatePanel(true);
+   }
+   else if(sparam == gPrefix + "BTN_FAST") // v18.51: new FAST trades on / off (open ones keep their management)
+   {
+      ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
+      gFastOn = !gFastOn;
+      if(!gFastOn) { FstPendDelete(); gFsDir = 0; gFsWinDir = 0; }
+      gFsTxt = gFastOn ? "READY" : "OFF (button)";
+      FstSaveGV();
+      gStatusText = gFastOn ? "FAST ENGINE ON BY USER" : "FAST ENGINE OFF BY USER";
       UpdatePanel(true);
    }
    else if(sparam == gPrefix + "BTN_BUYONLY" || sparam == gPrefix + "BTN_SELLONLY" || sparam == gPrefix + "BTN_BOTH")
@@ -9981,6 +10532,7 @@ void FastRecoveryEntry()
    {
       if(k == act) continue;
       if(sc ? gScPark[k].used : gSwPark[k].used) continue;
+      if(sc && k == gFsPendSlot) continue; // v18.51: a FAST stop order waits there
       BasketInfo fb;
       GetBasketInfo(SlotMagic(sc, k), fb);
       if(fb.totalCount == 0) nk = k;
@@ -10008,6 +10560,468 @@ void FastRecoveryEntry()
    DrawSignalArrow("FRC", dir, (dir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID));
 }
 
+//+------------------------------------------------------------------+
+//| v18.51 THIRD ENGINE: FAST SCALPER (built in, panel button FAST)   |
+//| The scalp and swing engines are untouched. FAST opens base-lot    |
+//| trades in its own slots (own magic) and closes the whole basket   |
+//| the moment it is in profit after commission and half a spread for |
+//| slippage. No SL, no TP, never closed in loss: a losing FAST trade |
+//| gets the scalp recovery (DCA / hedge / 1:1 lock).                 |
+//| Entries: BURST   tick move in 10 s, held 1.5 s, M5 structure      |
+//|          LEVEL   broker stop order just past an unbroken M5 swing |
+//|                  in the M15 structure direction                   |
+//|          REENTRY after a quick win, M5 structure + tape agree     |
+//| DD guard: one unlocked FAST basket at a time, at most 3 locked    |
+//| ones, no new FAST trade while the account is at Max DD.           |
+//+------------------------------------------------------------------+
+int FstIx(string tag)
+{
+   if(StringFind(tag, "FAST") != 0) return -1;
+   if(StringFind(tag, "LEVEL") > 0) return 1;
+   return (StringFind(tag, "REENTRY") > 0) ? 2 : 0;
+}
+string FstTag(int s)    { return (s == 1) ? "FAST_LEVEL" : ((s == 2) ? "FAST_REENTRY" : "FAST_BURST"); }
+string FstMark(int s)   { return (s == 1) ? "_FSTL_" : ((s == 2) ? "_FSTR_" : "_FSTT_"); } // order comment
+bool   FstIs(const BasketState &st) { return (st.isScalp && FstIx(st.entryTag) >= 0); }
+
+// setup of the FAST trade open under this magic (order comment), -1 = none
+int FstSetupOf(ulong magic)
+{
+   for(int s = 0; s < 3; s++) if(BasketHasTag(magic, FstMark(s))) return s;
+   return -1;
+}
+
+void FstSaveGV()
+{
+   if(!InpPersistStateGV) return;
+   GlobalVariableSet(CoreGvKey("FAST_ON"), gFastOn ? 1.0 : 0.0);
+   for(int s = 0; s < 3; s++)
+   {
+      GlobalVariableSet(CoreGvKey("FSN" + IntegerToString(s)), (double)gFsN[s]);
+      GlobalVariableSet(CoreGvKey("FSQ" + IntegerToString(s)), (double)gFsQ[s]);
+   }
+   GlobalVariableSet(CoreGvKey("FSH"), gFsHold);
+   GlobalVariableSet(CoreGvKey("FSS"), gFsSpr);
+   GlobalVariableSet(CoreGvKey("FSO"), (double)gFsOpens);
+   GlobalVariableSet(CoreGvKey("FSP"), gFsBooked);
+}
+
+double FstGv(string k, double def)
+{
+   string key = CoreGvKey(k);
+   return (InpPersistStateGV && GlobalVariableCheck(key)) ? GlobalVariableGet(key) : def;
+}
+
+void FstInit()
+{
+   gFastOn = (FstGv("FAST_ON", 1.0) > 0.5); // default ON
+   for(int s = 0; s < 3; s++)
+   {
+      gFsN[s] = (int)MathRound(FstGv("FSN" + IntegerToString(s), 0.0));
+      gFsQ[s] = (int)MathRound(FstGv("FSQ" + IntegerToString(s), 0.0));
+   }
+   gFsHold   = FstGv("FSH", 0.0);
+   gFsSpr    = FstGv("FSS", 0.0);
+   gFsOpens  = (int)MathRound(FstGv("FSO", 0.0));
+   gFsBooked = FstGv("FSP", 0.0);
+   ArrayInitialize(gFsLog, 0);
+   gFsDir = 0; gFbCand = 0; gFsWinDir = 0; gFsLv = 0.0; gFsLvDir = 0; gFsLvDone = 0.0;
+   gFsPendSlot = -1; gFsPendDir = 0;
+   gFsTxt = "READY";
+}
+
+// open FAST baskets: live = not hedged / locked / unwinding
+void FstCount(int &live, int &locked, double &pl)
+{
+   live = 0; locked = 0; pl = 0.0;
+   for(int k = 0; k < SLOT_MAX; k++)
+   {
+      if(k == gScAct || !gScPark[k].used || !FstIs(gScPark[k].st)) continue;
+      BasketInfo b;
+      GetBasketInfo(SlotMagic(true, k), b);
+      if(b.totalCount == 0) continue;
+      pl += b.netPL;
+      if(gScPark[k].frz || gScPark[k].rlPx > 0.0 || (b.buyLots > 0.0 && b.sellLots > 0.0)) locked++;
+      else live++;
+   }
+}
+
+// removes every waiting FAST stop order
+void FstPendDelete()
+{
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = OrderGetTicket(i);
+      if(tk == 0 || OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
+      bool sc = false;
+      if(MagicSlot((ulong)OrderGetInteger(ORDER_MAGIC), sc) < 0 || !sc) continue;
+      if(StringFind(OrderGetString(ORDER_COMMENT), "_FST") >= 0) trade.OrderDelete(tk);
+   }
+   gFsPendSlot = -1;
+   gFsPendDir  = 0;
+}
+
+// a free slot from the top, so it never meets the slots the scalp engine parks into (lowest first)
+int FstFreeSlot()
+{
+   for(int k = SLOT_MAX - 1; k >= 0; k--)
+   {
+      if(k == gScAct || k == gFsPendSlot || gScPark[k].used) continue;
+      BasketInfo b;
+      GetBasketInfo(SlotMagic(true, k), b);
+      if(b.totalCount == 0) return k;
+   }
+   return -1;
+}
+
+// a FAST trade is open in slot k: it gets the parked-basket management from now on
+void FstOpened(int k, int d, int setup, double lots)
+{
+   CtxClear(gScPark[k], true, k);
+   gScPark[k].used             = true;
+   gScPark[k].entLx            = LxPack(d); // learning tags for the journal
+   gScPark[k].st.lastEntryTime = TimeCurrent();
+   gScPark[k].st.entryTag      = FstTag(setup);
+   gScPark[k].st.statusText    = FstTag(setup);
+   SaveSlotGV(true, k);
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK), bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   gFsSpr += (ask - bid) * MoneyPerPriceUnit(lots);
+   gFsOpens++;
+   gFsLogH = (gFsLogH + 1) % FS_LOG;
+   gFsLog[gFsLogH] = TimeCurrent();
+   gFsDir = 0;
+   FstSaveGV();
+   gStatusText = FstTag(setup) + (d > 0 ? " BUY " : " SELL ") + DoubleToString(lots, 2) + "L";
+   Print("[", SlotTag(true, k), "] ", gStatusText);
+   DrawSignalArrow(FstTag(setup), d, (d > 0) ? ask : bid);
+}
+
+// filled stop orders (also after a restart): take the trade over. Runs even while FAST is off.
+void FstAdopt()
+{
+   if(gFsPendSlot < 0 && TimeCurrent() == gFsScanT) return; // once a second without a waiting order
+   gFsScanT = TimeCurrent();
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      ulong mg = (ulong)PositionGetInteger(POSITION_MAGIC);
+      bool  sc = false;
+      int   k  = MagicSlot(mg, sc);
+      if(k < 0 || !sc || k == gScAct || gScPark[k].used) continue;
+      if(k != gFsPendSlot && StringFind(PositionGetString(POSITION_COMMENT), "_FST") < 0) continue;
+      int    d  = ((int)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? 1 : -1;
+      double v  = GetMagicOpenLots(mg);
+      int    s  = FstSetupOf(mg);
+      gFsLvDone = gFsPendLv; // one trade per level
+      FstPendDelete();       // the rest of a split stop order
+      gBasketCacheValid = false;
+      FstOpened(k, d, (s >= 0) ? s : 1, v);
+      return;
+   }
+   if(gFsPendSlot >= 0) return;
+   for(int i = OrdersTotal() - 1; i >= 0; i--) // a stop order nobody waits for (failed delete)
+   {
+      ulong tk = OrderGetTicket(i);
+      if(tk == 0 || OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
+      bool sc = false;
+      if(MagicSlot((ulong)OrderGetInteger(ORDER_MAGIC), sc) >= 0 && sc &&
+         StringFind(OrderGetString(ORDER_COMMENT), "_FST") >= 0) { FstPendDelete(); return; }
+   }
+}
+
+// $ the basket must show before it is closed: exit commission (as large as the entry one) and half a
+// spread, so the booked result is a real profit
+double FstTarget(ulong magic, const BasketInfo &b)
+{
+   double comm = 0.0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != magic) continue;
+      comm += MathAbs(GetPositionEntryCommission((ulong)PositionGetInteger(POSITION_IDENTIFIER)));
+   }
+   return MathMax(0.10, comm + FS_CUSHION * SlipCushionUsd(b.buyLots + b.sellLots));
+}
+
+// in profit -> close the whole basket at once
+bool FstQuickClose(BasketState &st, const BasketInfo &b)
+{
+   double pend = gPendingClosePLScalp; // booked by a close that is not finished yet
+   if(b.netPL + pend <= 0.0) return false;
+   if(MathAbs(pend) < 0.000001 && b.netPL < FstTarget(st.magic, b)) return false;
+   if(!IsTerminalTradeAllowed()) return false;
+   if(GetBasketRelockPrice(st) > 0.0) RlkPendDelete(st.magic);
+   CloseBasketSafe(st, "FAST QUICK PROFIT");
+   return true;
+}
+
+// statistics + the re-entry flag; called from CloseBasketSafe before the recovery flags are cleared
+void FstOnClose(const BasketState &st, string reason, double pl, int dir, datetime openT)
+{
+   int s = FstIx(st.entryTag);
+   if(s < 0) return;
+   double hold  = (openT > 0) ? (double)(TimeCurrent() - openT) : 0.0;
+   bool   clean = (pl > 0.0 && !gScRcv && !gScWasLock);
+   gFsN[s]++;
+   if(clean && hold <= FS_QUICK_SEC) gFsQ[s]++;
+   gFsHold   += hold;
+   gFsBooked += pl;
+   if(clean && dir != 0 && StringFind(reason, "FAST") == 0) { gFsWinDir = dir; gFsWinT = TimeCurrent(); }
+   FstSaveGV();
+}
+
+// new M1 candle: nearest M5 swing price has not traded through, in the M15 structure direction
+void FstLevels()
+{
+   gFsLv = 0.0; gFsLvDir = 0;
+   gFsAtr5 = CalcFastAtr(PERIOD_M5, 14);
+   int d = StructDirC(PERIOD_M15);
+   if(d == 0) return;
+   double p[];
+   int    ix[];
+   int n = SmcSwings(PERIOD_M5, 60, d > 0, p, ix, 6);
+   for(int s = 0; s < n; s++)
+   {
+      int e = (d > 0) ? iHighest(_Symbol, PERIOD_M5, MODE_HIGH, ix[s], 0) : iLowest(_Symbol, PERIOD_M5, MODE_LOW, ix[s], 0);
+      if(e < 0) continue;
+      bool whole = (d > 0) ? (iHigh(_Symbol, PERIOD_M5, e) < p[s]) : (iLow(_Symbol, PERIOD_M5, e) > p[s]);
+      if(whole && (gFsLv <= 0.0 || ((d > 0) ? (p[s] < gFsLv) : (p[s] > gFsLv)))) gFsLv = p[s];
+   }
+   if(gFsLv > 0.0) gFsLvDir = d;
+}
+
+// tape direction: 1 buyers, -1 sellers, 0 even or too few ticks
+int FstTape()
+{
+   if(gTickCount < 20) return 0;
+   return (gTapeBuyPct >= FS_TAPE) ? 1 : ((gTapeBuyPct <= 100.0 - FS_TAPE) ? -1 : 0);
+}
+
+void FstSignal(int setup, int d, bool pullback)
+{
+   int other = (gFsDir != 0) ? gFsDir : gFsPendDir;
+   if(other != 0 && other != d) // two signals against each other: the tape decides, even tape = the burst
+   {
+      int t = FstTape();
+      if((t != 0) ? (t != d) : (setup != 0)) return;
+   }
+   if(gFsDir == d && !gFsPb) return;
+   gFsDir = d; gFsSetup = setup; gFsPb = pullback;
+   gFsMs  = gShkMs[gShkHead]; gFsSprMs = 0;
+   gFsPx  = (d > 0) ? gShkAsk[gShkHead] : gShkBid[gShkHead];
+}
+
+// tick burst, faster than TICK_MOM: 0.5 x ATR(M1) in 10 s (x 0.8 in London / New York), held 1.5 s
+void FstBurst()
+{
+   if(gShkCnt < 3) return;
+   long   ms  = gShkMs[gShkHead];
+   double bid = gShkBid[gShkHead], ask = gShkAsk[gShkHead];
+   if(bid <= 0.0 || ask <= 0.0) return;
+   if(gFbCand != 0)
+   {
+      double p = (gFbCand > 0) ? bid : ask;
+      if((gFbCand > 0 && p > gFbPeak) || (gFbCand < 0 && p < gFbPeak)) gFbPeak = p;
+      double full = MathAbs(gFbPeak - gFbPx0);
+      double kept = (gFbCand > 0) ? p - gFbPx0 : gFbPx0 - p;
+      if(full <= 0.0 || kept < TM_KEEP_FRAC * full) { gFbCand = 0; gFbMs = ms; return; } // faded
+      if(ms - gFbCandMs < FS_HOLD_MS) return;
+      int d = gFbCand;
+      gFbCand = 0;
+      gFbMs   = ms;
+      if(StructDirC(PERIOD_M5) == d) FstSignal(0, d, false);
+      return;
+   }
+   if(gShkDir != 0) return; // a news shock has its own signal
+   double a1 = gShkAtr1, a15 = GetAtrM15();
+   if(a1 <= 0.0 || a15 <= 0.0) return;
+   double thr = MathMax(FS_ATR_M1 * a1, FS_MIN_ATR15 * a15) * ((LrnSesIdx() > 0) ? FS_SES_FAC : 1.0);
+   thr = MathMax(thr, gSpdNorm); // a move smaller than the spread is noise
+   double lo = bid, hi = ask;
+   int nn = 0;
+   for(int j = 0; j < gShkCnt; j++)
+   {
+      int ix = (gShkHead - j + SHK_BUF) % SHK_BUF;
+      if(ms - gShkMs[ix] > TM_WIN_MS || gShkMs[ix] <= gFbMs) break;
+      if(gShkBid[ix] < lo) lo = gShkBid[ix];
+      if(gShkAsk[ix] > hi) hi = gShkAsk[ix];
+      nn++;
+   }
+   if(nn < 3) return;
+   double upMv = bid - lo, dnMv = hi - ask;
+   if(upMv >= thr && upMv >= dnMv) { gFbCand = 1;  gFbPx0 = lo; gFbPeak = bid; gFbCandMs = ms; }
+   else if(dnMv >= thr)            { gFbCand = -1; gFbPx0 = hi; gFbPeak = ask; gFbCandMs = ms; }
+}
+
+bool FstAllowed()
+{
+   string why = "";
+   if(!gFastOn)                                              why = "OFF (button)";
+   else if(!ScalpOn())                                       why = "OFF: SWING ONLY MODE";
+   else if(!gIsHedgingAccount)                               why = "OFF: NEEDS A HEDGING ACCOUNT";
+   else if(gTradingPaused)                                   why = "PAUSED";
+   else if(!IsTradeExecutionAllowed())                       why = "TRADING NOT ALLOWED / HALT";
+   else if(gDayProfitLocked)                                 why = "DAY PROFIT LOCK";
+   else if(FriEntryBlock())                                  why = "FRIDAY GUARD";
+   else if(!IsSpreadAcceptable())                            why = "SPREAD LIMIT";
+   else if(InpMaxDDPct > 0.0 && AccDDPct() >= InpMaxDDPct)   why = "WAIT: DD " + DoubleToString(AccDDPct(), 0) + "% >= MAX " + DoubleToString(InpMaxDDPct, 0) + "%";
+   if(why == "") return true;
+   gFsTxt = why;
+   return false;
+}
+
+double FstLot() { return FloorLotToStep(ScaleLot(CalcBaseLot(true), SesLotMult() * EqgLotMult())); }
+
+// one broker stop order just past the level; checked again after each M5 candle
+void FstLevelOrder()
+{
+   if(gFsPendSlot >= 0)
+   {
+      bool gone = true;
+      for(int i = OrdersTotal() - 1; i >= 0 && gone; i--)
+      {
+         ulong tk = OrderGetTicket(i);
+         if(tk > 0 && OrderGetString(ORDER_SYMBOL) == _Symbol && (ulong)OrderGetInteger(ORDER_MAGIC) == SlotMagic(true, gFsPendSlot)) gone = false;
+      }
+      if(gone && TimeCurrent() - gFsPendT < 5) return; // just filled: FstAdopt takes the trade over
+      if(gone || TimeCurrent() - gFsPendT >= FS_PEND_SEC || gMxBlock || gFsLvDir != gFsPendDir || !SideAllowed(gFsPendDir) || !BiasAllows(gFsPendDir))
+         FstPendDelete();
+      return;
+   }
+   int d = gFsLvDir;
+   if(d == 0 || gFsLv <= 0.0 || gFsAtr5 <= 0.0 || gFsDir != 0 || gMxBlock) return; // no resting order into news
+   if(MathAbs(gFsLv - gFsLvDone) < _Point * 0.5 || TimeCurrent() - gFsFailT < FS_FAIL_SEC) return;
+   if(!SideAllowed(d) || !BiasAllows(d)) return;
+   if((SymbolInfoInteger(_Symbol, SYMBOL_ORDER_MODE) & SYMBOL_ORDER_STOP) == 0) return;
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK), bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double px  = (d > 0) ? gFsLv + FS_LVL_BUF * gFsAtr5 + (ask - bid) : gFsLv - FS_LVL_BUF * gFsAtr5; // a buy stop fills on the ask
+   double ts  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(ts > 0.0) px = MathRound(px / ts) * ts;
+   px = NormalizeDouble(px, _Digits);
+   double minD = (double)(SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) + 1) * _Point;
+   double dist = (d > 0) ? px - ask : bid - px;
+   if(dist < minD || dist > FS_LVL_NEAR * gFsAtr5) return;
+   double lot = FstLot();
+   if(lot <= 0.0 || !HasEnoughMargin((d > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, lot * 2.0)) { gFsTxt = "LOT / MARGIN"; return; }
+   int k = FstFreeSlot();
+   if(k < 0 || !CanAddExposure(SlotMagic(true, k), lot)) return;
+   long em = SymbolInfoInteger(_Symbol, SYMBOL_EXPIRATION_MODE);
+   bool sp = ((em & SYMBOL_EXPIRATION_SPECIFIED) != 0); // the broker drops it itself if the EA goes offline
+   ENUM_ORDER_TYPE_TIME tt = sp ? ORDER_TIME_SPECIFIED : (((em & SYMBOL_EXPIRATION_GTC) != 0) ? ORDER_TIME_GTC : ORDER_TIME_DAY);
+   datetime expT = sp ? TimeCurrent() + FS_PEND_SEC + 300 : 0;
+   trade.SetExpertMagicNumber(SlotMagic(true, k));
+   SetAutoFilling(_Symbol);
+   string cmt = SlotTag(true, k) + FstMark(1) + (d > 0 ? "B" : "S");
+   double stepLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP), maxOrd = MaxOrdLot(), placed = 0.0;
+   if(stepLot <= 0.0) stepLot = 0.01;
+   for(int part = 0; part < 20 && lot - placed >= stepLot * 0.5; part++)
+   {
+      double chunk = NormalizeLot(MathMin(lot - placed, maxOrd), true);
+      if(chunk <= 0.0) break;
+      bool ok = (d > 0) ? trade.BuyStop(chunk, px, _Symbol, 0.0, 0.0, tt, expT, cmt)
+                        : trade.SellStop(chunk, px, _Symbol, 0.0, 0.0, tt, expT, cmt);
+      uint rc = trade.ResultRetcode();
+      if(!ok || (rc != TRADE_RETCODE_PLACED && rc != TRADE_RETCODE_DONE))
+      {
+         if(!sp || (em & SYMBOL_EXPIRATION_GTC) == 0) break;
+         sp = false; tt = ORDER_TIME_GTC; expT = 0; // broker refused the expiry time: without it
+         continue;
+      }
+      placed += chunk;
+   }
+   if(placed <= 0.0) { gFsFailT = TimeCurrent(); return; }
+   gFsPendSlot = k; gFsPendDir = d; gFsPendT = TimeCurrent(); gFsPendLv = gFsLv;
+}
+
+// the waiting signal goes to market: pullback first (re-entry), then at most 5 s for a wide spread
+void FstSend()
+{
+   int d = gFsDir;
+   if(d == 0) return;
+   long ms = gShkMs[gShkHead], age = ms - gFsMs;
+   if(age < 0 || age > FS_SIG_MS || !SideAllowed(d) || !BiasAllows(d)) { gFsDir = 0; return; }
+   if(gFsSetup == 2 && StructDirC(PERIOD_M5) != d) { gFsDir = 0; return; }
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK), bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   if(ask <= 0.0 || bid <= 0.0) return;
+   if(gFsPb && age < FS_PB_MS && gShkAtr1 > 0.0)
+   {
+      double back = (d > 0) ? gFsPx - ask : bid - gFsPx;
+      if(back < FS_PB_ATR * gShkAtr1) { gFsTxt = "RE-ENTRY: PULLBACK WAIT"; return; }
+   }
+   gFsPb = false;
+   if(gSpdNorm > 0.0 && ask - bid > FS_SPR_X * gSpdNorm)
+   {
+      if(gFsSprMs == 0) gFsSprMs = ms;
+      if(ms - gFsSprMs < FS_SPR_MS) { gFsTxt = "WIDE SPREAD: 5 s"; return; }
+   }
+   if(TimeCurrent() - gFsFailT < FS_FAIL_SEC) return;
+   double lot = FstLot();
+   if(lot <= 0.0 || !HasEnoughMargin((d > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, lot * 2.0)) { gFsTxt = "LOT / MARGIN"; gFsDir = 0; return; }
+   FstPendDelete(); // one FAST trade at a time
+   int k = FstFreeSlot();
+   if(k < 0 || !CanAddExposure(SlotMagic(true, k), lot)) { gFsTxt = "NO FREE SLOT / LOT LIMIT"; gFsDir = 0; return; }
+   trade.SetExpertMagicNumber(SlotMagic(true, k));
+   SetAutoFilling(_Symbol);
+   double got = SendSplitMarket(d, lot, SlotTag(true, k) + FstMark(gFsSetup) + (d > 0 ? "B" : "S"));
+   gBasketCacheValid = false;
+   if(got <= 0.0) { gFsFailT = TimeCurrent(); gFsTxt = "ORDER FAILED: RETRY"; return; }
+   FstOpened(k, d, gFsSetup, got);
+}
+
+// every tick
+void FstRun()
+{
+   FstAdopt();
+   FstBurst();
+   if(!FstAllowed()) { gFsDir = 0; if(gFsPendSlot >= 0) FstPendDelete(); return; }
+   int    live = 0, locked = 0;
+   double pl = 0.0;
+   FstCount(live, locked, pl);
+   if(live > 0 || locked >= FS_MAX_LOCKED)
+   {
+      gFsDir = 0;
+      if(gFsPendSlot >= 0) FstPendDelete();
+      gFsTxt = (live > 0) ? "TRADE OPEN" : IntegerToString(locked) + " LOCKED: WAIT";
+      return;
+   }
+   if(gFsWinDir != 0)
+   {
+      if(TimeCurrent() - gFsWinT > FS_RE_SEC) gFsWinDir = 0;
+      else if(gFsDir == 0 && StructDirC(PERIOD_M5) == gFsWinDir && FstTape() == gFsWinDir)
+      { FstSignal(2, gFsWinDir, true); gFsWinDir = 0; }
+   }
+   gFsTxt = (gFsPendSlot >= 0) ? ((gFsPendDir > 0) ? "BUY STOP WAITING" : "SELL STOP WAITING") : "READY";
+   FstLevelOrder();
+   FstSend();
+}
+
+int FstPerHour()
+{
+   int n = 0;
+   for(int i = 0; i < FS_LOG; i++) if(gFsLog[i] > 0 && TimeCurrent() - gFsLog[i] < 3600) n++;
+   return n;
+}
+
+// panel: state / statistics (both under 63 characters)
+string FstPanel1()
+{
+   int    live = 0, locked = 0;
+   double pl = 0.0;
+   FstCount(live, locked, pl);
+   return "FAST [" + IntegerToString(live) + "]: P/L $" + DoubleToString(pl, 2) +
+          (locked > 0 ? " lock " + IntegerToString(locked) : "") + " | " + gFsTxt;
+}
+string FstPct(int s) { return (gFsN[s] < 5) ? "-" : DoubleToString(100.0 * gFsQ[s] / gFsN[s], 0); }
+string FstPanel2()
+{
+   int n = gFsN[0] + gFsN[1] + gFsN[2];
+   return "FAST " + IntegerToString(FstPerHour()) + "/h | quick% B" + FstPct(0) + " L" + FstPct(1) + " R" + FstPct(2) +
+          " | hold " + (n > 0 ? DoubleToString(gFsHold / n, 0) + "s" : "-") +
+          " | spr $" + (gFsOpens > 0 ? DoubleToString(gFsSpr / gFsOpens, (gFsSpr / gFsOpens >= 10.0) ? 0 : 2) : "-") + " | $" + DoubleToString(gFsBooked, 0);
+}
+
 void OnTick()
 {
    gBasketCacheValid = false;
@@ -10027,6 +11041,8 @@ void OnTick()
       SmcScanAll();         // v18.42 SMC setup pack
       VolStepUpdate();      // v18.48 DCA step in spikes / crypto weekend (v18.50: every minute)
       BolUpdate();          // v18.50 Bollinger state every minute
+      LxUpdate();           // v18.51 learning tags
+      FstLevels();          // v18.51 FAST engine: next M5 level
    }
    UpdateTrendStruct();   // v18.49 H1 / H4 / big-trend structure (once per H1 candle)
    NcConfirmUpdate();     // v18.49 data surprise confirmed by price
@@ -10070,6 +11086,8 @@ void OnTick()
    ImUpdate();      // v18.46 C: intermarket vote
    SqzUpdate();     // v18.48 squeeze breakout (new M15 bar)
    FastRecoveryEntry(); // v18.47: extra trend trade while a basket is locked (profit pays the losers)
+
+   FstRun();            // v18.51 third engine
 
    // 2) Hunt New Entries
    ExecuteScalpEntry();
