@@ -1,8 +1,9 @@
-; V.1.1 Dual Quant (DualQuant_V1_1.mq5) - BTCUSD - FINAL Aggressive: the 11 main inputs only, everything else is built in
-; Load on a BTCUSD chart. Base lot 10, high probability fixed lot 5 (+ up to 5 extra legs); new trades never stop (hedged/locked baskets are parked) - watch manually
+; V.1.1 Dual Quant (DualQuant_V1_1.mq5) - BTCUSD - FINAL Aggressive: the 12 main inputs only, everything else is built in
+; Load on a BTCUSD chart. Base lot 10, FAST fixed lot 10 (max 20 FAST trades open), high probability fixed lot 5 (+ up to 5 extra legs); new trades never stop (hedged/locked baskets are parked) - watch manually
 InpTradeMode=0
 InpScalpBaseLot=10.0
 InpSwingBaseLot=10.0
+InpFastLot=10.0
 InpProfitRetracePct=35.0
 InpMartiMaxMult=2.0
 InpDcaStepUsd=200.0
