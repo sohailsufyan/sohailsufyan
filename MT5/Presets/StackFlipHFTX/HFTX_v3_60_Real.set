@@ -1,0 +1,3 @@
+; StackFlip HFT X v3.60 - real (small lot, DD on)
+InpLotSize=0.01
+InpMaxDailyDDPct=25.0
