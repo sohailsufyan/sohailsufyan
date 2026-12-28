@@ -488,6 +488,47 @@ Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Source ne win rate nah
 
 **Status (18j):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
 
+### 18k. MODULE 32 – Weekly Lateral Box Breakout Swing (20-MA + MACD trail)
+Source: Financial Wisdom ("The Only Swing Trading Strategy You Need | Weekly Breakout Strategy").
+Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Mool roop se stocks ki strategy. Prompt me win rate nahi diya.
+
+1. **Timeframe + trend filter:** `InpBoxTimeframe` default W1 (D1 / H4 bhi). Sirf BUY (`InpAllowShorts = false`; SELL optional).
+   - Breakout candle `Close > MA(20)` aur MACD (12, 26, 9) `MACD Line > Signal Line`.
+   - Optional `InpRequireMultiYearHigh` (OFF; stocks ke liye): close `InpHighLookbackBars` 520 weekly bars (10 saal) ke high ke upar.
+2. **Box:** breakout se theek pehle kam se kam `InpMinBoxBars` 6 candles range me; height `<= InpMaxBoxHeightPct` 20%.
+3. **Breakout candle (sab zaroori):**
+   - Close `BoxHigh` se kam se kam `InpMinBreakoutPct` (1–3%) upar.
+   - `(Close - Low) / (High - Low) >= InpMinClosePos` (0.50).
+   - `Volume >= InpBreakoutVolMult` (1.2) x SMA(Volume, 20).
+   - `BreakoutScore >= 65` (breakout %, close high ke kitne paas, volume) aur `RiskScore >= 60` (SL jitna tight, score utna zyada).
+4. **Entry (agle bar pe, breakout close pe nahi):**
+   - Buy Stop `BreakoutClose + InpEntryBufferPts`.
+   - Naya week `BreakoutClose` ke upar gap se khule aur risk `<= InpMaxSLPct` ho → market entry (`InpAllowGapEntry = true`).
+   - Cancel: `InpPendingExpiryBars` 1 bar me trigger na ho, ya price `BoxMid` ke neeche jaye.
+5. **SL:** `BoxLow + InpSLBoxPosRatio (0.40–0.50) * (BoxHigh - BoxLow)`. SL distance `> InpMaxSLPct` → trade skip
+   (stocks 20%, FX / Gold 2–5%).
+6. **Exit:** fixed TP nahi. W1 `MACD Line` signal ke neeche close pe cross → band. Optional: +1R / +2R pe break-even,
+   ya weekly close 20-MA ke neeche → band.
+7. **Lot:** `InpRiskPercent` 1–2% ÷ SL distance.
+8. **Visuals:** shaded box, 20-MA, Buy Stop line, SL line, panel: `BoxBars`, `SL%`, `BreakoutScore`, `RiskScore`, MACD trail status.
+
+**Claude ki tippani:**
+- **Gold / FX pe box aur SL cap ka takraav:** SL box ke 45% pe, isliye 20% ka box ~10–12% SL deta hai, jo 2–5% cap se skip hoga.
+  Breakout 1% upar ho to 5% cap ke liye box zyada se zyada ~7.9%, 2% cap ke liye ~1.9%. Gold / FX pe
+  `InpMaxBoxHeightPct` aur `InpMinBreakoutPct` dono chhote karne honge (ya ATR se naapna).
+- **MACD MT5 aur TradingView me alag:** MT5 ke built-in `iMACD` ki signal line SMA hai, TradingView ki EMA. Dono me same
+  signal chahiye to EA me signal line EMA se khud nikalni hogi. Entry aur exit dono isi pe hain.
+- **Bahut kam trade:** W1 pe ek symbol pe saal me shayad gine-chune hi signal (andaza). Ek symbol ka test 30 trade tak nahi pahunchega;
+  kai symbols, ya D1 / H4 pe bhi test karna.
+- **Lamba hold:** hafto–mahino ka swap aur weekend gap ka risk (gap me SL slip ho sakta hai). Volume CFD me sirf tick volume.
+
+**Banate waqt tay karna (prompt me khula hai):**
+- `BreakoutScore` / `RiskScore` ka exact formula aur weights nahi diye. Pehle version me OFF rakh ke sirf seedhe rules test karein?
+- Kaunse symbols (Gold / BTC / stocks CFD) aur kaunsa timeframe?
+- Range wali values ke exact default: `InpMinBreakoutPct`, `InpSLBoxPosRatio`, `InpRiskPercent`, `InpMaxSLPct`; `InpEntryBufferPts` diya hi nahi.
+
+**Status (18k):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
 ## 19. DD recovery ideas (user ne bheje) – alag EA, alag chart
 1. **First-and-Last order offset:** poore basket ke profit ka wait nahi. Sabse naya trade achhe profit me aaye to
    usko aur sabse zyada loss wale trade (ka hissa) ek saath net profit (jaise +$50 / +$100) pe close karo.
