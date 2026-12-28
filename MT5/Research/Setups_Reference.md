@@ -290,6 +290,47 @@ Rule 2 lagega: pehle Strategy Tester me alag se test, kamzor nikle to SMCTrendHe
 
 **Status (18a–18e):** ✅ user ke kehne pe SMCTrendHedgeEA v1.12 me jod diye (tags 1C, SESS, ORB, CCT, LQB, SBO), har ek ka ON/OFF input, recovery hedge ke saath. Rule 2: jo tag loss de use OFF karna. 18a–18d ke alag EA bhi repo me hain (SL/TP wale).
 
+### 18f. MODULE 28 – Pure Price-Action AMD Range Reclaim (Accumulation → Manipulation → Distribution)
+Source: Discount Trader ("The Accumulation, Manipulation & Distribution Strategy").
+Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Long + Short dono, koi bhi timeframe / instrument.
+Entry signal me koi lagging indicator nahi (ATR sirf range / tolerance / buffer naapne ke liye).
+
+1. **Accumulation (range box):**
+   - Pichhle `InpAccLookback` bars (default 20–40) ka sideways box: `AccHigh`, `AccLow`.
+   - Height compressed: `AccHigh - AccLow <= InpMaxRangeATR * ATR(14)` (ya tight channel).
+   - `InpMinTouches` (2+) milte-julte highs `AccHigh` ke paas (BSL) aur/ya 2+ lows `AccLow` ke paas (SSL),
+     tolerance `InpTouchTolATR * ATR(14)`.
+   - Box lock, `BSL = AccHigh`, `SSL = AccLow`. **Box ke andar koi entry nahi.**
+2. **Manipulation (sweep):**
+   - **Bullish:** price `AccLow` ke neeche kam se kam `InpMinSweepPts` / `InpMinSweepATR * ATR(14)` jaye;
+     sabse neecha low = `ManipLow`.
+   - **Bearish:** price `AccHigh` ke upar utna hi jaye; sabse uncha high = `ManipHigh`.
+   - Sweep candle range ke bahar close ho aur rejection / reclaim na ho → us candle pe entry nahi.
+   - **Invalid (asli breakout):** `InpMaxSweepBars` (8–12) se zyada bars bahar rahe, ya box height ke
+     `InpMaxSweepDepthRatio` (1.0–1.5x) se zyada door jaye bina reclaim ke.
+3. **Entry (reclaim → distribution):**
+   - **BUY:** sweep pichhle `InpMaxSweepBars` ke andar + confirmed bullish candle wapas `AccLow` ke **upar close**.
+   - **SELL:** sweep pichhle `InpMaxSweepBars` ke andar + confirmed bearish candle wapas `AccHigh` ke **neeche close**.
+   - Optional strong body: `body >= InpMinBodyRatio * candle range`.
+   - Entry candle close pe, ya optional limit retest (`AccLow` / `AccHigh`).
+   - **Ek box = zyada se zyada 1 trade.**
+4. **SL:** Long `ManipLow - InpSLBufferPts`, Short `ManipHigh + InpSLBufferPts` (spread / ATR buffer).
+5. **TP (mode select):**
+   - **A `RR_FIXED` (default):** `InpTargetRR` 3.0–4.5 (chart example ~3.27R–4.6R).
+   - **B `RANGE_EXPANSION`:** Long `AccHigh + height * InpDistMult`, Short `AccLow - height * InpDistMult`;
+     optional TP1 50% partial + break-even jab price opposite boundary pe pahunche.
+6. **Lot:** `InpRiskPercent` (default 1.0% equity / balance) ÷ SL distance; min / max lot limit + spread filter.
+7. **Visuals (MQL5 + Pine):** shaded Accumulation box, dashed liquidity line, sweep zone marker, Entry/SL/TP boxes,
+   phase label (`ACCUMULATION` / `MANIPULATION` / `DISTRIBUTION`).
+
+**Banate waqt tay karna (prompt me khula hai):**
+- Touches: "aur/ya" likha hai – dono side 2+ chahiye, ya sirf sweep wali side?
+- Range default wali values (lookback, sweep bars, depth ratio, RR) ke exact default; `InpMaxRangeATR`,
+  `InpTouchTolATR`, `InpMinSweep*`, `InpMinBodyRatio`, `InpDistMult`, `InpSLBufferPts` ke default prompt me nahi hain.
+- Sweep candle khud hi wapas andar close kare to usi pe entry? (Prompt sirf bahar close wali candle ko mana karta hai.)
+
+**Status (18f):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
 ## 19. DD recovery ideas (user ne bheje) – alag EA, alag chart
 1. **First-and-Last order offset:** poore basket ke profit ka wait nahi. Sabse naya trade achhe profit me aaye to
    usko aur sabse zyada loss wale trade (ka hissa) ek saath net profit (jaise +$50 / +$100) pe close karo.
