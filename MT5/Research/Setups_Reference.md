@@ -675,6 +675,53 @@ Banana hai: MT5 EA (tick / intrabar delta proxy) + TradingView (Pine Script v6, 
 
 **Status (18n):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
 
+### 18o. MODULE 36 – LRL vs HRL Liquidity Trap (Near POI vs Extreme POI router)
+Source: Brad Goh / The Trading Geek ("STEAL This EASY Liquidity TRAP Trading Strategy").
+Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Prompt me win rate nahi diya.
+
+1. **3 timeframe:**
+   - **HTF** (`InpHTF`, H1 / H4): direction – HH/HL + bullish BOS, ya LH/LL + bearish BOS.
+   - **MTF** (`InpMTF`: M15 intraday, M5 scalp, H4 swing): POI aur LRL / HRL **sirf yahin** (LTF pe kabhi nahi – noise).
+   - **LTF** (`InpLTF`: M15 → M5, M5 → M1): sirf entry confirmation.
+2. **Do POI (MTF BOS ke baad):**
+   - **Extreme POI** = push ka origin supply / demand (external swing pe); toota to trend badla.
+   - **Near POI** = push leg ke beech chhote pause ka sabse paas wala zone.
+3. **Router (asli naya hissa) – MTF pullback kaisa hai:**
+
+| | LRL (low resistance) | HRL (high resistance) |
+|---|---|---|
+| Pullback ki shuruaat | Tez V-shaped sweep **nahi** | Inducement + tez V-shaped sweep + MTF internal market shift |
+| Shape | Dheere, saaf trendline / channel, `>= 2` kamzor internal swings (peeche stop loss jama) | Strong momentum; sweep ka origin = `HRL_OriginZone` |
+| Trade zone | **Near POI** | Near POI **skip**, sirf **Extreme POI** |
+| TP | Full external MTF swing | `HRL_OriginZone` (optional: 75% wahan + BE, 25% external swing tak) |
+
+   - Optional `InpAllowHRLCounterTrend` (OFF): HRL sweep + shift ke baad Extreme POI tak counter-trend trade.
+4. **LTF entry (chune hue POI ke tap ke baad, dono zaroori):** (a) LTF liquidity sweep POI ke andar / thoda paar,
+   (b) LTF market shift (MSS / CHoCH) ka **close**. Blind limit nahi.
+   - `AGGRESSIVE_SHIFT_CLOSE`: shift candle close pe market.
+   - `CONSERVATIVE_ORIGIN_RETEST`: shift ke origin LTF zone ka retest.
+5. **SL / risk:** SL LTF sweep high / low ke paar (ya Extreme POI ke paar + `InpSLBufferPts`). Set-and-forget: sirf SL, TP ya structure
+   invalidation. `InpRiskPercent` 1.0%, `InpMinRR` 2.0.
+6. **Visuals:** dono POI boxes (active wala highlight), LRL trendline `$$$`, `HRL_OriginZone` box, LTF `SWEEP` + `MSS`,
+   HUD (`HTF Bias`, `MTF Regime`, `Active POI`, `Target Mode`).
+
+**Claude ki tippani:**
+- **Router hi asli edge hai, isliye use hi test karna:** same entry teen tarah chalao – hamesha Near, hamesha Extreme, aur router.
+  Router dono se achha na ho to ye module sirf complexity hai.
+- **Teesri haalat nahi batayi:** pullback na saaf LRL ho na saaf HRL (jaise sirf 1 swing, ya sweep bina market shift). Sujhaav: skip.
+- **"V-shaped" aur "kamzor swing" number me nahi diye.** Code ko chahiye, jaise sweep ke baad N bars me X * ATR(14) ka ulta move.
+  Inhi numbers pe LRL / HRL ka nateeja tikega, isliye overfit ka khatra yahin hai.
+- **Set-and-forget aur 75% partial + break-even aapas me takraate hain.** Ek default chunna hoga.
+- **Purana hissa:** HTF bias, sweep, MSS, OB / POI SMCTrendHedgeEA me pehle se hain (section 1–4). Naya sirf Near / Extreme + LRL / HRL router hai.
+
+**Banate waqt tay karna (prompt me khula hai):**
+- LRL me Near POI pe SL lage to usi leg me Extreme POI pe doosri trade allowed? (Sujhaav: OFF default, ek leg = ek trade.)
+- Regime kab lock ho? (Sujhaav: Near POI ke tap pe, sirf closed MTF candles se – repaint nahi.)
+- RR gate HRL me `HRL_OriginZone` tak naapna (external swing tak nahi). SL default: LTF sweep ya Extreme POI?
+- Kaunsa TF set default: H4 / M15 / M5, ya H1 / M5 / M1?
+
+**Status (18o):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
 ## 19. DD recovery ideas (user ne bheje) – alag EA, alag chart
 1. **First-and-Last order offset:** poore basket ke profit ka wait nahi. Sabse naya trade achhe profit me aaye to
    usko aur sabse zyada loss wale trade (ka hissa) ek saath net profit (jaise +$50 / +$100) pe close karo.
