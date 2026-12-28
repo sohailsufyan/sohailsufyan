@@ -629,6 +629,52 @@ Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Prompt me win rate / b
 
 **Status (18m):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
 
+### 18n. MODULE 35 – 3 Order-Flow Tricks (Delta Absorption + Volume-Void FVG + CVD Divergence)
+Source: Fabervaale ENG ("3 Order-flow Trading Tricks Exposed!").
+Banana hai: MT5 EA (tick / intrabar delta proxy) + TradingView (Pine Script v6, intrabar / CVD proxy). Win rate nahi diya.
+
+1. **Delta / CVD engine:** har bar ka buy volume, sell volume, `Delta = Buy - Sell`, total volume, aur session pe reset hone wala CVD.
+   - MT5: `CopyTicks` se bid/ask uptick–downtick. Ticks na milein to fallback
+     `Delta = TickVol * ((2*Close - High - Low) / max(High - Low, Point))`.
+   - Pine: `request.security_lower_tf` (1m / 1s), fallback bar ka rang.
+   - `AvgVol = SMA(TotalVol, 20)`, `AvgAbsDelta = SMA(|Delta|, 20)`.
+2. **Trick 1 – Range absorption + pre-breakout:**
+   - **Bullish absorption (`RangeLow`):** `Delta <= -InpAbsDeltaMult * AvgAbsDelta`, `TotalVol >= InpVolSpikeMult` (1.8) x AvgVol,
+     phir bhi `RangeLow` ke neeche close **nahi**. Bearish: `RangeHigh` pe mirror.
+   - **Trigger:** uske baad surge bar `TotalVol >= InpBreakVolMult * AvgVol` aur `Delta >= InpAggDeltaMult * AvgAbsDelta` →
+     breakout se pehle BUY (SELL mirror).
+3. **Trick 2 – Volume Void:** impulse swing A–B pe Fixed-Range Volume Profile (`InpVPBins` 80), 70% Value Area ke **andar** sabse kam
+   volume wala bin = `VoidPrice`. `VoidPrice ± InpVoidTolPts` pe tap + trade direction me close / delta shift → entry.
+4. **Trick 3 – CVD vs price divergence** (pivot 3 / 3):
+   - **Mode A (reversal):** support pe price Equal / Higher Low par CVD Lower Low → agli bullish / positive-delta bar pe BUY.
+     Resistance pe price Equal / Lower High par CVD Higher High → SELL.
+   - **Mode B (trend continuation):** Trick 1 / 3A ke baad trend me pullback bar: delta strong negative par price naya lower low na banaye →
+     turant BUY (SELL mirror).
+5. **SL / TP:** SL absorption extreme (`AbsorptionLow - InpSLBufferPts` / `AbsorptionHigh + ...`) ya void shelf ke peeche.
+   TP opposite range / HVN, ya `InpTargetRR` 2.0R. Optional 50% close 1R pe + break-even. Risk 1.0%, spread filter,
+   ek absorption zone = ek entry.
+6. **Visuals:** CVD sub-window, `ABSORPTION` arrows, Volume Void line, HUD (`BarDelta`, `SessionCVD`, `Absorption State`, `Void Level`).
+
+**Claude ki tippani:**
+- **Gold / forex CFD pe asli order flow nahi milta.** Broker sirf quote ticks deta hai, asli buy / sell trades nahi. Tick direction se bana
+  delta sirf andaza hai aur har broker pe alag hoga. Strategy poori tarah delta pe khadi hai, isliye ye sabse bada risk hai.
+- **Fallback formula absorption nahi pakad sakta:** ye delta candle ke close se banata hai. Range low se rejection (close upar) pe fallback
+  delta **positive** aata hai, jabki rule heavy **negative** maangta hai. Misaal: low 99.8, high 101, close 100.7 → +0.5 x volume.
+  CVD divergence bhi phir price ka hi hisaab ban jata hai. Sujhaav: ticks na hon to Trick 1 aur 3 **OFF**, fallback nahi.
+- **BTC sabse sahi jagah:** Binance klines me asli taker buy volume hota hai, usse asli delta banta hai. TradingView pe bhi BINANCE:BTCUSDT.
+  MT5 Strategy Tester me `WebRequest` nahi chalta, isliye test ke liye data pehle file me lana hoga. Gold ke liye asli data COMEX futures (GC) ka hai.
+- **Partial ke baad asli RR:** 2R target + 50% 1R pe = poori jeet 1.5R, TP1 ke baad break-even 0.5R.
+- **Trick 2** ka volume profile 18j (Module 31) wala engine hi hai; dobara likhne ki zarurat nahi.
+
+**Banate waqt tay karna (prompt me khula hai):**
+- Pehle kis pe: BTC (asli delta) ya Gold (proxy)? Sujhaav: BTC.
+- Teeno tricks alag strategy (apna tag + ON/OFF), ya milke? Sujhaav: alag tag, taaki win / loss alag dikhe.
+- Range kaise pakdein (18f wala accumulation box use kar sakte hain)?
+- Trick 2 ki direction: void pe trade impulse A–B ki direction me hi? (Sujhaav: haan.)
+- Default nahi diye: `InpAbsDeltaMult`, `InpBreakVolMult`, `InpAggDeltaMult`, `InpVoidTolPts`, `InpSLBufferPts`, CVD session reset ka time.
+
+**Status (18n):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
 ## 19. DD recovery ideas (user ne bheje) – alag EA, alag chart
 1. **First-and-Last order offset:** poore basket ke profit ka wait nahi. Sabse naya trade achhe profit me aaye to
    usko aur sabse zyada loss wale trade (ka hissa) ek saath net profit (jaise +$50 / +$100) pe close karo.
