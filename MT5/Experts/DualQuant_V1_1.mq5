@@ -28,6 +28,8 @@
 //|           waits for exhaustion (M5 wick / RSI / flow), staged    |
 //|           2-step unlock of the 1:1 lock, setup learning saved    |
 //|   v18.33: Scalp BRK_BOOM: level -> breakout -> sustain -> boom   |
+//|           candle -> entry on 50% pullback; failed breakout never |
+//|           gets DCA (hedge only); M1 pullback only in trend       |
 //|   v18.34: Strong swing runner: loose 3xATR trail, 50% giveback   |
 //|   v18.35: Smart martingale DCA + trend-only profit exits         |
 //|   v18.36: trail peak survives restart, marti x on DCA status     |
@@ -68,7 +70,8 @@
 //|           HP signal since the basket opened is against it, then   |
 //|           hedge; an HP signal its way turns DCA back on.          |
 //|           Faster unlock: step 1 on an M5 turn (M1 too when HMM is |
-//|           TREND), step 2 on M5                                    |
+//|           TREND), step 2 on M5 (was M15); a fresh HP signal the   |
+//|           other way banks the whole winning side at once.         |
 //|           HP probability: each closed HP trade (win = profit with |
 //|           no DCA/hedge/lock) updates a learned chance per engine  |
 //|           and trend/range; after 10 HP trades the HP lot follows  |
@@ -140,10 +143,12 @@
 //|           at this % of balance -> no new FAST trade, a losing FAST |
 //|           basket locks 1:1. FAST uses at most 20 of the 30 slots,  |
 //|           so the scalp engine always has room. 13 main inputs.     |
-//|           (was M15); a fresh HP signal the other way banks the    |
-//|           whole winning side at once.                             |
-//|           candle -> entry on 50% pullback; failed breakout never |
-//|           gets DCA (hedge only); M1 pullback only in trend       |
+//|   v18.54: 4 more learning tags: price above / below EMA50 and     |
+//|           EMA200 on H1 and H4 (no vote, no block, no new input).  |
+//|           Panel fix: MT5 shows 63 characters per label, the rest  |
+//|           of a longer line (ACC DD LOCK, Status, Room, macro) was |
+//|           cut; it is drawn in a second label now. Another symbol  |
+//|           on the same chart starts with its own learning counts.  |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
 //|   2. Exact Math-Based Hedge Sizing (No Blind Martingale)         |
 //|   3. Anti-Whipsaw Structure Hedge + Choppy Zone Auto-Expansion   |
@@ -694,12 +699,16 @@ long     gTmCandMs = 0, gTmSigMs = 0;
 double   gTmPx0 = 0.0, gTmPeak = 0.0, gTmSigPx0 = 0.0, gTmSigPeak = 0.0;
 datetime gTmT = 0;
 // v18.51 LEARNING TAGS (no vote, no block, no lot change)
-#define LX_N 14                       // N O 20A 20B 20C 21 22 23 24 25 27 26 VWAP POC
-#define LX_CELLS 43                   // 14 tags x silent / with / against + all trades
+#define LX_N 18                       // N O 20A 20B 20C 21 22 23 24 25 27 26 VWAP POC, v18.54: EMA50 H1 / H4, EMA200 H1 / H4
+#define LX_EMA 14                     // first EMA tag
+#define LX_ALL 42                     // cell "all trades" (stays where v18.51 - v18.53 saved it)
+#define LX_CELLS 55                   // 18 tags x silent / with / against + all trades
 const int    LX_VALID_SEC  = 900;     // a tag's signal counts for 15 min
 int      gLxSig[LX_N];                // last signal direction
 datetime gLxT[LX_N];
 int      gLxW[LX_CELLS], gLxL[LX_CELLS];
+double   gLxEma[4];                   // v18.54: EMA50 H1, EMA50 H4, EMA200 H1, EMA200 H4 (0 = history too short)
+datetime gLxEmaBar[4];
 int      gScEntLx = -1, gSwEntLx = -1; // tag states at entry (packed), -1 = no snapshot
 // v18.51 THIRD ENGINE: FAST SCALPER (built in)
 #define FS_LOG 120
@@ -851,6 +860,7 @@ datetime    gLastM5BarTime      = 0;
 datetime    gLastUiUpdate       = 0;
 string      gStatusText         = "Initializing v18.24...";
 string      gPrefix             = "UQ1823_";
+int         gPanRight           = 0;    // v18.54: right edge of the longest panel line
 int         gArrowCounter       = 0;
 
 //--- v18.27 Order Flow state ---
@@ -1026,6 +1036,8 @@ void   LxLoad();                                               // v18.51
 string LxEntryTxt(int p);                                      // v18.51
 string LxPanelTxt(int from, int to);                           // v18.51
 string LxPct(int ix);                                          // v18.51
+int    LxCell(int i, int st);                                  // v18.54
+string LxEmaTxt();                                             // v18.54
 int    FstIx(string tag);                                      // v18.51 third engine
 string FstTag(int s);                                          // v18.51
 bool   FstIs(const BasketState &st);                           // v18.51
@@ -2139,6 +2151,7 @@ void LoadCoreStateGV()
    LxLoad();
    for(int bl = 0; bl < 6; bl++)
    {
+      gBolLW[bl] = 0; gBolLL[bl] = 0; // v18.54: no counts of another symbol
       if(GlobalVariableCheck(CoreGvKey("BOLW" + IntegerToString(bl)))) gBolLW[bl] = (int)MathRound(GlobalVariableGet(CoreGvKey("BOLW" + IntegerToString(bl))));
       if(GlobalVariableCheck(CoreGvKey("BOLL" + IntegerToString(bl)))) gBolLL[bl] = (int)MathRound(GlobalVariableGet(CoreGvKey("BOLL" + IntegerToString(bl))));
    }
@@ -7081,8 +7094,8 @@ string BolWinTxt(int st)
 
 //+------------------------------------------------------------------+
 //| v18.51 LEARNING TAGS: the price-action / scalping strategies the  |
-//| user sent, plus VWAP and POC. LEARNING ONLY: no vote, no block,   |
-//| no lot change. At entry the EA notes for every tag whether it     |
+//| user sent, plus VWAP, POC, EMA50 / 200. LEARNING ONLY: no vote,   |
+//| no block, no lot change. At entry the EA notes for every tag if it|
 //| pointed WITH the trade, AGAINST it, or was silent; when the       |
 //| basket closes the tag gets a win (closed in profit with no DCA,   |
 //| hedge or lock) or a loss. Closed candles only.                    |
@@ -7102,8 +7115,15 @@ string LxName(int i)
    if(i == 10) return "27";    // triple MACD histogram
    if(i == 11) return "26";    // London / New York open window (not a direction)
    if(i == 12) return "VWAP";  // price on the trade's side of the session VWAP
-   return "POC";               // price on the trade's side of the session POC
+   if(i == 13) return "POC";   // price on the trade's side of the session POC
+   if(i == 14) return "E50H1"; // v18.54: price on the trade's side of EMA50 / EMA200, closed H1 / H4 candles
+   if(i == 15) return "E50H4";
+   if(i == 16) return "E200H1";
+   return "E200H4";
 }
+
+// statistics cell of tag i, state st (0 silent, 1 with, 2 against); cell 42 = all trades
+int LxCell(int i, int st) { return i * 3 + st + ((i >= LX_EMA) ? 1 : 0); }
 
 double LxSma(ENUM_TIMEFRAMES tf, int n, int shift)
 {
@@ -7420,9 +7440,36 @@ bool LxOpenWindow()
    return ((m >= ldn && m < ldn + 120) || (m >= ny && m < ny + 120));
 }
 
+// v18.54: EMA of n closed candles, 5 x n candles long (3 x n is the least: the start value has faded by then)
+double LxEmaCalc(ENUM_TIMEFRAMES tf, int n)
+{
+   int have = iBars(_Symbol, tf) - 2; // CopyClose returns -1 when more is asked than exists
+   if(have < n * 3) return 0.0;
+   double cl[];
+   int got = CopyClose(_Symbol, tf, 1, MathMin(have, n * 5), cl); // oldest first
+   if(got < n * 3) return 0.0;
+   double k = 2.0 / (n + 1.0), e = cl[0];
+   for(int i = 1; i < got; i++) e = cl[i] * k + e * (1.0 - k);
+   return e;
+}
+
+// new H1 / H4 candle -> new value; without enough history it tries again every minute
+void LxEmaUpdate()
+{
+   for(int j = 0; j < 4; j++)
+   {
+      ENUM_TIMEFRAMES tf = (j % 2 == 0) ? PERIOD_H1 : PERIOD_H4;
+      datetime t = iTime(_Symbol, tf, 0);
+      if(t <= 0 || (t == gLxEmaBar[j] && gLxEma[j] > 0.0)) continue;
+      gLxEma[j]    = LxEmaCalc(tf, (j < 2) ? 50 : 200);
+      gLxEmaBar[j] = t;
+   }
+}
+
 // once per closed M1 candle
 void LxUpdate()
 {
+   LxEmaUpdate(); // v18.54
    if(iBars(_Symbol, PERIOD_M1) < 200 || iBars(_Symbol, PERIOD_M5) < 120 || iBars(_Symbol, PERIOD_M15) < 120) return;
    int s[11];
    s[0] = LxN();  s[1] = LxO();  s[2] = Lx20A(); s[3] = Lx20B(); s[4] = Lx20C(); s[5]  = Lx21();
@@ -7439,12 +7486,13 @@ int LxState(int i, int dir)
    int s = 0;
    if(i == 12)      s = (gSessionVwap > 0.0) ? ((px > gSessionVwap) ? 1 : -1) : 0;
    else if(i == 13) s = (gSessionPoc > 0.0)  ? ((px > gSessionPoc)  ? 1 : -1) : 0;
+   else if(i >= LX_EMA) s = (gLxEma[i - LX_EMA] > 0.0) ? ((px > gLxEma[i - LX_EMA]) ? 1 : -1) : 0; // v18.54
    else if(gLxT[i] > 0 && TimeCurrent() - gLxT[i] <= LX_VALID_SEC) s = gLxSig[i];
    if(s == 0) return 0;
    return (s == dir) ? 1 : 2;
 }
 
-// all tag states in one number (base 3)
+// all tag states in one number (base 3; 3^18 = 387 million fits an int, 19 tags is the most)
 int LxPack(int dir)
 {
    if(dir == 0) return -1;
@@ -7471,13 +7519,19 @@ void LxCount(int ix, bool win)
 void LxLearnAdd(int p, bool win)
 {
    if(p < 0) return;
-   for(int i = 0; i < LX_N; i++) LxCount(i * 3 + LxUnpack(p, i), win);
-   LxCount(LX_N * 3, win); // all trades = the rate to compare with
+   for(int i = 0; i < LX_N; i++) LxCount(LxCell(i, LxUnpack(p, i)), win);
+   LxCount(LX_ALL, win); // all trades = the rate to compare with
 }
 
 void LxLoad()
 {
+   ArrayInitialize(gLxEma, 0.0);  // v18.54: the chart symbol may have changed
+   ArrayInitialize(gLxEmaBar, 0);
+   ArrayInitialize(gLxSig, 0);
+   ArrayInitialize(gLxT, 0);
    if(!InpPersistStateGV) return;
+   ArrayInitialize(gLxW, 0);      // v18.54: no counts of another symbol
+   ArrayInitialize(gLxL, 0);
    for(int ix = 0; ix < LX_CELLS; ix++)
    {
       string kw = CoreGvKey("LXW" + IntegerToString(ix)), kl = CoreGvKey("LXL" + IntegerToString(ix));
@@ -7496,7 +7550,17 @@ string LxPct(int ix)
 string LxPanelTxt(int from, int to)
 {
    string t = "";
-   for(int i = from; i <= to; i++) t += LxName(i) + ":" + LxPct(i * 3 + 1) + " ";
+   for(int i = from; i <= to; i++) t += LxName(i) + ":" + LxPct(LxCell(i, 1)) + " ";
+   return t;
+}
+
+// v18.54 panel: the EMA tags, ^ = price above, v = below, ? = history too short
+string LxEmaTxt()
+{
+   string t = "";
+   double px = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   for(int j = 0; j < 4; j++)
+      t += LxName(LX_EMA + j) + ((gLxEma[j] <= 0.0) ? "?" : ((px > gLxEma[j]) ? "^" : "v")) + ":" + LxPct(LxCell(LX_EMA + j, 1)) + " ";
    return t;
 }
 
@@ -8375,7 +8439,22 @@ void CreateRect(string name, int x, int y, int w, int h, color bg, color border)
    ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
 }
 
-void CreateLabel(string name, int x, int y, string text, color clr, int fontSize = 8)
+// v18.54: pixels per character (Consolas = every character the same width)
+double LblCharW(int fontSize)
+{
+   static double cw[33];
+   int f = MathMax(1, MathMin(32, fontSize));
+   if(cw[f] <= 0.0)
+   {
+      uint tw = 0, th = 0;
+      string probe = "00000000000000000000000000000000000000000000000000";
+      if(TextSetFont("Consolas", -10 * f, FW_NORMAL) && TextGetSize(probe, tw, th) && tw > 0) cw[f] = (double)tw / 50.0;
+      else return 0.75 * f; // not measured yet: try again next time
+   }
+   return cw[f];
+}
+
+void PutLabel(string name, int x, int y, string text, color clr, int fontSize)
 {
    if(ObjectFind(0, name) < 0) ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0);
    ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
@@ -8385,6 +8464,17 @@ void CreateLabel(string name, int x, int y, string text, color clr, int fontSize
    ObjectSetInteger(0, name, OBJPROP_FONTSIZE, fontSize);
    ObjectSetString(0,  name, OBJPROP_FONT, "Consolas");
    ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+}
+
+// v18.54: MT5 keeps 63 characters per label; the rest of a longer text goes into a second label beside it
+void CreateLabel(string name, int x, int y, string text, color clr, int fontSize = 8)
+{
+   double cw = LblCharW(fontSize);
+   int    n  = StringLen(text);
+   gPanRight = MathMax(gPanRight, x + (int)MathCeil(cw * MathMin(n, 126)) + 8);
+   PutLabel(name, x, y, StringSubstr(text, 0, 63), clr, fontSize);
+   if(n > 63) PutLabel(name + "~", x + (int)MathRound(cw * 63.0), y, StringSubstr(text, 63, 63), clr, fontSize);
+   else if(ObjectFind(0, name + "~") >= 0) ObjectDelete(0, name + "~");
 }
 
 void CreateButton(string name, int x, int y, int w, int h, string text, color bg, color txtClr)
@@ -8402,6 +8492,9 @@ void CreateButton(string name, int x, int y, int w, int h, string text, color bg
    ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
 }
 
+// panel width in steps of 40 px, so it does not twitch with every digit
+int PanSteps(int need, int least) { return (need <= least) ? least : least + 40 * (int)MathCeil((need - least) / 40.0); }
+
 void UpdatePanel(bool force = false)
 {
    if(!InpShowHUD) return;
@@ -8412,8 +8505,10 @@ void UpdatePanel(bool force = false)
    GetBasketInfo(gScalp.magic, sc);
    GetBasketInfo(gSwing.magic, sw);
 
-   int x = 12, y = 18, w = 445, h = 462; // v18.51: + 4 lines
-   CreateRect(gPrefix + "BG", x, y, w, h, C'16,20,28', C'55,80,120');
+   int x = 12, y = 18, w = 445, h = 480; // v18.51: + 4 lines, v18.54: + 1 line
+   static int panW = 445;                // v18.54: as wide as the longest line was a second ago
+   CreateRect(gPrefix + "BG", x, y, panW, h, C'16,20,28', C'55,80,120');
+   gPanRight = x + w;
 
    string advTag = (gSwingFreezeLocked || gScalpFreezeLocked)
                    ? " | [1:1 LOCKED]"
@@ -8516,25 +8611,28 @@ void UpdatePanel(bool force = false)
    // v18.51 third engine + learning tags
    CreateLabel(gPrefix + "L16", x + 10, y + 302, FstPanel1(), gFastOn ? C'255,235,120' : clrGray, 8);
    CreateLabel(gPrefix + "L17", x + 10, y + 320, FstPanel2(), C'255,235,120', 8);
-   CreateLabel(gPrefix + "L18", x + 10, y + 338, "TAG% ALL:" + LxPct(LX_N * 3) + " " + LxPanelTxt(0, 6), C'160,230,220', 8);
-   CreateLabel(gPrefix + "L19", x + 10, y + 356, "TAG% " + LxPanelTxt(7, LX_N - 1), C'160,230,220', 8);
+   CreateLabel(gPrefix + "L18", x + 10, y + 338, "TAG% ALL:" + LxPct(LX_ALL) + " " + LxPanelTxt(0, 6), C'160,230,220', 8);
+   CreateLabel(gPrefix + "L19", x + 10, y + 356, "TAG% " + LxPanelTxt(7, LX_EMA - 1), C'160,230,220', 8);
+   CreateLabel(gPrefix + "L20", x + 10, y + 374, "TAG% " + LxEmaTxt(), C'160,230,220', 8); // v18.54
+   panW = PanSteps(gPanRight - x, w);
+   ObjectSetInteger(0, gPrefix + "BG", OBJPROP_XSIZE, panW);
 
    // One-Click Live Control Buttons
-   CreateButton(gPrefix + "BTN_PAUSE", x + 10,  y + 378, 135, 32,
+   CreateButton(gPrefix + "BTN_PAUSE", x + 10,  y + 396, 135, 32,
                 gTradingPaused ? "RESUME ENTRIES" : "PAUSE ENTRIES",
                 gTradingPaused ? C'40,140,70' : C'170,120,25', clrWhite);
-   CreateButton(gPrefix + "BTN_CLOSE", x + 155, y + 378, 135, 32,
+   CreateButton(gPrefix + "BTN_CLOSE", x + 155, y + 396, 135, 32,
                 "CLOSE ALL", C'185,45,45', clrWhite);
-   CreateButton(gPrefix + "BTN_RESET", x + 300, y + 378, 135, 32,
+   CreateButton(gPrefix + "BTN_RESET", x + 300, y + 396, 135, 32,
                 "RESET HALT", gDailyHalted ? C'60,90,170' : C'60,65,80', clrWhite);
    // v18.43 side switch: new trades only on the chosen side (open baskets keep DCA / hedge / lock)
-   CreateButton(gPrefix + "BTN_BUYONLY",  x + 10,  y + 418, 102, 32, (gSideMode > 0)  ? "[ON] BUY ONLY"  : "BUY ONLY",
+   CreateButton(gPrefix + "BTN_BUYONLY",  x + 10,  y + 436, 102, 32, (gSideMode > 0)  ? "[ON] BUY ONLY"  : "BUY ONLY",
                 (gSideMode > 0)  ? C'30,150,80' : C'60,65,80', clrWhite);
-   CreateButton(gPrefix + "BTN_SELLONLY", x + 118, y + 418, 102, 32, (gSideMode < 0)  ? "[ON] SELL ONLY" : "SELL ONLY",
+   CreateButton(gPrefix + "BTN_SELLONLY", x + 118, y + 436, 102, 32, (gSideMode < 0)  ? "[ON] SELL ONLY" : "SELL ONLY",
                 (gSideMode < 0)  ? C'190,60,60' : C'60,65,80', clrWhite);
-   CreateButton(gPrefix + "BTN_BOTH",     x + 226, y + 418, 102, 32, (gSideMode == 0) ? "[ON] BOTH"      : "BOTH",
+   CreateButton(gPrefix + "BTN_BOTH",     x + 226, y + 436, 102, 32, (gSideMode == 0) ? "[ON] BOTH"      : "BOTH",
                 (gSideMode == 0) ? C'60,110,190' : C'60,65,80', clrWhite);
-   CreateButton(gPrefix + "BTN_FAST",     x + 334, y + 418, 101, 32, gFastOn ? "[ON] FAST" : "FAST OFF", // v18.51
+   CreateButton(gPrefix + "BTN_FAST",     x + 334, y + 436, 101, 32, gFastOn ? "[ON] FAST" : "FAST OFF", // v18.51
                 gFastOn ? C'170,130,20' : C'60,65,80', clrWhite);
 }
 
@@ -9764,13 +9862,14 @@ void MxOnTimer(int sec)
 void MxDrawPanel()
 {
    if(!InpShowHUD || (!InpUseNewsFilter && !InpUseMacroBias)) return;
-   int x = 12, y = 486, w = 560, lh = 15; // below the main HUD (18 + 462 + gap)
+   int x = 12, y = 504, w = 560, lh = 15; // below the main HUD (18 + 480 + gap)
    int lines = 6 + MathMin(gMxUpN, 4) + MathMin(gMxRelN, 3);
    CreateRect(gPrefix + "MX_BG", x, y, w, 14 + lines * lh, C'14,18,26', C'90,70,140');
    int k = 0;
    string pre = gPrefix + "MX_L";
    // delete old line labels so shorter lists do not leave stale text
-   for(int i = 0; i < 30; i++) ObjectDelete(0, pre + IntegerToString(i));
+   for(int i = 0; i < 30; i++) { ObjectDelete(0, pre + IntegerToString(i)); ObjectDelete(0, pre + IntegerToString(i) + "~"); }
+   gPanRight = x + w; // v18.54
 
    string sym = gIsGold ? "GOLD" : (gIsCrypto ? "BTC" : _Symbol);
    string biasTxt = (gMxSymBias > 0.15) ? "BUY side" : ((gMxSymBias < -0.15) ? "SELL side" : "neutral");
@@ -9807,6 +9906,7 @@ void MxDrawPanel()
       CreateLabel(pre + IntegerToString(k), x + 16, y + 6 + k * lh, MxIst(gMxRelT[i]) + "  " + gMxRelS[i], c, 8); k++;
    }
    ObjectSetInteger(0, gPrefix + "MX_BG", OBJPROP_YSIZE, 14 + k * lh);
+   ObjectSetInteger(0, gPrefix + "MX_BG", OBJPROP_XSIZE, PanSteps(gPanRight - x, w)); // v18.54
 }
 
 //+------------------------------------------------------------------+
