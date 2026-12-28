@@ -1,12 +1,13 @@
 //+------------------------------------------------------------------+
 //| GoldBreakoutFibEA.mq5                                            |
-//| Swing breakout EA for XAUUSD, H1 entries, H4 trend.              |
+//| Swing breakout EA, H1 entries, H4 trend. Runs on any symbol and  |
+//| any chart timeframe. Tested best on XAUUSD, see the guide.       |
 //| Fibonacci sets the stop, the target and the chart levels.        |
 //|                                                                  |
 //| RULES (closed candles only, no repaint):                         |
 //|  1. Trend : last closed H4 close above EMA50 and EMA50 rising    |
 //|             = BUY only. Mirror = SELL only. Otherwise no trade.  |
-//|  2. Swing : H1 pivot with InpPivot bars on each side.            |
+//|  2. Swing : H1 pivot with 3 bars on each side.                   |
 //|  3. Break : the FIRST H1 close beyond the latest pivot (BOS).    |
 //|  4. Leg   : for a BUY, L = lowest low since that pivot and       |
 //|             H = high of the breakout candle. The leg must be at  |
@@ -27,56 +28,53 @@
 //| it lost money on unseen data. See GoldBreakoutFibEA_Guide.md.    |
 //+------------------------------------------------------------------+
 #property copyright "GoldBreakoutFibEA"
-#property version   "1.00"
+#property version   "1.10"
 #property description "H1 swing breakout with H4 trend, Fibonacci SL (0.786) and TP (2.618). Test on demo first."
 
 #include <Trade/Trade.mqh>
 
+enum ENUM_BF_MODE
+  {
+   BF_NORMAL=0,     // Normal trading
+   BF_CLOSE_STOP=1, // Close this EA's trade and stop
+   BF_RESET_DD=2    // Trade, and restart the drawdown count
+  };
+enum ENUM_BF_SIDE
+  {
+   BF_BOTH=0,       // BUY and SELL
+   BF_BUY=1,        // Only BUY
+   BF_SELL=2        // Only SELL
+  };
+
 input group "=== General ==="
-input long            InpMagic          = 281226;     // Magic number
-input string          InpComment        = "BreakoutFib"; // Order comment
-input ENUM_TIMEFRAMES InpTF             = PERIOD_H1;  // Entry timeframe
-input ENUM_TIMEFRAMES InpTrendTF        = PERIOD_H4;  // Trend timeframe
-input bool            InpAllowBuy       = true;       // Allow BUY
-input bool            InpAllowSell      = true;       // Allow SELL
+input long         InpMagic        = 281226;    // Magic number
+input ENUM_BF_MODE InpMode         = BF_NORMAL; // EA mode
+input ENUM_BF_SIDE InpSide         = BF_BOTH;   // Trade direction
 
-input group "=== Breakout ==="
-input int             InpTrendEMA       = 50;         // Trend EMA period
-input int             InpPivot          = 3;          // Pivot: bars on each side
-input double          InpMinLegATR      = 3.0;        // Min breakout leg (x ATR)
-input double          InpMinClosePos    = 0.60;       // Breakout close position in candle (0-1)
-
-input group "=== Fibonacci SL / TP ==="
-input double          InpFibSL          = 0.786;      // SL retracement level of the leg
-input double          InpSLBufferATR    = 0.15;       // Extra SL buffer (x ATR)
-input double          InpFibTP          = 2.618;      // TP extension level (from leg start)
-input double          InpMinRR          = 1.0;        // Skip if reward / risk is below this
-input double          InpBreakEvenR     = 0.0;        // Move SL to entry at this R (0 = off)
-input int             InpMaxHoldBars    = 240;        // Close after this many bars (0 = off)
+input group "=== Strategy ==="
+input double       InpMinLegATR    = 3.0;       // Min breakout leg (x ATR)
+input double       InpFibSL        = 0.786;     // Fibonacci SL level (0-1)
+input double       InpFibTP        = 2.618;     // Fibonacci TP extension (above 1)
 
 input group "=== Risk ==="
-input double          InpRiskPercent    = 1.0;        // Risk per trade (% of balance)
-input double          InpMinLotMaxRisk  = 2.0;        // Allow min lot if its risk is within this %
-input double          InpMaxLots        = 5.0;        // Max lots per trade
-input double          InpMaxSpreadPctSL = 5.0;        // Max spread (% of SL distance)
-
-input group "=== Protection ==="
-input double          InpDailyLossPct   = 3.0;        // Daily loss %: no new trades that day (0 = off)
-input double          InpMaxDDPct       = 20.0;       // Drawdown % from peak: stop new trades (0 = off)
-input bool            InpResetPeak      = false;      // Reset the saved peak when the EA starts
-input bool            InpCloseAll       = false;      // Close this EA's trade now and stop trading
-input int             InpFridayStopHour = 0;          // Friday: no new trades from this server hour (0 = off)
+input double       InpRiskPercent  = 1.0;       // Risk per trade % (min lot may use up to 2x this)
+input double       InpDailyLossPct = 3.0;       // Daily loss %: no new trades that day (0 = off)
+input double       InpMaxDDPct     = 20.0;      // Drawdown % from peak: stop new trades (0 = off)
 
 input group "=== Chart ==="
-input bool            InpDraw           = true;       // Draw Fibonacci levels and panel
-input bool            InpLevelY         = true;       // Previous Year O/H/L/C
-input bool            InpLevel6M        = true;       // Previous Half-year O/H/L/C
-input bool            InpLevel3M        = true;       // Previous Quarter O/H/L/C
-input bool            InpLevel1M        = true;       // Previous Month O/H/L/C
-input bool            InpLevel1W        = true;       // Previous Week O/H/L/C
-input bool            InpLevel3D        = true;       // Last 3 closed days O/H/L/C
-input bool            InpLevelD         = true;       // Previous Day O/H/L/C
-input double          InpZoneATR        = 0.15;       // Support/resistance zone half-width (x ATR)
+input bool         InpShowZones    = true;      // Show Y/6M/3M/1M/1W/3D/D zones
+
+// Fixed settings, the same values as in the tests
+const ENUM_TIMEFRAMES TF          = PERIOD_H1;  // entries
+const ENUM_TIMEFRAMES TREND_TF    = PERIOD_H4;  // trend
+const int    TREND_EMA            = 50;
+const int    PIVOT                = 3;          // bars on each side of a swing
+const double MIN_CLOSE_POS        = 0.60;       // breakout close position in the candle
+const double SL_BUFFER_ATR        = 0.15;
+const double MIN_RR               = 1.0;
+const int    MAX_HOLD_BARS        = 240;
+const double MAX_SPREAD_PCT_SL    = 5.0;        // max spread as % of the SL distance
+const double ZONE_ATR             = 0.15;       // zone half-width
 
 struct Signal
   {
@@ -97,12 +95,15 @@ int      g_hATR=INVALID_HANDLE;
 int      g_hEMA=INVALID_HANDLE;
 datetime g_lastBar=0;
 datetime g_lastTry=0;
+datetime g_lastPanel=0;
 bool     g_draw=false;
 string   g_status="Waiting for a breakout";
 string   g_prefix="GBF_";
 string   g_gvPeak="";
 string   g_gvDayEq="";
 string   g_gvDay="";
+string   g_gvFlow="";
+string   g_gvEntry="";
 
 const int LOOKBACK=300;       // bars searched for the latest pivot
 const int ENTRY_WINDOW=900;   // seconds after the candle opens in which entry may be retried
@@ -110,36 +111,33 @@ const int ENTRY_WINDOW=900;   // seconds after the candle opens in which entry m
 //+------------------------------------------------------------------+
 int OnInit()
   {
-   if(InpPivot<1 || InpPivot>20 || InpTrendEMA<2 || InpMinLegATR<=0.0 || InpMinClosePos<0.0 || InpMinClosePos>1.0)
-     { Print("Invalid breakout inputs"); return(INIT_PARAMETERS_INCORRECT); }
-   if(InpFibSL<=0.0 || InpFibSL>1.0 || InpFibTP<=1.0 || InpSLBufferATR<0.0 || InpBreakEvenR<0.0 || InpMaxHoldBars<0 || InpZoneATR<=0.0)
-     { Print("Invalid Fibonacci or zone inputs: SL must be 0-1, TP above 1, zone width above 0"); return(INIT_PARAMETERS_INCORRECT); }
-   if(InpRiskPercent<=0.0 || InpRiskPercent>5.0 || InpMaxLots<=0.0 || InpMaxSpreadPctSL<=0.0)
+   if(InpMinLegATR<=0.0 || InpFibSL<=0.0 || InpFibSL>1.0 || InpFibTP<=1.0)
+     { Print("Invalid strategy inputs: leg above 0, SL level 0-1, TP level above 1"); return(INIT_PARAMETERS_INCORRECT); }
+   if(InpRiskPercent<=0.0 || InpRiskPercent>5.0 || InpDailyLossPct<0.0 || InpMaxDDPct<0.0)
      { Print("Invalid risk inputs: risk per trade must be above 0 and at most 5%"); return(INIT_PARAMETERS_INCORRECT); }
-   if(PeriodSeconds(InpTrendTF)<PeriodSeconds(InpTF))
-     { Print("The trend timeframe must not be lower than the entry timeframe"); return(INIT_PARAMETERS_INCORRECT); }
 
-   g_hATR=iATR(_Symbol,InpTF,14);
-   g_hEMA=iMA(_Symbol,InpTrendTF,InpTrendEMA,0,MODE_EMA,PRICE_CLOSE);
+   g_hATR=iATR(_Symbol,TF,14);
+   g_hEMA=iMA(_Symbol,TREND_TF,TREND_EMA,0,MODE_EMA,PRICE_CLOSE);
    if(g_hATR==INVALID_HANDLE || g_hEMA==INVALID_HANDLE)
      { Print("Could not create the indicators"); return(INIT_FAILED); }
 
    trade.SetExpertMagicNumber(InpMagic);
-   trade.SetDeviationInPoints(50);
    trade.SetTypeFillingBySymbol(_Symbol);
 
    string id="GBF_"+IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))+"_"+_Symbol+"_"+IntegerToString(InpMagic);
    g_gvPeak=id+"_peak";
    g_gvDayEq=id+"_dayeq";
    g_gvDay=id+"_day";
-   if(InpResetPeak || !GlobalVariableCheck(g_gvPeak))
-      GlobalVariableSet(g_gvPeak,AccountInfoDouble(ACCOUNT_EQUITY));
+   g_gvFlow=id+"_flow";
+   g_gvEntry=id+"_entry";
+   if(InpMode==BF_RESET_DD)
+      GlobalVariableDel(g_gvPeak);
 
    g_sig.active=false;
    g_lastBar=0;
    g_lastTry=0;
    // no drawing in a non-visual test, it only slows it down
-   g_draw=(InpDraw && (!MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_VISUAL_MODE)));
+   g_draw=(!MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_VISUAL_MODE));
    return(INIT_SUCCEEDED);
   }
 //+------------------------------------------------------------------+
@@ -154,25 +152,29 @@ void OnDeinit(const int reason)
 //+------------------------------------------------------------------+
 void OnTick()
   {
-   UpdateEquityMarks();
-
-   if(InpCloseAll)
+   if(InpMode==BF_CLOSE_STOP)
      {
       ulong t=FindPosition();
       if(t>0 && TimeCurrent()-g_lastTry>=5)
         {
          g_lastTry=TimeCurrent();
-         ClosePosition(t,"close-all input");
+         ClosePosition(t,"EA mode");
         }
-      g_status="Close-all is ON, trading stopped";
+      g_status="Close and stop mode, no trading";
+      if(TimeCurrent()!=g_lastPanel)
+        {
+         g_lastPanel=TimeCurrent();
+         DrawPanel();
+        }
       return;
      }
 
    ManagePosition();
 
-   datetime bar=iTime(_Symbol,InpTF,0);
+   datetime bar=iTime(_Symbol,TF,0);
    if(bar!=0 && bar!=g_lastBar)
      {
+      UpdateEquityMarks();
       if(DetectSignal(bar))
          g_lastBar=bar;
       DrawPanel();
@@ -182,18 +184,63 @@ void OnTick()
       TryEnter();
   }
 //+------------------------------------------------------------------+
-//| Day-start equity and equity peak, kept across restarts           |
+//| Deposits and withdrawals since the last check, so that they are  |
+//| not mistaken for profit or drawdown                              |
+//+------------------------------------------------------------------+
+double NewCashFlow()
+  {
+   if(MQLInfoInteger(MQL_TESTER))
+      return(0.0);
+   datetime now=TimeCurrent();
+   if(!GlobalVariableCheck(g_gvFlow))
+     {
+      GlobalVariableSet(g_gvFlow,(double)(long)now);
+      return(0.0);
+     }
+   datetime last=(datetime)(long)GlobalVariableGet(g_gvFlow);
+   if(!HistorySelect(last,now+86400))
+      return(0.0);
+   double   sum=0.0;
+   datetime newest=last;
+   for(int i=HistoryDealsTotal()-1; i>=0; i--)
+     {
+      ulong t=HistoryDealGetTicket(i);
+      if(t==0)
+         continue;
+      datetime when=(datetime)HistoryDealGetInteger(t,DEAL_TIME);
+      if(when<=last)
+         continue;
+      newest=(datetime)MathMax((double)newest,(double)when);
+      long type=HistoryDealGetInteger(t,DEAL_TYPE);
+      if(type==DEAL_TYPE_BALANCE || type==DEAL_TYPE_CREDIT || type==DEAL_TYPE_BONUS)
+         sum+=HistoryDealGetDouble(t,DEAL_PROFIT);
+     }
+   GlobalVariableSet(g_gvFlow,(double)(long)newest);
+   return(sum);
+  }
+//+------------------------------------------------------------------+
+//| Day-start equity and equity peak, once per bar, kept on restart  |
 //+------------------------------------------------------------------+
 void UpdateEquityMarks()
   {
    double eq=AccountInfoDouble(ACCOUNT_EQUITY);
-   double day=(double)(long)(TimeCurrent()/86400);
+   if(eq<=0.0)
+      return;
+   double flow=NewCashFlow();
+   if(flow!=0.0)
+     {
+      if(GlobalVariableCheck(g_gvPeak))
+         GlobalVariableSet(g_gvPeak,GlobalVariableGet(g_gvPeak)+flow);
+      if(GlobalVariableCheck(g_gvDayEq))
+         GlobalVariableSet(g_gvDayEq,GlobalVariableGet(g_gvDayEq)+flow);
+     }
+   double day=(double)((long)TimeCurrent()/86400);
    if(!GlobalVariableCheck(g_gvDay) || GlobalVariableGet(g_gvDay)!=day)
      {
       GlobalVariableSet(g_gvDay,day);
       GlobalVariableSet(g_gvDayEq,eq);
      }
-   if(eq>GlobalVariableGet(g_gvPeak))
+   if(!GlobalVariableCheck(g_gvPeak) || eq>GlobalVariableGet(g_gvPeak))
       GlobalVariableSet(g_gvPeak,eq);
   }
 //+------------------------------------------------------------------+
@@ -206,10 +253,9 @@ bool TradingAllowed(string &why)
      { why="Max drawdown reached, new trades stopped"; return(false); }
    if(InpDailyLossPct>0.0 && dayEq>0.0 && (dayEq-eq)/dayEq*100.0>=InpDailyLossPct)
      { why="Daily loss limit reached"; return(false); }
-   MqlDateTime dt;
-   TimeToStruct(TimeCurrent(),dt);
-   if(InpFridayStopHour>0 && dt.day_of_week==5 && dt.hour>=InpFridayStopHour)
-     { why="Friday stop hour"; return(false); }
+   long mode=SymbolInfoInteger(_Symbol,SYMBOL_TRADE_MODE);
+   if(mode!=SYMBOL_TRADE_MODE_FULL && !(mode==SYMBOL_TRADE_MODE_LONGONLY && g_sig.dir>0) && !(mode==SYMBOL_TRADE_MODE_SHORTONLY && g_sig.dir<0))
+     { why="the broker does not allow this trade on this symbol"; return(false); }
    return(true);
   }
 //+------------------------------------------------------------------+
@@ -248,7 +294,7 @@ int TrendDirection()
    double e[];
    if(CopyBuffer(g_hEMA,0,1,4,e)!=4)
       return(0);
-   double c=iClose(_Symbol,InpTrendTF,1);
+   double c=iClose(_Symbol,TREND_TF,1);
    if(c<=0.0)
       return(0);
    // e[3] = last closed trend bar, e[0] = three bars earlier
@@ -264,13 +310,13 @@ int TrendDirection()
 bool DetectSignal(const datetime bar)
   {
    g_sig.active=false;
-   if(BarsCalculated(g_hATR)<20 || BarsCalculated(g_hEMA)<InpTrendEMA)
+   if(BarsCalculated(g_hATR)<20 || BarsCalculated(g_hEMA)<TREND_EMA)
      { g_status="Loading history"; return(false); }
 
    MqlRates r[];
    ArraySetAsSeries(r,true);
-   int n=CopyRates(_Symbol,InpTF,1,LOOKBACK,r);   // r[0] = last closed bar
-   if(n<2*InpPivot+20)
+   int n=CopyRates(_Symbol,TF,1,LOOKBACK,r);   // r[0] = last closed bar
+   if(n<2*PIVOT+20)
      { g_status="Loading history"; return(false); }
    double a[];
    if(CopyBuffer(g_hATR,0,1,1,a)!=1 || a[0]<=0.0)
@@ -280,15 +326,15 @@ bool DetectSignal(const datetime bar)
    if(dir==0)
      { g_status="No clear H4 trend"; return(true); }
    g_status=(dir>0 ? "Trend UP, waiting for a BUY breakout" : "Trend DOWN, waiting for a SELL breakout");
-   if((dir>0 && !InpAllowBuy) || (dir<0 && !InpAllowSell))
+   if((dir>0 && InpSide==BF_SELL) || (dir<0 && InpSide==BF_BUY))
      { g_status="This direction is switched off"; return(true); }
 
    // latest confirmed pivot
    int k=-1;
-   for(int j=InpPivot; j+InpPivot<n && k<0; j++)
+   for(int j=PIVOT; j+PIVOT<n && k<0; j++)
      {
       bool ok=true;
-      for(int q=j-InpPivot; q<=j+InpPivot && ok; q++)
+      for(int q=j-PIVOT; q<=j+PIVOT && ok; q++)
         {
          if(dir>0 && r[q].high>r[j].high)
             ok=false;
@@ -320,14 +366,14 @@ bool DetectSignal(const datetime bar)
    double leg=MathAbs(legEnd-legStart);
    if(leg<InpMinLegATR*a[0])
      { g_status="Breakout skipped: leg too small"; return(true); }
-   if(closePos<InpMinClosePos)
+   if(closePos<MIN_CLOSE_POS)
      { g_status="Breakout skipped: weak close"; return(true); }
 
    g_sig.dir=dir;
    g_sig.legStart=legStart;
    g_sig.legEnd=legEnd;
    g_sig.atr=a[0];
-   g_sig.sl=legEnd-dir*(InpFibSL*leg+InpSLBufferATR*a[0]);
+   g_sig.sl=legEnd-dir*(InpFibSL*leg+SL_BUFFER_ATR*a[0]);
    g_sig.tp=legStart+dir*InpFibTP*leg;
    g_sig.barTime=bar;
    g_sig.pivotTime=r[k].time;
@@ -348,28 +394,37 @@ double NormPrice(const double p)
   }
 //+------------------------------------------------------------------+
 //| Lot from risk %. 0 = the trade does not fit the risk limits.     |
+//| OrderCalcProfit handles every contract type and quote currency.  |
 //+------------------------------------------------------------------+
-double CalcLots(const double slDist)
+double CalcLots(const bool buy,const double price,const double sl)
   {
-   double tickSize=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_SIZE);
-   double tickVal=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_VALUE_LOSS);
-   if(tickVal<=0.0)
-      tickVal=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_VALUE);
+   double pl=0.0;
+   double lossPerLot=0.0;
+   if(OrderCalcProfit(buy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL,_Symbol,1.0,price,sl,pl) && pl<0.0)
+      lossPerLot=-pl;
+   else
+     {
+      double tickSize=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_SIZE);
+      double tickVal=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_VALUE_LOSS);
+      if(tickVal<=0.0)
+         tickVal=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_VALUE);
+      if(tickSize>0.0)
+         lossPerLot=MathAbs(price-sl)/tickSize*tickVal;
+     }
    double step=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_STEP);
    double vmin=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MIN);
-   double vmax=MathMin(InpMaxLots,SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MAX));
-   double bal=AccountInfoDouble(ACCOUNT_BALANCE);
-   if(tickSize<=0.0 || tickVal<=0.0 || step<=0.0 || slDist<=0.0 || bal<=0.0 || vmax<vmin)
+   double vmax=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MAX);
+   double bal=MathMin(AccountInfoDouble(ACCOUNT_BALANCE),AccountInfoDouble(ACCOUNT_EQUITY));
+   if(lossPerLot<=0.0 || step<=0.0 || vmin<=0.0 || bal<=0.0)
       return(0.0);
-   double lossPerLot=slDist/tickSize*tickVal;
    double lots=MathFloor(bal*InpRiskPercent/100.0/lossPerLot/step+0.0000001)*step;
    lots=MathMin(lots,vmax);
    if(lots<vmin)
      {
       double minRisk=vmin*lossPerLot/bal*100.0;
-      if(minRisk>InpMinLotMaxRisk)
+      if(minRisk>2.0*InpRiskPercent)
         {
-         PrintFormat("Skipped: the minimum lot would risk %.2f%% (limit %.2f%%)",minRisk,InpMinLotMaxRisk);
+         PrintFormat("Skipped: the minimum lot would risk %.2f%% (limit %.2f%%)",minRisk,2.0*InpRiskPercent);
          return(0.0);
         }
       lots=vmin;
@@ -391,6 +446,9 @@ void TryEnter()
      { Reject("entry window over"); return; }
    if(TimeCurrent()-g_lastTry<10)
       return;
+   // this signal was already traded before a restart or an input change
+   if(GlobalVariableCheck(g_gvEntry) && GlobalVariableGet(g_gvEntry)==(double)(long)g_sig.barTime)
+     { Reject("already traded"); return; }
    if(FindPosition()>0)
      { Reject("a trade is already open"); return; }
    if(NettingConflict())
@@ -413,12 +471,12 @@ void TryEnter()
    double minStop=SymbolInfoInteger(_Symbol,SYMBOL_TRADE_STOPS_LEVEL)*_Point;
    if(risk<=minStop+spread || reward<=minStop+spread)
      { Reject("price is already too close to SL or TP"); return; }
-   if(spread>risk*InpMaxSpreadPctSL/100.0)
+   if(spread>risk*MAX_SPREAD_PCT_SL/100.0)
      { g_status="Waiting: spread is high"; return; }     // retried inside the entry window
-   if(reward/risk<InpMinRR)
+   if(reward/risk<MIN_RR)
      { Reject("reward / risk too low"); return; }
 
-   double lots=CalcLots(risk);
+   double lots=CalcLots(buy,price,sl);
    if(lots<=0.0)
      { Reject("lot size does not fit the risk limit"); return; }
    double margin=0.0;
@@ -426,13 +484,15 @@ void TryEnter()
      { Reject("not enough free margin"); return; }
 
    g_lastTry=TimeCurrent();
-   bool sent=(buy ? trade.Buy(lots,_Symbol,0.0,sl,tp,InpComment) : trade.Sell(lots,_Symbol,0.0,sl,tp,InpComment));
+   trade.SetDeviationInPoints((ulong)MathMax(10.0,MathRound(0.05*risk/_Point)));   // slippage up to 5% of the SL distance
+   bool sent=(buy ? trade.Buy(lots,_Symbol,0.0,sl,tp,"BreakoutFib") : trade.Sell(lots,_Symbol,0.0,sl,tp,"BreakoutFib"));
    uint rc=trade.ResultRetcode();
    if(sent && (rc==TRADE_RETCODE_DONE || rc==TRADE_RETCODE_DONE_PARTIAL || rc==TRADE_RETCODE_PLACED))
      {
+      GlobalVariableSet(g_gvEntry,(double)(long)g_sig.barTime);
       g_sig.active=false;
       g_status=(buy ? "BUY open" : "SELL open");
-      PrintFormat("%s %.2f lots, SL %.2f, TP %.2f, reward/risk %.2f",(buy ? "BUY" : "SELL"),lots,sl,tp,reward/risk);
+      PrintFormat("%s %s lots, SL %s, TP %s, reward/risk %.2f",(buy ? "BUY" : "SELL"),DoubleToString(lots,2),DoubleToString(sl,_Digits),DoubleToString(tp,_Digits),reward/risk);
       DrawPanel();
      }
    else
@@ -447,45 +507,25 @@ void ClosePosition(const ulong ticket,const string why)
       PrintFormat("Close failed: %u %s",trade.ResultRetcode(),trade.ResultRetcodeDescription());
   }
 //+------------------------------------------------------------------+
-//| Time exit and optional break-even. SL and TP sit at the broker.  |
+//| Time exit. SL and TP sit at the broker.                          |
 //+------------------------------------------------------------------+
 void ManagePosition()
   {
-   if(InpMaxHoldBars<=0 && InpBreakEvenR<=0.0)
-      return;
    ulong t=FindPosition();
    if(t==0 || !PositionSelectByTicket(t) || TimeCurrent()-g_lastTry<5)
       return;
    datetime opened=(datetime)PositionGetInteger(POSITION_TIME);
-   if(InpMaxHoldBars>0 && iBarShift(_Symbol,InpTF,opened,false)>InpMaxHoldBars)
+   if(iBarShift(_Symbol,TF,opened,false)>MAX_HOLD_BARS)
      {
       g_lastTry=TimeCurrent();
       ClosePosition(t,"max holding time");
-      return;
-     }
-   if(InpBreakEvenR<=0.0)
-      return;
-   double open=PositionGetDouble(POSITION_PRICE_OPEN);
-   double sl=PositionGetDouble(POSITION_SL);
-   double tp=PositionGetDouble(POSITION_TP);
-   double cur=PositionGetDouble(POSITION_PRICE_CURRENT);
-   int    dir=(PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY ? 1 : -1);
-   double risk=dir*(open-sl);
-   if(sl<=0.0 || risk<=_Point)       // no SL, or SL already at entry
-      return;
-   double minDist=MathMax(SymbolInfoInteger(_Symbol,SYMBOL_TRADE_STOPS_LEVEL),SymbolInfoInteger(_Symbol,SYMBOL_TRADE_FREEZE_LEVEL))*_Point;
-   if(dir*(cur-open)>=InpBreakEvenR*risk && dir*(cur-open)>minDist)
-     {
-      g_lastTry=TimeCurrent();
-      if(!trade.PositionModify(t,NormPrice(open),tp) || trade.ResultRetcode()!=TRADE_RETCODE_DONE)
-         PrintFormat("Break-even failed: %u %s",trade.ResultRetcode(),trade.ResultRetcodeDescription());
      }
   }
 //+------------------------------------------------------------------+
 void DrawLevel(const string name,const double price,const string text,const color clr,const ENUM_LINE_STYLE style)
   {
    string id=g_prefix+name;
-   datetime t2=g_sig.barTime+30*PeriodSeconds(InpTF);
+   datetime t2=g_sig.barTime+30*PeriodSeconds(TF);
    ObjectDelete(0,id);
    ObjectDelete(0,id+"_t");
    ObjectCreate(0,id,OBJ_TREND,0,g_sig.pivotTime,price,t2,price);
@@ -541,8 +581,8 @@ void DrawPanel()
 //+------------------------------------------------------------------+
 void DrawZone(const string id,const string text,const double price,const double half,const color clr,const int width,const ENUM_LINE_STYLE style)
   {
-   datetime t1=iTime(_Symbol,InpTF,0)-60*PeriodSeconds(InpTF);
-   datetime t2=iTime(_Symbol,InpTF,0)+12*PeriodSeconds(InpTF);
+   datetime t1=iTime(_Symbol,TF,0)-60*PeriodSeconds(TF);
+   datetime t2=iTime(_Symbol,TF,0)+12*PeriodSeconds(TF);
    double   bid=SymbolInfoDouble(_Symbol,SYMBOL_BID);
    ObjectDelete(0,id+"_z");
    ObjectDelete(0,id);
@@ -598,7 +638,7 @@ void DrawPeriod(const string tag,const ENUM_TIMEFRAMES tf,const int shift,const 
 //+------------------------------------------------------------------+
 void DrawPeriodLevels()
   {
-   if(!g_draw)
+   if(!g_draw || !InpShowZones)
       return;
    datetime month=iTime(_Symbol,PERIOD_MN1,0);
    double a[];
@@ -607,20 +647,13 @@ void DrawPeriodLevels()
    MqlDateTime dt;
    TimeToStruct(month,dt);
    int    m=dt.mon-1;                    // finished months in this year
-   double half=InpZoneATR*a[0];
-   if(InpLevelD)
-      DrawPeriod("D",PERIOD_D1,1,1,half,clrSilver);
-   if(InpLevel3D)
-      DrawPeriod("3D",PERIOD_D1,1,3,half,clrMediumPurple);
-   if(InpLevel1W)
-      DrawPeriod("1W",PERIOD_W1,1,1,half,clrDodgerBlue);
-   if(InpLevel1M)
-      DrawPeriod("1M",PERIOD_MN1,1,1,half,clrLimeGreen);
-   if(InpLevel3M)
-      DrawPeriod("3M",PERIOD_MN1,m%3+1,3,half,clrOrange);
-   if(InpLevel6M)
-      DrawPeriod("6M",PERIOD_MN1,m%6+1,6,half,clrTomato);
-   if(InpLevelY)
-      DrawPeriod("Y",PERIOD_MN1,m+1,12,half,clrGold);
+   double half=ZONE_ATR*a[0];
+   DrawPeriod("D",PERIOD_D1,1,1,half,clrSilver);
+   DrawPeriod("3D",PERIOD_D1,1,3,half,clrMediumPurple);
+   DrawPeriod("1W",PERIOD_W1,1,1,half,clrDodgerBlue);
+   DrawPeriod("1M",PERIOD_MN1,1,1,half,clrLimeGreen);
+   DrawPeriod("3M",PERIOD_MN1,m%3+1,3,half,clrOrange);
+   DrawPeriod("6M",PERIOD_MN1,m%6+1,6,half,clrTomato);
+   DrawPeriod("Y",PERIOD_MN1,m+1,12,half,clrGold);
   }
 //+------------------------------------------------------------------+

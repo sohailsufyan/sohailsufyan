@@ -421,8 +421,9 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 
 ---
 
-# GoldBreakoutFibEA (`Experts/GoldBreakoutFibEA.mq5`) – XAUUSD H1 swing breakout + Fibonacci
+# GoldBreakoutFibEA (`Experts/GoldBreakoutFibEA.mq5`) – H1 swing breakout + Fibonacci
 - H1 candle CLOSE se breakout, H4 trend ke saath, SL Fib 0.786, TP Fib 2.618, ek time par ek trade
 - Y / 6M / 3M / 1M / 1W / 3D / D ke Open-High-Low-Close support/resistance zones chart par
-- Magic 281226, risk 1%, DCA/hedge nahi
+- Har symbol par chalta hai, sirf 10 inputs, DCA/hedge nahi
+- Presets: `Presets/GoldBreakoutFib/` (Gold: magic 281226, risk 1%; BTC: magic 281227, risk 0.5%)
 - Guide aur test ka sach: `Guides/GoldBreakoutFibEA_Guide.md`
