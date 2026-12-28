@@ -36,3 +36,19 @@ Script: `GoldDCA_Fixed01_BT.pine` (OANDA:XAUUSD 15m, 2025-11-19 → 2026-11-19)
 | Buy & hold | -11.7% |
 
 Hard stop 15% vs 65%: identical result – the hard stop never triggered in these 12 months.
+
+# GoldBreakoutFibEA – H1 breakout + Fibonacci (Python test, not the MT5 Strategy Tester)
+
+- Data: Yahoo H1, COMEX gold futures GC=F, Aug 2024 → Dec 2026. Cost 0.01% of price per round trip. No swap.
+- Rules: H4 EMA50 trend, first H1 close beyond a 3-bar pivot, leg ≥ 3 ATR, SL Fib 0.786 + 0.15 ATR, TP Fib 2.618
+
+| Set | Trades | Win rate | PF | Total R | Max DD (R) |
+|---|---|---|---|---|---|
+| Gold, first 60% (settings chosen here) | 75 | 41.3% | 1.63 | – | 7.7 |
+| Gold, last 40% (second look, not fully unseen) | 53 | 41.5% | 1.55 | +17.2 | 5.0 |
+| Gold, full | 128 | 41.4% | 1.60 | +45.0 | 7.7 |
+| BTC, full | 177 | 36.2% | 1.24 | +27.2 | 16.2 |
+| BTC, last 40% | 62 | 29.0% | 0.92 | -3.5 | 16.2 |
+| 7 other symbols pooled (ETH, SI, EURUSD, GBPUSD, USDJPY, CL, NQ) | 1,097 | 33.6% | 1.04 | – | – |
+
+Rejected: Fib 0.5 pullback limit entry. Good on the first 60% (gold PF 1.27), losing on the unseen 40% (gold PF 0.80, BTC 0.87).

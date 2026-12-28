@@ -418,3 +418,11 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
   safety layer (permissions, sessions, trade mode, retcode cooldowns, margin), partial-fill-safe closes, hedge re-send guard,
   Max DD close loop, max 5 closes per tick in a group close, account switch reset, GV cleanup at start; panel line `Main EA`
 
+
+---
+
+# GoldBreakoutFibEA (`Experts/GoldBreakoutFibEA.mq5`) – XAUUSD H1 swing breakout + Fibonacci
+- H1 candle CLOSE se breakout, H4 trend ke saath, SL Fib 0.786, TP Fib 2.618, ek time par ek trade
+- Y / 6M / 3M / 1M / 1W / 3D / D ke Open-High-Low-Close support/resistance zones chart par
+- Magic 281226, risk 1%, DCA/hedge nahi
+- Guide aur test ka sach: `Guides/GoldBreakoutFibEA_Guide.md`
