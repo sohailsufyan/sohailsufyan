@@ -445,6 +445,49 @@ chart nahi dekhe. Video me win rate, timeframe, SL ya exact settings **nahi** ba
 
 **Status (18i):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
 
+### 18j. MODULE 31 – Fixed-Range Volume Profile (POC / VAH / VAL / HVN / LVN) mean reversion
+Source: TradingLab ("The Secret To Using The Volume Profile").
+Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Source ne win rate nahi diya.
+
+1. **Volume Profile engine:**
+   - `InpVPTimeframe` (HTF bias ke liye H4 / D1 / W1, ya chart TF). Anchor: sabse naya major swing Low → High (ya High → Low),
+     `InpVPMinBars`–`InpVPMaxBars` 50–200 bars, `InpVPBins` 60.
+   - Har bar ka volume (MT5 `TickVolume`, Pine `volume`) uske Low–High wale bins me proportion se baanto.
+   - **POC** = sabse zyada volume wale bin ka midpoint. **VAH / VAL** = POC se bahar badho (upar / neeche ke padosi bin ka
+     volume compare karke) jab tak `InpValueAreaPct` 70% volume andar aa jaye.
+   - **HVN** `>= InpHVNMult` (1.5) x average bin volume = strong S&R. **LVN** `<= InpLVNMult` (0.5) x average = khaali zone, price tez.
+2. **Entry:**
+   - **BUY ("sasta"):** `Low <= VAL + InpZoneTolATR * ATR(14)`.
+   - **SELL ("mehnga"):** `High >= VAH - InpZoneTolATR * ATR(14)`.
+   - `InpRequireSDConfluence` (ON/OFF): VAL pe / thoda neeche unmitigated demand; VAH pe / thoda upar supply.
+   - `InpRequireTriggerCandle` (ON/OFF): engulfing, lambi wick pin bar, ya VAL ke upar / VAH ke neeche wapas close.
+   - Optional `InpEnablePOCBounce`: HTF uptrend me price VAH ke upar se POC tak aaye + bullish rejection → BUY, target VAH / prior high.
+   - Optional LVN boost: entry → POC ke raaste me LVN ho to priority.
+   - **Cooldown:** VAL / VAH ke ek excursion pe 1 trade, jab tak price POC pe na laute ya naya swing leg profile reset na kare.
+3. **SL:** Long `SwingLow - InpSLBufferATR * ATR(14)` (rejection low / demand ke neeche); Short `SwingHigh + ...`.
+4. **TP (2 stage):** TP1 = POC pe `InpTP1ClosePct` 50% close + baaki ka SL break-even (`Entry + InpBEOffsetPts`).
+   TP2 = opposite side (Long VAH, Short VAL).
+5. **Risk:** TP2 distance ÷ SL distance `< InpMinRR` (1.5) → skip. Lot `InpRiskPercent` 1.0%.
+6. **Visuals:** histogram (HVN / LVN alag), shaded value area, red POC, dashed VAH / VAL, label: `ProfileTF`,
+   zone (`CHEAP < VAL` / `FAIR VALUE` / `EXPENSIVE > VAH`), POC, VAH, VAL.
+
+**Claude ki tippani:**
+- **`InpMinRR` asli RR se bada dikhta hai:** gate TP2 dekhta hai, par aadhi position POC pe hi band hoti hai. Maan lo POC beech me hai
+  aur TP2 = 1.5R: poori jeet = 0.5 x 0.75R + 0.5 x 1.5R = **1.125R**; TP1 ke baad break-even = **0.375R**; loss = -1R.
+  Sirf poori jeet / poora loss ginein to bhi break-even win rate ~47%. Sujhaav: gate blended RR pe lagao.
+- **Trend filter nahi:** strong downtrend me VAL ke neeche BUY baar-baar SL kha sakta hai. Sujhaav: HTF trend ke khilaf trade OFF
+  ka option, aur `InpRequireTriggerCandle` default ON.
+- **Volume asli nahi:** forex / Gold CFD me tick volume broker ka hota hai, isliye POC / VAH / VAL broker ke hisaab se badlenge,
+  aur MT5 / TradingView ke levels alag aa sakte hain.
+
+**Banate waqt tay karna (prompt me khula hai):**
+- Trade khulne ke baad profile badle to TP1 / TP2 entry wale levels pe lock rahein ya update hon? (Sujhaav: lock.)
+- "Major swing" ka pivot size; swing sirf confirm hone ke baad anchor ho (repaint se bachne ke liye).
+- Dono confluence ke default ON/OFF; `InpZoneTolATR`, `InpSLBufferATR`, `InpBEOffsetPts` ke default nahi diye.
+- POC bounce sirf BUY ke liye likha hai; SELL mirror bhi chahiye? Iska SL bhi nahi diya.
+
+**Status (18j):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
 ## 19. DD recovery ideas (user ne bheje) – alag EA, alag chart
 1. **First-and-Last order offset:** poore basket ke profit ka wait nahi. Sabse naya trade achhe profit me aaye to
    usko aur sabse zyada loss wale trade (ka hissa) ek saath net profit (jaise +$50 / +$100) pe close karo.
