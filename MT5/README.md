@@ -483,6 +483,47 @@ Sirf 2 inputs: **Lot size** (fixed) aur **Max daily DD %**. Baaki sab andar buil
 
 High risk hai, pyramiding ke saath. Gap ya spike pe nuksaan socha hua se zyada ho sakta hai. **Pehle demo pe chalao.**
 
+## StackFlip HFT X v3.60 (har minute 3 trade, trend ke saath + 55 scalping setups)
+
+File: `Experts/StackFlip_HFT_X_v3_60.mq5`. Inputs abhi bhi sirf 2: lot aur Max daily DD. Kisi bhi symbol pe chalta hai (gold, BTC, ETH, FX, indices).
+
+- **Minute engine:** har M1 minute me kam se kam 3 asli trade, trend ki direction me, har 20 sec me ek (0-19 s, 20-39 s, 40-59 s). Usi minute me learned strategy ke order bhi gine jaate hain.
+- **Trend kaise tay hota hai (4 vote):**
+  - H1 trend.
+  - M5 close vs M5 EMA21.
+  - M5 structure: HH+HL ya LH+LL.
+  - M1 close vs EMA20 (EMA20 upar ja raha ho ya neeche).
+  - 2 ya zyada vote ek taraf hon to wo trend ka candidate hai. Trend tabhi palatta hai jab 2 band M1 candle lagataar haan kahein.
+- **Trend palta to:**
+  - Purani side ka basket profit me ho to band.
+  - Loss me ho to lock lagta hai (hedge). Loss me band nahi hota.
+- **Sabhi asli entry trend ke saath.** Paper learning dono side chalti hai.
+- **55 scalping setups (sab M1):** v3.50 ke 20 setups, minute engine (TrendPulse), aur 34 naye:
+  - EMA 8/21, triple EMA, Hull, Supertrend, ADX>25, Donchian 20.
+  - NR7, failed breakout, ATR expansion, order block, double top/bottom.
+  - RSI divergence, StochRSI, Connors, z-score, chop fade, MFI, Williams %R, RSI+BB, Fib 78.6%, climax volume.
+  - London/NY overlap, London fix.
+  - OB+FVG, breaker block, CHoCH, BOS golden zone, sweep+IOFED 25%, three-drive.
+  - Judas swing (Power of 3), round number retest, value area 80%, Kalman snapback, EQH/EQL retest.
+  - Swing wale, aur doosre symbol pe chalne wale setup (DXY, silver, funding, CVD) nahi liye.
+- **Learned signal:** basket khula ho aur LIVE learned signal usi side aaye, to us signal ke orders basket me jud jaate hain (har strategy ke liye ek minute me ek baar).
+- **Lot:**
+  - Aapka lot × compounding × martingale step.
+  - × volatility (ATR shaant ho to bada lot, tez ho to chhota; 0.5 se 1.5 guna).
+  - × half Kelly (paper trades se; 0.5 se 1.5 guna).
+- **Risk budget:** khule basket ka risk (2u stop pe) equity ke 3% se upar gaya to naya order chhote lot se khulta hai, broker ke min lot tak. Trade rukta nahi. Gold aur BTC dono chal rahe hon to ye 3% dono me bant jaata hai.
+- **Smart DCA:** basket 0.5u se zyada loss me ho to minute wale trade min lot se lagte hain, aur learned signal 1 hi order jodta hai.
+- **60/40 entry:** 3 ya zyada orders ka stack ho to 60% abhi lagta hai. Baaki 40% tab lagta hai jab price 0.3 ATR peeche aaye, ya 5 minute baad.
+- **Exit:** v3.40/v3.50 jaise hi. Sirf profit me close: trail, profit lock aur time exit. Loss wala basket lock hota hai, pool se chukaya jaata hai, max 5 lock.
+- **Panel:** `Trend BUY (votes +3/4) | this minute 2/3 trades`, lot factors, aur 55 me se top 16 strategy. Saari strategy CSV me milengi.
+- **Restart:** 40% wala bacha order restart pe chhoot jaata hai. Purani side ka basket mile to trend rule use band ya lock karta hai.
+
+**Seedhi baat (zaroor padho):**
+- Har minute 3 trade matlab din me lagbhag 4300 trade, aur har trade pe spread katta hai.
+- Gold pe 0.01 lot aur $0.20 spread ho to sirf spread lagbhag $860 roz banta hai. 0.1 lot pe lagbhag $8,600 roz.
+- Simulator ke random market me v3.60 ka account v3.50 se kai guna tez gira, jaise $10k ka account 6 din me $2.3k. (Simulator ka P/L asli market ka andaaza nahi hai, ye sirf bug pakadne ke liye hai.)
+- Pehle demo pe chalao. Lot 0.01 se shuru karo, Max DD 20-30% rakho. Profit ka koi promise nahi.
+
 ## StackFlip HFT X v3.50 (v3.40 + compounding lot)
 
 File: `Experts/StackFlip_HFT_X_v3_50.mq5` (v3.40 ki jagah lagao, dono ek saath mat chalana). Inputs wahi 2.
