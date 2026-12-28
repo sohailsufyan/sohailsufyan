@@ -331,6 +331,46 @@ Entry signal me koi lagging indicator nahi (ATR sirf range / tolerance / buffer 
 
 **Status (18f):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
 
+### 18g. MODULE 29 – 200 EMA Trend Pullback Breakout (3 mode + optional retest, stop orders)
+Source: TRADING RUSH ("I TESTED Trend Breakout Strategy 100 TIMES and this happened…").
+Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Source ka test: EURJPY M30, RR 1.5:1 (break-even win rate 40%).
+
+1. **Trend filter:** `InpTrendEMAPeriod` = 200 EMA (Close). Price strictly upar → sirf BUY, strictly neeche → sirf SELL.
+   Optional: EMA slope bhi usi taraf (flat market hatane ke liye). Range me immediate breakout nahi, chaho to Retest mode.
+2. **Swing + pullback:** pivot `InpSwingLeft` 5 / `InpSwingRight` 5 (confirmed).
+   - **BUY:** EMA ke upar valid `SwingHigh`, phir uske neeche pullback, price EMA ke upar hi rahe → `SwingHigh` = breakout level.
+   - **SELL:** mirror – EMA ke neeche `SwingLow`, upar pullback, price EMA ke neeche hi rahe → `SwingLow` = breakout level.
+   - Pullback kam se kam `InpMinPullbackBars` (2) bars aur depth `>= InpMinPullbackATR * ATR(14)`.
+   - **Ek swing level = ek hi trade.**
+3. **Entry + SL (`InpBreakoutMode`):**
+
+| Mode | Entry | SL (Long; Short mirror) | Source win rate |
+|---|---|---|---|
+| **1 `IMMEDIATE_TIGHT_SL`** (default) | `BUY_STOP` `SwingHigh + InpEntryBufferPts` / `SELL_STOP` `SwingLow - InpEntryBufferPts` | `SwingHigh - InpSLBufferPts` (broker StopLevel + spread guard) | ~52% |
+| **2 `IMMEDIATE_CANDLE_SL`** | Chalti candle pe live breakout | `EntryCandleLow - InpSLBufferPts` | ~40% |
+| **3 `CLOSE_CONFIRM_LEVEL_SL`** | Breakout candle level ke paar **close** → market | `SwingHigh - InpSLBufferPts` | ~39% |
+| **4 `BREAKOUT_RETEST`** (optional) | Paar close → level ka retest + rejection confirmation | prompt me nahi diya | – |
+
+   - Mode 1 pending order cancel: price 200 EMA cross kare, ya naya lower Swing High (BUY) / higher Swing Low (SELL) bane.
+   - **Mode 1 backtest sirf "Every tick based on real ticks"** (Pine me Bar Magnifier) – SL candle ki body ke andar aa sakta hai.
+4. **TP / risk:** `InpTargetRR` 1.5 (entry–SL distance x 1.5). Optional: SL distance `> InpMaxSLATR * ATR(14)` ho to trade skip.
+   Lot `InpRiskPercent` 1.0% ÷ SL distance. Spread filter `Spread <= InpMaxSpreadPts`.
+5. **Visuals:** 200 EMA, active swing ray, pending entry line, SL/TP zones, label: trend (`BULL`/`BEAR`), mode (`M1`/`M2`/`M3`/`RETEST`), `SwingLevel`.
+
+**Claude ki tippani (source ke number se hisaab, spread / commission se pehle):**
+- Expectancy per trade = WR x 1.5 - (1 - WR): Mode 1 = **+0.30R**, Mode 2 = **0R**, Mode 3 = **-0.025R**.
+  Yaani Mode 2 / 3 cost ke baad loss me; Rule 2 ke hisaab se default OFF, jab tak apna test achha na nikle.
+- Mode 1 ka SL chhota hai, isliye spread / slippage R ka bada hissa kha sakta hai (Gold / BTC pe khaas check).
+- Source ka test EURJPY M30 ka hai; Gold / BTC pe ye win rate maan ke nahi chalna.
+
+**Banate waqt tay karna (prompt me khula hai):**
+- Mode 2 ka SL: entry ke waqt candle bani nahi hoti. Us pal tak ka low, ya candle close hone pe SL update?
+- Mode 4 ka SL aur retest kitne bars tak valid.
+- Swing 5 bars baad confirm hota hai; tab tak level toot chuka ho to skip (default yahi rakhna)?
+- Default nahi diye: `InpMinPullbackATR`, `InpEntryBufferPts`, `InpSLBufferPts`, `InpMaxSLATR`, `InpMaxSpreadPts`.
+
+**Status (18g):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
 ## 19. DD recovery ideas (user ne bheje) – alag EA, alag chart
 1. **First-and-Last order offset:** poore basket ke profit ka wait nahi. Sabse naya trade achhe profit me aaye to
    usko aur sabse zyada loss wale trade (ka hissa) ek saath net profit (jaise +$50 / +$100) pe close karo.
