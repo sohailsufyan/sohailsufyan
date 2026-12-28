@@ -417,6 +417,34 @@ Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Source ne win rate nah
 
 **Status (18h):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
 
+### 18i. VIDEO – Range Liquidity Fade / ping-pong ("The Only Liquidity Guide You'll EVER NEED")
+Source: TradingLab, 27 Oct 2025, https://www.youtube.com/watch?v=9REzGB3R6HU (7:53). Sirf transcript padha gaya hai, video ke
+chart nahi dekhe. Video me win rate, timeframe, SL ya exact settings **nahi** bataye gaye.
+
+**Video ke rules:**
+1. **Liquidity** = jahan bahut saare stop loss / orders pade hon: range ke equal highs ke upar aur equal lows ke neeche.
+2. **Range:** strong move ke baad price sideways ho jaye (fair value) → range ka High aur Low mark karo.
+3. **Entry (ulti direction):** price range High ke upar nikle → **SELL**; range Low ke neeche nikle → **BUY**.
+   Wajah: breakout traders trap hote hain aur unke stop loss price ko wapas dhakelte hain.
+4. **TP:** range ka opposite side (paas wali liquidity, door wali nahi).
+5. **Ping-pong:** opposite side tootne pe TP, phir wahin se ulti trade – jab tak range chale.
+6. **Entry wahan rakho jahan dusre SL rakhte hain** (David Paul ka idea).
+7. Video khud kehta hai: kabhi price range tod ke usi taraf chalta rehta hai, isliye liquidity **akela signal nahi** –
+   supply/demand, order flow, FVG ya indicator ke saath jodo.
+
+**Claude ki tippani:**
+- **18f (Module 28 AMD) se takraav:** dono range sweep ko fade karte hain. Video break hote hi entry leta hai; 18f break pe entry
+  mana karta hai aur range me wapas close (reclaim) ka wait karta hai. 18f me SL aur asli breakout ka filter bhi hai.
+- **Sabse bada risk:** SL nahi bataya. Asli breakout me ye trade trend ke khilaf phansti hai; bina SL ke nahi banana.
+- **Sujhaav:** alag EA ke bajay 18f me option: entry `RECLAIM` (default) ya `IMMEDIATE_SWEEP`, TP `OPPOSITE_RANGE`,
+  aur ping-pong ON/OFF (default OFF). 18f ka "ek box = 1 trade" ping-pong ON hone pe badalna padega.
+
+**Banate waqt tay karna:**
+- Alag EA ya 18f ka option? SL kahan (sweep extreme + buffer, ya box height ka hissa)?
+- Ping-pong me ek box pe zyada se zyada kitni trade, aur kitne loss ke baad box band?
+
+**Status (18i):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
 ## 19. DD recovery ideas (user ne bheje) – alag EA, alag chart
 1. **First-and-Last order offset:** poore basket ke profit ka wait nahi. Sabse naya trade achhe profit me aaye to
    usko aur sabse zyada loss wale trade (ka hissa) ek saath net profit (jaise +$50 / +$100) pe close karo.
