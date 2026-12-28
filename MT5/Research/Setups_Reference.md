@@ -371,6 +371,52 @@ Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Source ka test: EURJPY
 
 **Status (18g):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
 
+### 18h. MODULE 30 – Fakeout + Breakout + Fibonacci Golden Zone retracement
+Source: TradingLab ("How to Avoid False Breakouts (Avoid The Trap)").
+Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Source ne win rate nahi diya.
+
+1. **Definitions:** pivot `InpSwingLeft` / `InpSwingRight` 5/5 se `PriorHigh`, `PriorLow`.
+   - **Fakeout (wick):** neeche – `Low < PriorLow` aur `Close > PriorLow` → `FakeoutLow`. Upar – `High > PriorHigh` aur
+     `Close < PriorHigh` → `FakeoutHigh`.
+   - **Asli breakout (body close):** `Close > PriorHigh` ya `Close < PriorLow`.
+   - **Anti-chase:** sirf fakeout candle pe entry nahi, breakout candle ke close pe bhi entry nahi.
+2. **Sequence (dono confluence zaroori):**
+   - **BUY:** `PriorLow` pe fakeout → `InpMaxBreakoutBars` (20) ke andar, `FakeoutLow` ke neeche close hue bina, `PriorHigh` ke
+     upar close → `BreakoutHigh` track (retrace shuru hone tak update).
+   - **SELL:** mirror – `PriorHigh` pe fakeout → `PriorLow` ke neeche close → `BreakoutLow` track.
+3. **Fib golden zone:** 1.0 = fakeout extreme, 0.0 = breakout extreme; levels 0.618 / 0.706 / 0.79.
+   - Long: `GZ = BreakoutHigh - level * (BreakoutHigh - FakeoutLow)`.
+   - Short: `GZ = BreakoutLow + level * (FakeoutHigh - BreakoutLow)`.
+4. **Entry (`InpGZEntryMode`):**
+   - `LIMIT_706` (default): 0.706 pe Buy Limit / Sell Limit.
+   - `ZONE_TOUCH_618`: 0.618 touch hote hi entry.
+   - `ZONE_REJECTION_CLOSE`: candle 0.618–0.79 me jaye aur trade direction me close kare → market.
+   - **Cancel:** entry se pehle `FakeoutLow` / `FakeoutHigh` ke paar close, ya `InpSetupExpiryBars` (30) poore.
+5. **SL / TP / risk:** SL `FakeoutLow - InpSLBufferPts` (Long), `FakeoutHigh + InpSLBufferPts` (Short).
+   TP = 0.0 level (`BreakoutHigh` / `BreakoutLow`). Optional `InpMinRR` 1.8 se kam ho to skip.
+   Lot `InpRiskPercent` 1.0% ÷ SL distance. Ek fakeout–breakout leg = ek trade.
+6. **Visuals:** PriorHigh / PriorLow lines, `FAKEOUT` aur `BOS` markers, shaded golden zone + dashed 0.706, SL/TP lines,
+   state label (`WAIT` / `FAKEOUT` / `BREAKOUT` / `IN_GOLDEN_ZONE`).
+
+**Claude ki tippani (hisaab, SL buffer / spread se pehle):**
+
+| Entry level | RR (TP 0.0, SL 1.0) | Break-even win rate |
+|---|---|---|
+| 0.618 | 1.62R | 38.2% |
+| 0.706 | 2.40R | 29.4% |
+| 0.79 | 3.76R | 21.0% |
+
+- **Takraav:** `ZONE_TOUCH_618` sirf 1.62R deta hai, isliye `InpMinRR = 1.8` ON ho to is mode ki **har trade skip** hogi.
+  1.8R ke liye entry kam se kam 0.643 retracement pe chahiye. `ZONE_REJECTION_CLOSE` me bhi 0.643 se pehle close = skip.
+
+**Banate waqt tay karna (prompt me khula hai):**
+- `InpMinRR` default ON ya OFF; ON ho to `ZONE_TOUCH_618` ke liye alag limit?
+- "Retrace shuru" kab maana jaye (`BreakoutHigh` lock)? Sujhaav: 0.618 touch tak update, limit order bhi saath me move.
+- `InpSetupExpiryBars` breakout candle se gine ya aakhri `BreakoutHigh` se?
+- `InpSLBufferPts` ka default nahi diya.
+
+**Status (18h):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
 ## 19. DD recovery ideas (user ne bheje) – alag EA, alag chart
 1. **First-and-Last order offset:** poore basket ke profit ka wait nahi. Sabse naya trade achhe profit me aaye to
    usko aur sabse zyada loss wale trade (ka hissa) ek saath net profit (jaise +$50 / +$100) pe close karo.
