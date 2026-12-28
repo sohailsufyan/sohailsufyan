@@ -52,3 +52,43 @@ Hard stop 15% vs 65%: identical result – the hard stop never triggered in thes
 | 7 other symbols pooled (ETH, SI, EURUSD, GBPUSD, USDJPY, CL, NQ) | 1,097 | 33.6% | 1.04 | – | – |
 
 Rejected: Fib 0.5 pullback limit entry. Good on the first 60% (gold PF 1.27), losing on the unseen 40% (gold PF 0.80, BTC 0.87).
+
+# SwingZonePullbackEA – H1/H4 bias, breakout + pullback into zones (TradingView Strategy Tester)
+
+- OANDA:XAUUSD and BITSTAMP:BTCUSD, fixed $1,000 risk per trade, so $1,000 = 1R. Commission 0.005% per side on gold, 0.015% on BTC. No swap.
+- Rules were chosen on Aug 2024 – Dec 2026 data. The 2018 – July 2024 rows are the real unseen test, and they failed.
+
+| Set | Trades | Win rate | PF | BUY PF | SELL PF | Total R | Max DD (R) |
+|---|---|---|---|---|---|---|---|
+| Gold M15, 2022-01 → 2026-12 | 958 | 26.4% | 1.30 | 1.49 | 1.07 | +188.8 | 31.3 |
+| Gold M30, 2022-01 → 2026-12 | 507 | 26.0% | 1.19 | 1.53 | 0.83 | +64.1 | 27.6 |
+| Gold M15, 2018-01 → 2024-07 | 1,302 | 23.6% | 0.99 | 1.01 | 0.97 | -6.7 | 102.1 |
+| Gold M30, 2018-01 → 2024-07 | 706 | 22.9% | 0.95 | 1.08 | 0.79 | -25.0 | 76.9 |
+| Gold H1, 2018-01 → 2024-07 | 482 | 25.7% | 0.89 | 1.11 | 0.62 | -31.3 | 57.0 |
+| BTC M15, 2022-01 → 2026-12 | 1,479 | 23.9% | 1.17 | 1.34 | 1.01 | +178.3 | 70.6 |
+
+One BTC trade made +66R, more than a third of the BTC total.
+
+## Setups from the user's images, H1 entries (Python, Yahoo data, Aug 2024 → Dec 2026)
+PF as first 60% / last 40% of the data. "Others" = ETH, SI, EURUSD, GBPUSD, USDJPY, CL, NQ pooled over the full period.
+About 200 variants were tried, so the good rows are partly luck.
+
+| Setup | Gold | BTC | Others |
+|---|---|---|---|
+| Breakout + pullback into 3 of 4 zones, channel exit (this EA, H4 bias) | 1.78 / 1.65 | 1.60 / 1.74 | 1.01 |
+| Donchian 20/10 breakout + H4 trend | 1.46 / 1.44 | 1.23 / 1.47 | 1.04 |
+| EMA 9/21 pullback + H4 trend, 3R | 1.67 / 1.27 | 1.24 / 1.34 | 0.96 |
+| W pattern break, 2R | 1.33 / 1.41 | 1.14 / 0.96 | 0.98 |
+| 4H setup (sweep + BOS + FVG), 2R | 1.58 / 1.97 | 0.53 / 0.68 | 1.05 |
+| Breakout retest | 1.65 / 1.47 | 0.65 / 0.89 | 0.83 |
+| IFVG + CHoCH, 2R | 1.28 / 1.11 | 0.66 / 0.66 | 0.76 |
+| Order block alone, 2R | 1.22 / 0.91 | 0.95 / 0.84 | 0.84 |
+| Wyckoff spring | 1.18 / 0.76 | 1.25 / 1.05 | 1.14 |
+| Breaker block alone | 0.98 / 0.82 | 1.03 / 0.86 | 0.88 |
+| OTE 0.618-0.79 + candle | 0.83 / 1.66 | 1.11 / 1.22 | 0.78 |
+| Fib 0.705 limit entry | 1.34 / 0.62 | 0.87 / 0.79 | 0.80 |
+| Sweep + MSS + FVG | 0.87 / 0.26 | 0.77 / 0.89 | 0.95 |
+| Liquidity sweep reversal, 2R | 0.87 / 0.70 | 1.07 / 0.89 | 0.96 |
+| Engulfing, 2R | 0.83 / 0.80 | 0.96 / 1.29 | 0.95 |
+
+Not tested: volume profile, cup and handle, wedges, VWAP, 1-minute scalp, pairs, mean reversion. Grid and martingale were left out on purpose.

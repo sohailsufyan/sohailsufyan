@@ -1,0 +1,11 @@
+; SwingZonePullbackEA - XAUUSD, H1/H4 bias, M15 entry
+InpMagic=281328
+InpMode=0
+InpEntryTF=15
+InpSetup=0
+InpSide=0
+InpLots=0.01
+InpLegs=2
+InpMaxRiskPct=1.0
+InpDailyLossPct=3.0
+InpMaxDDPct=20.0
