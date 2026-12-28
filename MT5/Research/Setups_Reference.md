@@ -529,6 +529,50 @@ Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Mool roop se stocks ki
 
 **Status (18k):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
 
+### 18l. MODULE 33 – Level-to-Level (LCE) Set-and-Forget Supply & Demand
+Source: Tradewriter ("Why I stopped trading price action & now make $1k/day"). Title ka $1k/day sirf daawa hai; prompt me
+win rate ya backtest nahi diya. Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6).
+
+**L-C-E = Levels → Conditions → Execution.** Candlestick pattern nahi. Levels ke beech (no-man's land) koi entry nahi.
+
+1. **L – Levels:**
+   - Supply / Demand zone = base candle / cluster jahan se displacement `>= InpImpulseATR` (1.8) x ATR(14) nikla **aur**
+     origin / breakout volume `>= InpVolSurgeMult` (1.5) x SMA(Volume, 20).
+   - Unmitigated zones ki ladder: upar `NextSupplyLow` / `NextSupplyHigh`, neeche `NextDemandHigh` / `NextDemandLow`.
+   - Setup tabhi check ho jab price zone ko touch kare.
+2. **C – Conditions:**
+   - **BUY (sirf demand se):** price `InpTrendEMA` (50 ya 200) ke upar **aur** momentum positive (RSI(14) > 50 ya MACD > Signal).
+   - **SELL (sirf supply se):** price EMA ke neeche **aur** momentum negative.
+   - Session (ON/OFF): jaise 09:30–11:30 New York; `InpSessionStartHr` / `InpSessionEndHr`.
+   - **RR gate:** next opposing level tak distance ÷ zone invalidation tak distance `< InpMinRR` (2.0) → skip.
+3. **E – Execution:**
+   - Zone tap pe turant: BUY `NextDemandHigh`, SELL `NextSupplyLow`. Confirmation candle ka wait nahi.
+   - SL: `NextDemandLow - InpSLBufferPts` / `NextSupplyHigh + InpSLBufferPts`.
+   - TP: `NextSupplyLow - InpTPBufferPts` / `NextDemandHigh + InpTPBufferPts`.
+   - **`InpSetAndForget = true`:** trade khulne ke baad sirf TP ya SL; beech me koi exit nahi. Risk `InpRiskPercent` 1.0%.
+4. **Visuals:** supply (red) / demand (green) boxes, `ENTRY LEVEL`, `INVALIDATION SL`, `TARGET LEVEL` lines; panel: `Bias`,
+   `Active Level`, `Next Opposing Level`, `Calculated R:R`, `Set-and-Forget Lock: ON`.
+
+**Claude ki tippani:**
+- **Momentum filter entry se takraata hai:** BUY demand tak girne pe hota hai, aur tab chart TF ka RSI aksar 50 ke neeche aur MACD
+  signal ke neeche hota hai. Same TF pe filter lagaya to achhe pullback bhi skip honge. Sujhaav: trend / momentum HTF pe
+  (jaise entry M15, filter H1 / H4), zone tap chart TF pe.
+- **2R pe break-even win rate 33.3%** (kharche se pehle). RR gate me buffer aur spread wala asli entry / SL / TP lena, sirf zone distance nahi.
+- **Bina confirmation tap entry:** tez news move zone ke aar-paar ja sakta hai. News filter ka option rakhna; NY 10:00 ke US data
+  is session window ke andar aate hain.
+- **Set-and-forget ka matlab** break-even, trailing aur recovery hedge bhi OFF. Isliye ise hedge / DCA wale EA me mix nahi karna;
+  alag EA ya alag magic.
+- **Server time:** 09:30–11:30 New York = 16:30–18:30 (18b wale Vantage GMT+2/+3 hisaab se). Code me sirf ghante (`Hr`) nahi,
+  minute bhi chahiye, warna 09:30 set nahi ho sakta.
+
+**Banate waqt tay karna (prompt me khula hai):**
+- `InpTrendEMA` 50 ya 200? Momentum RSI ya MACD? Kaunsa timeframe?
+- Opposing level na mile (naya high / low) to: skip ya fixed RR? (Sujhaav: skip.)
+- Zone kab mitigated: pehle touch pe ya paar close pe? Ek zone = ek trade? (Sujhaav: ek touch, ek trade.)
+- Base cluster kitni candles ka, zone kitna purana chalega, zone ki max height; `InpSLBufferPts`, `InpTPBufferPts` ke default nahi diye.
+
+**Status (18l):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
 ## 19. DD recovery ideas (user ne bheje) – alag EA, alag chart
 1. **First-and-Last order offset:** poore basket ke profit ka wait nahi. Sabse naya trade achhe profit me aaye to
    usko aur sabse zyada loss wale trade (ka hissa) ek saath net profit (jaise +$50 / +$100) pe close karo.
