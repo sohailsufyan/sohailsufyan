@@ -573,6 +573,62 @@ win rate ya backtest nahi diya. Banana hai: MT5 EA (MQL5) + TradingView (Pine Sc
 
 **Status (18l):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
 
+### 18m. MODULE 34 – 3-Step A+ Supply & Demand + 6 Keys + Close-Only Trail
+Source: Trade with Pat ("The 3 Step A+ Supply & Demand Strategy (That Actually Works)").
+Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Prompt me win rate / backtest nahi diya.
+
+**Step 1 – Zone:**
+- Session London + New York (filter ON/OFF). Optional: NY 9:30 ka 15-min (3 x M5) ORB direction filter.
+- Base se `InpMinImpulseBars` 3+ lagatar strong candles, kam se kam ek FVG. **Key 6:** us leg se BOS zaroori, warna zone reject.
+- Zone size: origin candle badi (`Body >= InpLargeCandleATR * ATR(14)`) → sirf **body**; chhoti (ya 2–3 chhoti base candles) → **wick-to-wick**.
+
+**Step 2 – Trend (3 layer):**
+- Execution TF: HH/HL + bullish BOS (BUY), LH/LL + bearish BOS (SELL).
+- `InpTrendEMA` 50 ke sahi side + doori `|Close - EMA| >= InpMinEMAGapATR * ATR(14)`. Pichhle 20 bars me EMA cross
+  `>= InpMaxEMACrosses` (3) → pause.
+- HTF (`InpHTF`) structure same direction: H1 entry → H4, M5 entry → H1.
+
+**Step 3 – Entry aur 6 keys:**
+
+| Key | Rule |
+|---|---|
+| 1 Fresh | Sirf **pehla touch**; use hua zone hamesha ke liye khatam |
+| 2 Close / wick | Wick andar ya thoda paar + wapas andar close = valid. Far edge ke paar **close** = zone turant delete |
+| 3 Confluence | Zone + purana S/R flip aur/ya Trend EMA = A+ (score ya optional gate) |
+| 4 Extreme | Ek leg me kai zone → sabse neecha demand / sabse uncha supply (`InpPreferExtremeZone`) |
+| 5 Discount / premium | Swing Low–High fib: demand 50% ke neeche, supply 50% ke upar |
+| 6 BOS | Step 1 dekho |
+
+- **Slow approach:** pullback me kam se kam 1 ulti-rang candle aur approach body `<= InpMaxApproachBodyATR * ATR(14)`. Seedha tez girta price → no entry.
+- **Trigger:** valid tap ke baad pehli sahi rang ki candle ke **close** pe entry (demand pe bullish, supply pe bearish).
+
+**SL / exit:**
+- SL demand zone / sweep wick ke neeche (EMA paas ho to uske bhi peeche); supply ke upar.
+- `InpExitMode` A `RECENT_STRUCTURE_RR`: recent swing high / low, `InpMinRR` 1.4 (1.4R–1.85R).
+- `InpExitMode` B `CLOSE_ONLY_TRAIL`: ATR / SuperTrend line; wick pe exit nahi, sirf candle **close** line ke paar ho tab.
+- Risk `InpRiskPercent` 1.0%.
+
+**Visuals:** `FRESH` / `A+ STACK` zone boxes, 50% line, Trend EMA, pink trail line, 6-key checklist HUD.
+
+**Claude ki tippani:**
+- **Rules ka takraav:** Key 5 gehra pullback (50% se neeche) aur Key 3 zone EMA ke paas maangta hai, jabki Step 2 entry pe price ko EMA se
+  **door** aur sahi side chahta hai. Entry ke waqt naapa to A+ setups hi skip honge. Sujhaav: EMA doori impulse / BOS ke waqt naapo,
+  entry ke waqt sirf HTF trend.
+- **Close-only trail ke saath broker pe hard SL hamesha rahe.** Warna news candle close hone tak loss SL se kaafi bada ho sakta hai.
+- **RR kam:** 1.4R pe break-even win rate 41.7%, 1.85R pe 35.1% (kharche se pehle).
+- **Bahut saare filter (~12):** trade kam aur overfit ka risk. Har filter ka alag ON/OFF; pehle zone + BOS + fresh + trigger
+  test, phir ek-ek filter jod ke dekho kaunsa sach me madad karta hai.
+- **18l (Module 33) ke saath:** dono supply / demand. 18l tap pe turant entry, 18m reaction candle ka wait. Zone engine ek hi
+  banake dono entry modes option me de sakte hain.
+
+**Banate waqt tay karna (prompt me khula hai):**
+- Exit mode A ya B default?
+- Tap ke baad reaction candle ka kitni candles tak wait? Tap ke baad entry na mile to zone khatam (Key 1)?
+- ORB filter chahiye ya OFF?
+- Default nahi diye: `InpLargeCandleATR`, `InpMinEMAGapATR`, `InpMaxApproachBodyATR`, trail ka ATR period / multiplier, SL buffer.
+
+**Status (18m):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
 ## 19. DD recovery ideas (user ne bheje) – alag EA, alag chart
 1. **First-and-Last order offset:** poore basket ke profit ka wait nahi. Sabse naya trade achhe profit me aaye to
    usko aur sabse zyada loss wale trade (ka hissa) ek saath net profit (jaise +$50 / +$100) pe close karo.
