@@ -53,8 +53,40 @@ Hard stop 15% vs 65%: identical result – the hard stop never triggered in thes
 
 Rejected: Fib 0.5 pullback limit entry. Good on the first 60% (gold PF 1.27), losing on the unseen 40% (gold PF 0.80, BTC 0.87).
 
-# SwingZonePullbackEA v2.05 – D1/H4/H1 structure, breakout + pullback + ICT + CRT (TradingView Strategy Tester)
+# SwingZonePullbackEA v2.06 – D1/H4/H1 structure, breakout + pullback + ICT + CRT (TradingView)
 
+## v2.06: sideways filter and half booking
+Every signal of the EA rules followed as its own trade: no cap on open trades, no swap, intrabar order SL first. Fixed SL, round-trip cost gold 0.01%, BTC 0.03%. Results are older / newer half.
+
+| | Gold M15 | BTC M15 | Gold M5 | BTC M5 |
+|---|---|---|---|---|
+| Halves | 2019-23 / 2024-26 | 2019-23 / 2024-26 | 2022-06 to 2024-08 / to 2026-12 | 2023-06 to 2025-02 / to 2026-12 |
+| SL, trail step (% of price) | 0.55, 1.4 | 1.0, 0.1 | 0.4, 1.4 | 0.6, 0.1 |
+
+Filter, trend rule 2, no trail, profit factor:
+
+| | Gold M15 | BTC M15 | Gold M5 | BTC M5 |
+|---|---|---|---|---|
+| No filter | 1.05 / 1.38 | 1.06 / 1.15 | 0.95 / 1.26 | 0.91 / 0.98 |
+| H1 EMA 20/50/200 in line | 1.26 / 1.54 | 1.19 / 1.44 | 0.96 / 1.39 | 1.02 / 1.16 |
+| **+ entry timeframe EMA 20/50 (used)** | **1.29 / 1.61** | **1.29 / 1.49** | **1.03 / 1.44** | **1.08 / 1.24** |
+| Trades with it | 5,781 / 3,777 | 9,048 / 4,981 | 5,250 / 7,138 | 6,615 / 6,847 |
+| ADX > 20 instead | 0.97 / 1.24 | 0.99 / 1.03 | 0.88 / 1.14 | – |
+
+Exits with the filter and the EA's trail, win rate and profit factor (M15 rule 0, M5 rule 2):
+
+| | Gold M15 | BTC M15 | Gold M5 | BTC M5 |
+|---|---|---|---|---|
+| One leg | 34/33%, 1.49 / 1.45 | 37/42%, 0.98 / 1.07 | 29/33%, 1.03 / 1.44 | 39/39%, 1.16 / 1.05 |
+| Half closed at 1R | 43/44%, 1.37 / 1.37 | 43/48%, 0.96 / 1.11 | 32/40%, 0.97 / 1.31 | 43/44%, 1.07 / 1.03 |
+| Half at 1R, rest to breakeven (used with 2+ legs) | – | 50/52%, 0.95 / 1.14 | 33/44%, 0.95 / 1.28 | – |
+| One leg, no trail | 34/32%, 1.36 / 1.37 | 1.28 / 1.68 | 1.03 / 1.44 | 23/27%, 1.08 / 1.24 |
+
+- Half booking raises the win rate and lowers the total on gold by 34 to 46% in the newer half.
+- A trail step of 50 price units is small for BTC: on M15 it takes the profit factor from 1.28 / 1.68 to 0.98 / 1.07.
+- The filter was picked on these same years, so a demo run is still the real check.
+
+## v2.05 and earlier, without the sideways filter
 - OANDA:XAUUSD and BITSTAMP:BTCUSD, fixed $1,000 risk per trade, so $1,000 = 1R. Commission 0.005% per side on gold, 0.015% on BTC. No swap.
 - Up to 10 trades open in one direction. Trend rule 0 (two of three agree, none against) unless noted. The EA's risk cap and daily loss limit are not in this test, and neither are the SL trail and the tight re-entry stop.
 - Setups were chosen on Oct – Dec 2026 data and earlier tests. M15 was preferred after the long test, so it still needs a demo run.

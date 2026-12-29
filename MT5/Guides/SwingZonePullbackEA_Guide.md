@@ -1,8 +1,56 @@
-# SwingZonePullbackEA v2.05 – Guide (pure price action)
+# SwingZonePullbackEA v2.06 – Guide (price action + sideways filter)
 
-**Pehle yeh padhein:** M5 ki set files ab trend rule 2 par hain: aam din BTC me 40 aur Gold me 26 trades. 20 ki guarantee nahi hai. Zyada trades me har trade ka fayda kam ho jaata hai aur BTC lambe test me loss me raha. M15 behtar raha. Pehle demo par chalayein.
+**Pehle yeh padhein:** v2.06 sideways market me nayi trade nahi leta. Isliye trades kam ho gayi: M5 par aam din Gold me 12 aur BTC me 14 (pehle 26 aur 40), M15 par 0-1. Pehle demo par chalayein.
 
-Neeche ki table trend rule 0 ki hai:
+## Sideways filter (hamesha ON, koi input nahi)
+BUY ke liye dono cheezein chahiye, SELL iska ulta:
+
+1. **Market trend me ho:** H1 par EMA 20 > EMA 50 > EMA 200. Yeh line na bane to market SIDEWAYS = koi nayi trade nahi.
+2. **Confirmation:** entry timeframe par EMA 20 > EMA 50, aur setup ki candle EMA 50 ke upar close ho.
+
+Khuli trades par iska asar nahi: unka SL, trail aur exit chalta rehta hai.
+
+**EMA kyun chuni?** Saare indicators ek hi trades par test kiye (TradingView, profit factor: purane saal / naye saal):
+
+| | Gold M15 | BTC M15 | Gold M5 | BTC M5 |
+|---|---|---|---|---|
+| Koi filter nahi | 1.05 / 1.38 | 1.06 / 1.15 | 0.95 / 1.26 | 0.91 / 0.98 |
+| **EMA 20/50/200 + confirmation** | **1.29 / 1.61** | **1.29 / 1.49** | **1.03 / 1.44** | **1.08 / 1.24** |
+| Sirf sideways wali trades (ab band) | 0.85 / 1.03 | - | - | 0.67 / 0.76 |
+| ADX > 20 | 0.97 / 1.24 | 0.99 / 1.03 | 0.88 / 1.14 | - |
+| Bollinger width | 1.03 / 1.28 | - | - | - |
+| RSI > 50 (H1) | 1.10 / 1.41 | - | - | - |
+| Stochastic RSI | 1.02 / 1.39 | - | - | - |
+
+- M15: 2019-23 / 2024-26. Gold M5: Jun 2022 - Aug 2024 / Sep 2024 - 2026. BTC M5: Jun 2023 - Feb 2025 / Mar 2025 - 2026.
+- Trend rule 2, fixed SL (price ka 0.4-1%), trail, 20 trades ki hadd aur swap ke bina. "-" = nahi naapa.
+- Fibonacci pullback setup ke andar pehle se hai.
+- Filter inhi saalon ka data dekhkar chuna gaya, isliye asli saboot demo hoga.
+
+## Win rate badhana: Legs 2 ya zyada
+- **Legs 1:** poori trade chalti hai, koi TP nahi. Win rate kam, winners bade.
+- **Legs 2 ya zyada (hedging account):** har doosri leg ka TP 1 x SL par. Gold SL $15 ho to +$15 par aadhi legs profit me band. Wahin baki legs ka SL entry par (breakeven) aa jaata hai, aur woh trail ke saath chalti hain. Legs 3 me 1 leg aur 5 me 2 legs book hoti hain.
+- Yeh breakeven fixed SL aur $50 step se pehle bhi lag sakta hai.
+- Risk ki hadd se trade 1 hi leg ki rah jaye to TP nahi lagta, sirf breakeven lagta hai.
+- Netting account par saari legs ek position ban jaati hain, isliye wahan half booking nahi hoti.
+
+| EA ke trail ke saath, purane / naye saal | Legs 1: win rate | PF | Legs 2: win rate | PF |
+|---|---|---|---|---|
+| Gold M15 (rule 0) | 34% / 33% | 1.49 / 1.45 | 43% / 44% * | 1.37 / 1.37 * |
+| Gold M5 (rule 2) | 29% / 33% | 1.03 / 1.44 | 33% / 44% | 0.95 / 1.28 |
+| BTC M15 (rule 0) | 37% / 42% | 0.98 / 1.07 | 50% / 52% | 0.95 / 1.14 |
+| BTC M5 (rule 2) | 39% / 39% | 1.16 / 1.05 | 43% / 44% * | 1.07 / 1.03 * |
+
+\* baki legs ke breakeven ke bina naapa.
+
+- **Win rate badhta hai, par Gold me kul fayda 34-46% kam ho jaata hai** (naye saal, barabar risk par), kyunki bade winners aadhe reh jaate hain. Zyada win rate = zyada profit nahi.
+- Strict entry (RSI 55, sirf breakout, H4 EMA, 3 me se 3 trend) se nateeja har symbol par behtar nahi hua, isliye nahi dali.
+
+## BTC aur $50 trail
+BTC me $50 bahut chhoti chaal hai. BTC M15 ke usi test me trail ke saath PF 0.98 / 1.07 raha, bina trail 1.28 / 1.68. Set file me aapka 50 hi rakha hai; BTC M15 par `InpTrailStep = 0` demo me zaroor aazmayein.
+
+## v2.05 ke purane numbers
+Yahan se neeche ke saare test **sideways filter se pehle** ke hain. Trend rule 0:
 
 | | M5 (zyada trades) | M15 (behtar nateeja) |
 |---|---|---|
@@ -12,7 +60,7 @@ Neeche ki table trend rule 0 ki hai:
 | BTC profit factor | 1.05 (2022-26) | 1.13 (2018-26) |
 
 ## Trend: sirf BUY ya sirf SELL
-Koi indicator nahi. D1, H4 aur H1 par candles ke aakhri do swing high aur do swing low dekhe jaate hain:
+D1, H4 aur H1 par candles ke aakhri do swing high aur do swing low dekhe jaate hain:
 
 - **HH + HL = UP**
 - **LH + LL = DOWN**
@@ -60,7 +108,7 @@ Har setup candle CLOSE hone par hi banta hai.
 - SL hamesha broker ke paas rehta hai.
 - **Fixed SL (InpFixedSL):** entry se kitne $ peeche SL lage. Gold 15 = BUY 4000 par SL 3985. Har setup aur re-entry par yahi lagta hai. 0 = SL setup ke hisaab se (upar likha hua).
 - Fixed SL tab tak nahi hilti jab tak price ek trail step ($50) aapke haq me na chale. Bilkul na hile, iske liye `InpTrailStep = 0`.
-- Fixed TP nahi. Pichhli 40 candles (H1 entry par 20) ke low ke neeche candle close ho to saari khuli BUY trades band.
+- Legs 1 me TP nahi (Legs 2+ upar dekhein). Pichhli 40 candles (H1 entry par 20) ke low ke neeche candle close ho to saari khuli BUY trades band.
 - 10 din ki candles poori hone par trade band.
 
 ## SL trail (InpTrailStep)
@@ -113,7 +161,7 @@ Yeh table trend rule 0, max 10 trades aur setup wale SL (InpFixedSL = 0) ki hai.
 | InpTrendRule | 2 | 0 = 3 me se 2, 1 = teeno, 2 = 3 me se 2 aur mila-jula ho to pichhla trend |
 | InpMaxTrades | 20 | Ek saath kitni trades khuli reh sakti hain (1-20). 0 = nayi trade band, khuli trades chalti rahengi |
 | **InpLots** | 0.01 | Har leg ka lot |
-| **InpLegs** | 1 | Har trade me kitni legs |
+| **InpLegs** | 1 | Har trade me kitni legs. 2 ya zyada = aadhi legs 1 x SL par profit me band |
 | InpMaxRiskPct | 2.0 | **Saari khuli trades** ka milakar SL par max loss, balance ka % (0 se 100). 0 = limit band |
 | InpDailyLossPct | 3 | Din ke shuru ki equity se itna % loss = us din nayi trade nahi. Khuli trades band nahi hoti. 0 = off |
 | **InpFixedSL** | 0 | Entry se kitne $ peeche SL. 0 = setup ka SL |
@@ -130,7 +178,7 @@ Yeh table trend rule 0, max 10 trades aur setup wale SL (InpFixedSL = 0) ki hai.
 | BTCUSD_M15.set | 281338 | $500 | 0 | 10 | Behtar test nateeja |
 
 - Ek symbol par M5 **ya** M15 lagayein, dono nahi. Dono saath lagane se risk double hoga.
-- v1.00 chal raha ho to pehle uski trades band karein, phir yeh version lagayein. v1.00 ki set files isme mat load karein.
+- v2.05 ki set files v2.06 me bhi chalti hain, inputs wahi 10 hain. v1.00 ki set files mat load karein.
 
 ## Risk aur balance
 Fixed SL par hisaab seedha hai: 0.01 lot Gold, SL $15 = **$15 loss**. 0.01 lot BTC, SL $300 = **$3 loss**. 20 trades saath khuli hon to Gold me 20 x $15 = $300; 2% ki hadd par iske liye $15,000 balance chahiye, warna trades kam aayengi.
@@ -175,6 +223,10 @@ Chart ke panel me D1, H4, H1 ka trend aur wajah likhi hoti hai:
 
 | Panel par | Matlab |
 |---|---|
+| Market: SIDEWAYS / Sideways market, no trade | H1 EMA 20/50/200 line me nahi hain |
+| H1 EMAs are against the trend, no trade | EMA aur structure ulti taraf hain |
+| ... without EMA confirmation | Setup bana, par entry timeframe ki EMA saath nahi |
+| Not enough H1 history for EMA 200 | H1 ka chart ek baar kholein, history load hogi |
 | No clear trend, no trade | Structure mila-jula hai |
 | Only BUY, waiting for a setup | Trend UP hai, setup ka intezaar |
 | one leg risks ... limit is | Balance ke hisaab se risk zyada, trade skip |
@@ -189,8 +241,14 @@ Chart ke panel me D1, H4, H1 ka trend aur wajah likhi hoti hai:
 4. Phir 2-3 mahine demo.
 
 ## Bug check
-- v2.00 asli MT5 par compile hokar demo me trades le chuka hai. v2.05 (trail, tight re-entry, fixed SL, rule 2) abhi sirf nakli MT5 (C++) me chala hai. Purane rule par Gold aur BTC ki saari 1,239 entries Python test se match hui. Rule 2 + fixed SL par 3,578 me se 3,512; baaki me se zyadatar isliye ki EA me 20 trades ki hadd bhari thi.
-- 18 tarah ke tests: har candle par restart, order fail, adhoori legs, close fail, data late, EA band rehna, netting account, bada spread, withdrawal, SL change fail. Crash, double trade, hedge ya risk ki hadd todna nahi mila.
+v2.00 asli MT5 par compile hokar demo me trades le chuka hai. **v2.06 abhi asli MT5 me compile nahi hua** (MetaEditor me F7 dabayein); yeh paanch checks nakli MT5 (C++) aur TradingView par hue:
+
+1. **Entries ka milaan:** 60 din, Gold aur BTC M5. Alag likhe Python test ki 2,078 entries me se 2,055 EA me bhi mili, direction bhi same. Baki 23 sab BTC rule 2 ki hain, shayad 20 trades ki hadd alag samay par bharne se.
+2. **Half booking ka milaan:** Legs 2 aur 5 par wahi test. Har trade me legs ki ginti sahi, Gold ka win rate dono me same; BTC me candle ke andar ke raaste ka andaza alag hone se 2-4% farak.
+3. **Fault tests (16):** har candle par restart, order fail, adhoori legs, close fail, SL change fail, data late, EA band rehna, netting, withdrawal, chhoti H1 history, chhota balance, sab ek saath. Crash, double trade, hedge ya risk ki hadd todna nahi mila.
+4. **Code line-by-line:** ek kamzori mili aur theek hui. Pehle ek trade ki SL change fail hone par baki trades ki SL bhi 5 second rukti thi.
+5. **13 runs:** 9 symbols (Gold, BTC, ETH, EURUSD, GBPUSD, USDJPY, NQ, silver, crude oil) aur M5, M15, M30, H1 entry. Koi error nahi. TradingView file Gold M5 par chali: 108 trades, sideways ya ulti taraf 0.
+
 - Netting account par ek symbol par ek hi position hoti hai, isliye wahan ek time par ek hi trade chalegi. Hedging account behtar hai.
 
 Grid, martingale, DCA aur hedge nahi hai. Profit ki guarantee nahi hai.
