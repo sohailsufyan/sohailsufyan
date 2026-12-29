@@ -1,0 +1,367 @@
+//@version=6
+// SwingZonePullback: chart view of SwingZonePullbackEA (MT5).
+// Chart: only BUY, SELL and EXIT marks. Top right: bias and the levels of the trade.
+// Bias    : D1, H4 and H1 swing structure (HH + HL = up, LH + LL = down).
+// Entries : breakout (BOS), pullback, re-entry, ICT (sweep + MSS + FVG), CRT (H1/H4).
+// Exit    : SL (with trail), or a close beyond the last 40 candles, or 10 days.
+// TP1-TP3 are guide levels in R. The EA has no TP, so a TP does not close the trade.
+// Signals appear when the candle closes and do not repaint. Use on M5, M15, M30 or H1.
+// One trade at a time, to keep the chart clean. The EA can hold up to 20.
+indicator("Swing Zone Pullback - BUY / SELL / EXIT", "SwingZone", overlay=true, max_bars_back=600)
+
+trendIn = input.string("Hold last trend (more trades)", "Trend rule", options=["Hold last trend (more trades)", "2 of 3 agree", "All 3 agree"])
+slIn = input.string("Auto", "SL type", options=["Auto", "Fixed $", "From setup"], tooltip="Auto: gold 15 on M5, 20 on M15 and above. BTC 300 on M5, 500 on M15 and above. Other symbols: from setup.")
+slUsd = input.float(15.0, "Fixed SL: price $ behind entry", minval=0.0)
+step = input.float(50.0, "Trail step in price $ (0 = off)", minval=0.0)
+r1 = input.float(1.0, "TP1 (x SL distance)", minval=0.1, step=0.5)
+r2 = input.float(2.0, "TP2 (x SL distance)", minval=0.1, step=0.5)
+r3 = input.float(3.0, "TP3 (x SL distance)", minval=0.1, step=0.5)
+extra = input.bool(false, "Show the EA's extra entries as small triangles")
+sizeIn = input.string("Small", "Panel size", options=["Tiny", "Small", "Normal"])
+
+mins = timeframe.in_seconds() / 60
+okTf = timeframe.isintraday and mins >= 5 and mins <= 60 and chart.is_standard
+isGold = str.contains(syminfo.ticker, "XAU") or str.contains(syminfo.ticker, "GOLD")
+isBtc = str.contains(syminfo.ticker, "BTC") or str.contains(syminfo.ticker, "XBT")
+fix = slIn == "Fixed $" ? slUsd : slIn == "Auto" ? (isGold ? (mins < 15 ? 15.0 : 20.0) : isBtc ? (mins < 15 ? 300.0 : 500.0) : 0.0) : 0.0
+X = mins >= 60 ? 20 : 40
+maxHold = int(14400 / math.max(mins, 1))
+
+// ---------- bias ----------
+// values of the last closed candle of the higher timeframe: direction, last swing high and low, average range
+f_st() =>
+    p = ta.pivothigh(high, 3, 3)
+    q = ta.pivotlow(low, 3, 3)
+    var float h1 = na
+    var float h2 = na
+    var float l1 = na
+    var float l2 = na
+    if not na(p)
+        h2 := h1
+        h1 := p
+    if not na(q)
+        l2 := l1
+        l1 := q
+    d = h1 > h2 and l1 > l2 ? 1 : h1 < h2 and l1 < l2 ? -1 : 0
+    r = ta.sma(ta.tr(true), 14)
+    [d[1], h1[1], l1[1], r[1]]
+[td, dh, dl, dr] = request.security(syminfo.tickerid, "1D", f_st(), lookahead=barmerge.lookahead_on)
+[t4, fh, fl, fr] = request.security(syminfo.tickerid, "240", f_st(), lookahead=barmerge.lookahead_on)
+[t1, hh1, hl1, hr1] = request.security(syminfo.tickerid, "60", f_st(), lookahead=barmerge.lookahead_on)
+sm = nz(td) + nz(t4) + nz(t1)
+need = trendIn == "All 3 agree" ? 3 : 2
+var int bias = 0
+if sm >= need
+    bias := 1
+else if sm <= -need
+    bias := -1
+else if trendIn != "Hold last trend (more trades)"
+    bias := 0
+
+// ---------- setups, written for BUY; SELL uses negative prices ----------
+a = ta.sma(ta.tr(true), 14)
+n1 = timeframe.change("60")
+n4 = timeframe.change("240")
+f_crt(o, h, l, c, nw) =>
+    var float cl = na
+    var float ch = na
+    var float pl = na
+    var float ph = na
+    var float low_ = na
+    var bool done = false
+    s = 0.0
+    ok = false
+    if nw
+        pl := cl
+        ph := ch
+        cl := l
+        ch := h
+        low_ := na
+        done := false
+    else
+        cl := math.min(cl, l)
+        ch := math.max(ch, h)
+    if not na(pl) and not done
+        if l < pl
+            low_ := na(low_) ? l : math.min(low_, l)
+        if not na(low_) and c > pl and c < (pl + ph) / 2 and c > o
+            done := true
+            ok := true
+            s := low_ - 0.15 * a
+    [ok, s]
+f_side(o, h, l, c, t) =>
+    var int k = na
+    var int used = na
+    var float lo = na
+    var float hi = na
+    var int i0 = na
+    var int im = na
+    var int kk = na
+    var float tl = na
+    var int cnt = 0
+    var int kl = na
+    var int ul = na
+    var float sw = na
+    var int si = na
+    var float sh = na
+    var float z0 = na
+    var float z1 = na
+    var float zs = na
+    var int zi = na
+    sig = 0
+    sl = 0.0
+    p2 = 0
+    s2 = 0.0
+    p3 = false
+    s3 = 0.0
+    hh = ta.highest(h, 7)
+    ll = ta.lowest(l, 7)
+    rg = h - l
+    conf = rg > 0 and ((c > o and c[1] < o[1] and c >= o[1]) or (math.min(o, c) - l >= 0.5 * rg and c - l >= 0.6 * rg))
+    if bar_index > 60
+        if h[3] == hh
+            k := bar_index - 3
+        if l[3] == ll
+            kl := bar_index - 3
+        // pullback into a zone of the last leg
+        if not na(lo)
+            if h > hi
+                hi := h
+                tl := 1e18
+            tl := math.min(tl, l)
+            leg = hi - lo
+            if c < lo or bar_index - i0 > 48
+                lo := na
+            else if bar_index > i0 + 1 and hi - tl >= 0.236 * leg and conf and t == 1
+                z = tl >= hi - 0.79 * leg and tl <= hi - 0.382 * leg   // Fibonacci
+                om = bar_index - im
+                oi = bar_index - i0
+                if not z                                               // FVG
+                    for q = om - 1 to math.max(oi - 1, 0)
+                        if l[q] > h[q + 2] and tl <= l[q] and c >= h[q + 2]
+                            z := true
+                            break
+                if not z                                               // order block at the leg start
+                    for q = om to om + 4
+                        if c[q] < o[q]
+                            z := tl <= h[q] and c >= l[q]
+                            break
+                if not z                                               // order block at the breakout
+                    for q = oi + 1 to oi + math.max(1, i0 - im)
+                        if c[q] < o[q]
+                            z := tl <= h[q] and c >= l[q]
+                            break
+                if not z                                               // breaker block
+                    kq = bar_index - kk
+                    for q = kq to kq + 4
+                        if c[q] > o[q]
+                            z := tl <= h[kq] and c >= l[q]
+                            break
+                if z
+                    p2 := cnt > 0 ? 6 : 2
+                    // a re-entry has its SL below the new dip
+                    s2 := (cnt > 0 ? math.max(lo, math.min(tl, c - 0.351 * a)) : lo) - 0.15 * a
+                    cnt += 1
+                    tl := 1e18
+        // breakout of the last swing high
+        if not na(k) and (na(used) or k != used)
+            n = bar_index - k
+            if n < 300
+                if c > h[n]
+                    used := k
+                    m = n
+                    for q = n to 0
+                        if l[q] < l[m]
+                            m := q
+                    L = l[m]
+                    H = h[m]
+                    for q = m to 0
+                        H := math.max(H, h[q])
+                    if h - L >= 3 * a and rg > 0 and (c - l) >= 0.6 * rg and t == 1
+                        sig := 1
+                        sl := h - 0.786 * (h - L) - 0.15 * a
+                    if H - L >= 2 * a
+                        lo := L
+                        hi := H
+                        i0 := bar_index
+                        im := bar_index - m
+                        kk := k
+                        tl := 1e18
+                        cnt := 0
+        // ICT: sweep of a swing low, close above the swing high with an FVG, dip into it
+        if not na(kl) and (na(ul) or kl != ul)
+            nl = bar_index - kl
+            if nl < 300
+                if l < l[nl]
+                    ul := kl
+                    sw := l
+                    si := bar_index
+                    sh := na(k) ? 1e18 : bar_index - k < 300 ? h[bar_index - k] : 1e18
+        skip = false
+        if not na(sw)
+            if l < sw
+                sw := l
+                si := bar_index
+            if bar_index - si > 36
+                sw := na
+            else if c > sh
+                zi := na
+                if bar_index - si > 0
+                    for q = 0 to bar_index - si - 1
+                        if l[q] > h[q + 2]
+                            z0 := h[q + 2]
+                            z1 := l[q]
+                            zs := sw
+                            zi := bar_index
+                            break
+                sw := na
+                skip := true
+        if not skip and not na(zi)
+            if c < z0 or bar_index - zi > 36
+                zi := na
+            else if l <= z1 and c > o
+                if t == 1
+                    p3 := true
+                    s3 := zs - 0.15 * a
+                zi := na
+    [c1, x1] = f_crt(o, h, l, c, n1)
+    [c4, x4] = f_crt(o, h, l, c, n4)
+    if sig == 0 and p2 > 0
+        sig := p2
+        sl := s2
+    if sig == 0 and p3
+        sig := 3
+        sl := s3
+    if sig == 0 and c1 and t == 1
+        sig := 4
+        sl := x1
+    if sig == 0 and c4 and t == 1
+        sig := 5
+        sl := x4
+    [sig, sl]
+[sb, slb] = f_side(open, high, low, close, bias)
+[ss, sls] = f_side(-open, -low, -high, -close, -bias)
+lowNow = ta.lowest(low, X)
+highNow = ta.highest(high, X)
+
+// ---------- the trade ----------
+var int pos = 0          // 1 BUY, -1 SELL, 0 flat
+var int side = 0         // side of the last trade, stays after the exit
+var float en = na
+var float sl0 = na
+var float sl = na
+var float best = na      // best move in favour
+var int eb = 0
+var int setup = 0
+var float xp = na        // exit price
+var string why = ""
+buy = false
+sell = false
+exitL = false
+exitS = false
+win = false
+outTxt = ""            // text of the exit alert; a new trade can start on the same candle
+more = 0
+if barstate.isconfirmed and okTf
+    if pos != 0
+        // in BUY view
+        e = pos * en
+        s = pos * sl
+        op = pos * open
+        hi = pos > 0 ? high : -low
+        lo = pos > 0 ? low : -high
+        cl = pos * close
+        x = float(na)
+        if step > 0 and nz(t1[1]) == pos and (fix <= 0 or best >= step)   // H1 trends: SL behind its last swing
+            lv = (pos > 0 ? hl1[1] : -hh1[1]) - 0.15 * hr1[1]
+            if lv < op
+                s := math.max(s, lv)
+        if lo <= s
+            x := math.min(s, op)
+            why := s > pos * sl0 + syminfo.mintick / 2 ? "trail SL" : "SL"
+        else
+            best := math.max(best, hi - e)
+            if step > 0 and hi - e >= step and nz(t1) != pos              // steps: breakeven first, then one step behind
+                s := math.max(s, e + step * math.floor((hi - e - step) / step + 1e-9))
+                if cl <= s
+                    x := s
+                    why := "trail SL"
+            if na(x) and cl < (pos > 0 ? lowNow[1] : -highNow[1])
+                x := cl
+                why := str.tostring(X) + " candle break"
+            if na(x) and bar_index - eb >= maxHold
+                x := cl
+                why := "10 days"
+        sl := pos * s
+        if not na(x)
+            xp := pos * x
+            exitL := pos > 0
+            exitS := pos < 0
+            win := x > e
+            outTxt := str.tostring(xp, format.mintick) + ", " + why
+            pos := 0
+    dir = sb > 0 ? 1 : ss > 0 ? -1 : 0
+    if dir != 0
+        lvl = fix > 0 ? close - dir * fix : dir > 0 ? slb : -sls
+        if fix > 0 or dir * (close - lvl) >= 0.5 * a
+            if pos == 0
+                pos := dir
+                side := dir
+                en := close
+                sl0 := lvl
+                sl := lvl
+                best := 0.0
+                eb := bar_index
+                setup := dir > 0 ? sb : ss
+                xp := na
+                why := ""
+                buy := dir > 0
+                sell := dir < 0
+            else if pos == dir
+                more := dir
+
+risk = math.abs(en - sl0)
+tp1 = en + side * r1 * risk
+tp2 = en + side * r2 * risk
+tp3 = en + side * r3 * risk
+
+// ---------- chart marks ----------
+plotshape(buy, "BUY", shape.labelup, location.belowbar, #0f9d58, text="BUY", textcolor=color.white, size=size.small)
+plotshape(sell, "SELL", shape.labeldown, location.abovebar, #d93025, text="SELL", textcolor=color.white, size=size.small)
+plotshape(exitL and win, "EXIT BUY, profit", shape.xcross, location.abovebar, #0f9d58, text="EXIT", textcolor=#0f9d58, size=size.tiny)
+plotshape(exitL and not win, "EXIT BUY, loss", shape.xcross, location.abovebar, #e37400, text="EXIT", textcolor=#e37400, size=size.tiny)
+plotshape(exitS and win, "EXIT SELL, profit", shape.xcross, location.belowbar, #0f9d58, text="EXIT", textcolor=#0f9d58, size=size.tiny)
+plotshape(exitS and not win, "EXIT SELL, loss", shape.xcross, location.belowbar, #e37400, text="EXIT", textcolor=#e37400, size=size.tiny)
+plotshape(extra and more > 0, "Extra BUY", shape.triangleup, location.belowbar, color.new(#0f9d58, 40), size=size.tiny)
+plotshape(extra and more < 0, "Extra SELL", shape.triangledown, location.abovebar, color.new(#d93025, 40), size=size.tiny)
+
+// ---------- panel, top right ----------
+f_p(v) => na(v) ? "-" : str.tostring(v, format.mintick)
+f_ar(d) => d > 0 ? "▲" : d < 0 ? "▼" : "–"
+f_setup(n) => n == 1 ? "Breakout" : n == 2 ? "Pullback" : n == 6 ? "Re-entry" : n == 3 ? "ICT" : "CRT"
+tz = sizeIn == "Tiny" ? size.tiny : sizeIn == "Normal" ? size.normal : size.small
+green = #0f9d58
+red = #d93025
+var table tb = table.new(position.top_right, 2, 11, bgcolor=#131722, border_color=#2a2e39, border_width=1, frame_color=#2a2e39, frame_width=1)
+f_row(r, n, v, col) =>
+    table.cell(tb, 0, r, n, text_color=#9aa0ac, text_halign=text.align_left, text_size=tz)
+    table.cell(tb, 1, r, v, text_color=col, text_halign=text.align_right, text_size=tz)
+if barstate.islast
+    f_row(0, "Swing Zone", okTf ? "M" + str.tostring(mins) : "Use M5 - H1", okTf ? color.white : #e37400)
+    f_row(1, "Bias", bias > 0 ? "▲ BUY only" : bias < 0 ? "▼ SELL only" : "– Wait", bias > 0 ? green : bias < 0 ? red : color.white)
+    f_row(2, "D1 H4 H1", f_ar(td) + "  " + f_ar(t4) + "  " + f_ar(t1), color.white)
+    f_row(3, "Trade", side == 0 ? "-" : (side > 0 ? "BUY " : "SELL ") + (pos != 0 ? "OPEN" : "CLOSED") + " · " + f_setup(setup), side == 0 or pos == 0 ? color.white : side > 0 ? green : red)
+    f_row(4, "Entry", f_p(en), color.white)
+    f_row(5, "SL", f_p(sl) + (math.abs(sl - sl0) > syminfo.mintick / 2 ? " (trail)" : ""), red)
+    f_row(6, "TP1", f_p(tp1) + (best >= r1 * risk ? " ✓" : ""), green)
+    f_row(7, "TP2", f_p(tp2) + (best >= r2 * risk ? " ✓" : ""), green)
+    f_row(8, "TP3", f_p(tp3) + (best >= r3 * risk ? " ✓" : ""), green)
+    f_row(9, "Exit", side == 0 ? "-" : pos == 0 ? f_p(xp) + " (" + why + ")" : pos > 0 ? "close < " + f_p(barstate.isconfirmed ? lowNow : lowNow[1]) : "close > " + f_p(barstate.isconfirmed ? highNow : highNow[1]), color.white)
+    pl = side * ((pos != 0 ? close : xp) - en)
+    f_row(10, "P/L", side == 0 ? "-" : (pl > 0 ? "+" : "") + str.tostring(pl, "0.00") + " (" + str.tostring(pl / risk, "0.0") + "R)", pl > 0 ? green : pl < 0 ? red : color.white)
+
+// ---------- alerts: choose "Any alert() function call" ----------
+if exitL or exitS
+    alert((exitL ? "EXIT BUY " : "EXIT SELL ") + syminfo.ticker + " at " + outTxt, alert.freq_once_per_bar_close)
+if buy or sell
+    alert((buy ? "BUY " : "SELL ") + syminfo.ticker + " entry " + f_p(en) + ", SL " + f_p(sl0) + ", TP1 " + f_p(tp1) + ", TP2 " + f_p(tp2) + ", TP3 " + f_p(tp3), alert.freq_once_per_bar_close)

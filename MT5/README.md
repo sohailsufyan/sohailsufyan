@@ -434,4 +434,5 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 - Ek direction me kai trades saath (default 20), sabka kul SL risk default me balance ke 2% tak (0-100%, 0 = band), daily loss ki hadd (kul drawdown ki hadd nahi), SL trail (H1 HH-HL ho to HL ke neeche, warna $50 ke steps), tight SL wali re-entry, fixed SL input (entry se $ peeche), Lots aur Legs alag inputs, 10 inputs, DCA/hedge nahi
 - **M5 set files (trend rule 2): aam din Gold 26, BTC 40 trades. Lambe test me kamzor: Gold PF 0.99 – 1.13 (kharche par nirbhar), BTC 0.93. Rule 0 me kam trades, behtar nateeja. M15 par 3 trades, PF 1.31 (2018 – 2026). Sirf demo par shuru karein.**
 - Presets: `Presets/SwingZonePullback/` (Gold M5 281329, M15 281328; BTC M5 281339, M15 281338)
+- TradingView indicator: `../TradingView/SwingZonePullback.pine` (chart par sirf BUY / SELL / EXIT, upar right me bias, entry, SL, TP1-3 ka panel; ek time par ek trade)
 - Guide: `Guides/SwingZonePullbackEA_Guide.md`, book: `Guides/SwingZonePullback_Book_Hinglish.pdf`
