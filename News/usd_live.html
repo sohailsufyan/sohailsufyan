@@ -32,10 +32,12 @@ button:focus-visible,a:focus-visible{outline:3px solid currentColor;outline-offs
 #ts h2{color:light-dark(#123fa8,#a9c4ff)}#ns h2{color:light-dark(#5a1fa8,#d3b5ff)}#ts button{border-color:light-dark(#123fa8,#a9c4ff);color:light-dark(#123fa8,#a9c4ff)}
 .head{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;min-height:44px}
 ul{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:10px}li{background:var(--card);border-radius:8px;padding:12px 14px}
-li p{overflow-wrap:anywhere}li a{color:inherit;text-decoration:none}li a:hover{text-decoration:underline}
+li p{overflow-wrap:anywhere}
 .meta{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;font-size:14px;color:var(--dim);margin-bottom:4px}
 .tag{font-weight:600;font-size:13px;padding:1px 8px;border-radius:4px;background:light-dark(#e8eaf0,#343b57);color:var(--ink)}
 .STRONG{background:var(--green);color:#fff}.WEAK,.High{background:var(--red);color:#fff}
+.src{display:flex;flex-wrap:wrap;gap:0 18px}.src a,.fig a,#tick a,.more{font-weight:600;font-size:14px;text-decoration:underline;text-underline-offset:3px;color:light-dark(#123fa8,#a9c4ff);display:inline-flex;align-items:center;min-height:44px}
+.fig a,#tick a{color:inherit}#hot .src a{color:#123fa8}#ns .src a,#ns .more{color:light-dark(#5a1fa8,#d3b5ff)}
 .new{color:#14161a;background:#ffcf33;border-radius:4px;padding:1px 8px;font-weight:600;font-size:13px}
 #hot .t{font-size:18px;font-weight:600}
 @media(max-width:760px){#low{grid-template-columns:minmax(0,1fr)}#low section{padding-inline:16px!important}#chart{height:200px}#figs{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.DXY{grid-column:1/-1}.fig{padding-inline:16px!important}.big{font-size:28px}}
@@ -47,9 +49,9 @@ li p{overflow-wrap:anywhere}li a{color:inherit;text-decoration:none}li a:hover{t
 <div id="figs"></div>
 <div id="tick" class="band" hidden></div>
 <section id="hot" class="band"><h2>Red news: USD high impact</h2><p class="dim">Sirf High impact events, India time.</p><ul id="cal"><li class="dim">Load ho raha hai…</li></ul></section>
-<div id="low"><section id="ts"><div class="head"><h2>Trump posts</h2><button id="all" type="button" aria-pressed="false">Sab posts dikhao</button></div><ul id="trump"><li class="dim">Load ho raha hai…</li></ul></section>
+<div id="low"><section id="ts"><div class="head"><h2>Trump posts</h2><button id="all" type="button" aria-pressed="false">Sab posts dikhao</button></div><a class="more" href="https://truthsocial.com/@realDonaldTrump" target="_blank" rel="noopener noreferrer">Trump ka asli Truth Social account</a><ul id="trump"><li class="dim">Load ho raha hai…</li></ul></section>
 <section id="ns"><div class="head"><h2>Badi news: USD, gold, BTC</h2></div><ul id="news"><li class="dim">Load ho raha hai…</li></ul></section></div>
-<section class="dim band"><p>STRONG / WEAK tag headline ke shabdon se lagaya gaya andaza hai, pakka nahi. NOT CLEAR matlab headline se dollar ki direction saaf nahi. Yeh trade advice nahi hai.</p><p>Jab page khula ho: price har 1 minute, news har 2 minute, calendar har 15 minute. Source: Yahoo Finance, ForexFactory, trumpstruth.org, Google News (Reuters, CNBC, Bloomberg, AP).</p></section>
+<section class="dim band"><p>STRONG / WEAK tag headline ke shabdon se lagaya gaya andaza hai, pakka nahi. NOT CLEAR matlab headline se dollar ki direction saaf nahi. Yeh trade advice nahi hai.</p><p>Har item ke neeche source ka link hai. Trade se pehle wahan khud check kar lo.</p><p>Jab page khula ho: price har 1 minute, news har 2 minute, calendar har 15 minute. Source: Yahoo Finance, ForexFactory, trumpstruth.org, Google News (Reuters, CNBC, Bloomberg, AP).</p></section>
 </main><script>
 {
 const $=i=>document.getElementById(i),HR=36e5,PS='Parallel Search',VT='VT Markets Custome MCP',TD='Twelve Data';
@@ -59,6 +61,12 @@ const hm=ms=>fmt(ms,{hour:'2-digit',minute:'2-digit'}),dt=ms=>fmt(ms,{weekday:'s
 const num=(v,d=2)=>v.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
 const pct=v=>v==null?'n/a':(v>0?'+':'')+v.toFixed(2)+'%';
 const span=ms=>{const m=Math.max(0,Math.round(ms/6e4));return m<60?m+' min':m<1440?Math.floor(m/60)+' ghante '+m%60+' min':Math.floor(m/1440)+' din '+Math.floor(m%1440/60)+' ghante'};
+
+// ---- links to check each item at its source
+const link=(t,u)=>{const a=el('a','',t);a.href=u;a.target='_blank';a.rel='noopener noreferrer';return a};
+const links=(...a)=>el('div','src',...a.filter(x=>x&&/^https:\/\//.test(x[1])).map(x=>link(...x)));
+const OFFICIAL=[[/adp/i,'ADP','https://adpemploymentreport.com/'],[/fomc|federal funds|fed chair/i,'Federal Reserve','https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm'],[/non-farm employment change|unemployment rate|average hourly/i,'BLS','https://www.bls.gov/news.release/empsit.nr0.htm'],[/\bcpi\b/i,'BLS','https://www.bls.gov/cpi/'],[/\bppi\b/i,'BLS','https://www.bls.gov/ppi/'],[/jolts/i,'BLS','https://www.bls.gov/jlt/'],[/pce/i,'BEA','https://www.bea.gov/data/personal-consumption-expenditures-price-index'],[/gdp/i,'BEA','https://www.bea.gov/data/gdp/gross-domestic-product'],[/retail sales/i,'Census Bureau','https://www.census.gov/retail/sales.html'],[/unemployment claims/i,'Labor Department','https://www.dol.gov/ui/data.pdf'],[/\bism\b/i,'ISM','https://www.ismworld.org/supply-management-news-and-reports/reports/ism-pmi-reports/']];
+const ffDay=d=>'https://www.forexfactory.com/calendar?day='+['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'][+d.slice(5,7)-1]+(+d.slice(8,10))+'.'+d.slice(0,4);
 
 // ---- headline rules: only clear wording gets a side, everything else is NOT CLEAR
 const UP='(?:ris(?:es?|ing)|rose|gains?|gained|firms?|firmed|surges?|surged|climbs?|climbed|strengthens?|jumps?|jumped|rall(?:y|ies|ied)|advances?|soars?|higher)';
@@ -110,7 +118,7 @@ const drawPrice=()=>{const d=ps.DXY;if(d){
   $('verdict').textContent=shut?'Market band hai: USD '+(s||'data kam')+' par band hua':s?(now?'USD abhi '+s+' hai':'USD 24 ghante me '+s+' hai'):'USD: data kam hai';
   $('hero').className='band '+(s==='strong'||s==='weak'?s:'');
   $('why').textContent='Dollar Index 1 ghante me '+pct(a)+', 24 ghante me '+pct(b)+'.'+(shut?' Aakhri price '+dt(d.lt)+' ka hai.':'')}
- $('figs').replaceChildren(...SY.filter(s=>ps[s[0]]).map(s=>{const p=ps[s[0]];return el('div','fig '+s[0],el('p','dim',s[2]+(Date.now()-p.lt>HR?' (band, '+dt(p.lt)+')':'')),el('p','big',num(p.last)),el('small','',el('span','','1 ghanta '+pct(p.h1)),' · ',el('span','','24 ghante '+pct(p.h24))))}));draw()};
+ $('figs').replaceChildren(...SY.filter(s=>ps[s[0]]).map(s=>{const p=ps[s[0]];return el('div','fig '+s[0],el('p','dim',s[2]+(Date.now()-p.lt>HR?' (band, '+dt(p.lt)+')':'')),el('p','big',num(p.last)),el('small','',el('span','','1 ghanta '+pct(p.h1)),' · ',el('span','','24 ghante '+pct(p.h24))),el('div','',link('Yahoo par check karo','https://finance.yahoo.com/quote/'+encodeURIComponent(s[1])+'/')))}));draw()};
 const draw=()=>{const d=ps.DXY,s=$('chart');if(!d||!s.clientWidth)return;const w=s.clientWidth,h=s.clientHeight,b=d.b.filter(x=>x[0]>=d.lt-24*HR),v=b.map(x=>x[1]),lo=Math.min(...v),hi=Math.max(...v),R=54;
  const X=t=>(t-b[0][0])/(d.lt-b[0][0]||1)*(w-R),Yy=p=>h-30-(p-lo)/(hi-lo||1)*(h-50);
  const mk=(n,a,t)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',n);for(const k in a)e.setAttribute(k,a[k]);if(t)e.textContent=t;return e};
@@ -126,7 +134,7 @@ job('tick',15e3,async()=>{let rows;
  if(src===VT)try{const r=body(await mcp.callTool(VT,'get_quote',{symbols:['XAUUSD','EURUSD','BTCUSD']},{cache:false}));rows=r.quotes.map(q=>[q.symbol,+q.bid,+q.ask])}catch(e){if(e?.retryable)throw e;src=TD;}
  if(src===TD){jobs.tick.slow=true;const r=body(await mcp.callTool(TD,'get_price',{symbol:'XAU/USD,EUR/USD,BTC/USD'},{cache:false}));const o=typeof r.result==='string'?JSON.parse(r.result):r;rows=Object.entries(o).filter(x=>x[1]?.price).map(([k,x])=>[k.replace('/',''),+x.price])}
  if(!rows?.length)throw Error('empty');const n={XAUUSD:'Gold spot',EURUSD:'EUR/USD',BTCUSD:'BTC/USD'};
- $('tick').replaceChildren(...rows.map(([s,b,a])=>{const g=s==='EURUSD'?5:2;return el('span','',el('span','dim',(n[s]||s)+' '),el('b','',num(b,g)),a?el('span','dim',' / '+num(a,g)):'')}),el('span','dim',(src===VT?'VT Markets bid / ask, ':'Twelve Data, ')+fmt(Date.now(),{hour:'2-digit',minute:'2-digit',second:'2-digit'})));$('tick').hidden=false});
+ $('tick').replaceChildren(...rows.map(([s,b,a])=>{const g=s==='EURUSD'?5:2;return el('span','',el('span','dim',(n[s]||s)+' '),el('b','',num(b,g)),a?el('span','dim',' / '+num(a,g)):'',' ',link('TradingView','https://www.tradingview.com/symbols/'+encodeURIComponent(s)+'/'))}),el('span','dim',(src===VT?'VT Markets bid / ask, ':'Twelve Data, ')+fmt(Date.now(),{hour:'2-digit',minute:'2-digit',second:'2-digit'})));$('tick').hidden=false});
 
 // ---- news and Trump
 const NQ='https://news.google.com/rss/search?q=(Fed%20OR%20FOMC%20OR%20inflation%20OR%20payrolls%20OR%20tariff%20OR%20dollar%20OR%20gold%20OR%20bitcoin%20OR%20Trump)%20(site:reuters.com%20OR%20site:cnbc.com%20OR%20site:bloomberg.com%20OR%20site:apnews.com)%20when:12h&hl=en-US&gl=US&ceid=US:en',TF='https://www.trumpstruth.org/feed';
@@ -134,7 +142,7 @@ const parse=t=>t.split(/\n---\n/).map(b=>{const ti=b.match(/^## (.+)$/m)?.[1],d=
 job('feed',12e4,async()=>{const [a,b]=await grab([TF,NQ]),T=parse(a),N=parse(b);feeds??={T:[],N:[]};if(T.length)feeds.T=T;if(N.length)feeds.N=N;
  if(T.length||N.length)drawFeeds();if(!T.length||!N.length)throw Error('partial')});
 const row=(x,tag,by)=>{const m=el('div','meta',dt(x.d));if(by)m.append(el('span','',by));if(tag)m.append(el('span','tag '+(tag==='NOT CLEAR'?'':tag),'USD '+tag));if(x.fresh)m.append(el('span','new','Nayi'));
- const long=x.t.length>420?x.t.slice(0,420)+'…':x.t;let k=long;if(x.u){k=el('a','',long);k.href=x.u;k.target='_blank';k.rel='noopener'}return el('li','',m,el('p','',k))};
+ const long=x.t.length>420?x.t.slice(0,420)+'…':x.t;return el('li','',m,el('p','',long),links(x.u&&[by?by+' par kholo':'Post kholo',x.u],!/^(Image|Video|Quote) post from/.test(x.t)&&['Doosri sites par check karo','https://news.google.com/search?hl=en-US&gl=US&ceid=US:en&q='+encodeURIComponent(x.t.slice(0,110))]))};
 const drawFeeds=()=>{const now=Date.now(),key=x=>x.u||x.t;
  for(const x of [...feeds.T,...feeds.N]){if(!first&&!seen.has(key(x))&&now-x.d<2*HR)x.fresh=true;seen.add(key(x))}first=false;
  const media=/^(Image|Video|Quote) post from/,T=feeds.T.filter(x=>now-x.d<72*HR&&(showAll||!media.test(x.t)&&!/^RT\b/.test(x.t)&&TBIG.test(x.t))).slice(0,showAll?25:8);
@@ -146,7 +154,7 @@ $('all').onclick=()=>{showAll=!showAll;$('all').setAttribute('aria-pressed',show
 // ---- calendar
 job('cal',9e5,async()=>{const [t]=await grab(['https://nfs.faireconomy.media/ff_calendar_thisweek.json']);cal=JSON.parse(t).filter(e=>e.country==='USD'&&e.impact==='High').map(e=>({...e,d:Date.parse(e.date)}));drawCal()});
 const drawCal=()=>{if(!cal)return;const now=Date.now(),L=cal.filter(e=>e.d>now-24*HR).sort((a,b)=>a.d-b.d);
- $('cal').replaceChildren(...(L.length?L.map(e=>{const on=e.d>now;return el('li','',el('div','meta',dt(e.d),el('span','tag High','High impact'),el('b',on?'left':'',on?span(e.d-now)+' baaki':'Ho chuka')),el('p','t',e.title),el('p','dim',e.forecast||e.previous?'Forecast '+(e.forecast||'nahi diya')+' · Pichhla '+(e.previous||'nahi diya'):'Iska koi number forecast nahi hota'))}):[el('li','dim','Is hafte ab koi USD high impact event baaki nahi. Agle hafte ka calendar hafta badalne par aayega.')]))};
+ $('cal').replaceChildren(...(L.length?L.map(e=>{const on=e.d>now;return el('li','',el('div','meta',dt(e.d),el('span','tag High','High impact'),el('b',on?'left':'',on?span(e.d-now)+' baaki':'Ho chuka')),el('p','t',e.title),el('p','dim',e.forecast||e.previous?'Forecast '+(e.forecast||'nahi diya')+' · Pichhla '+(e.previous||'nahi diya'):'Iska koi number forecast nahi hota'),links(['ForexFactory par check karo',ffDay(e.date)],(o=>o&&['Official: '+o[1],o[2]])(OFFICIAL.find(o=>o[0].test(e.title)))))}):[el('li','dim','Is hafte ab koi USD high impact event baaki nahi. Agle hafte ka calendar hafta badalne par aayega.')]))};
 
 // ---- loop: only while the page is on screen
 const beat=()=>{if(!mcp||document.hidden)return;const n=Date.now();for(const j of Object.values(jobs))if(n>=j.next&&!j.busy){if(j.slow&&!j.err)j.wait=12e4;j.run()}};
