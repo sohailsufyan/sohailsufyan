@@ -1,83 +1,128 @@
-# SwingZonePullbackEA – Guide (H1/H4 bias, M15/M30 entry)
+# SwingZonePullbackEA v2.00 – Guide (pure price action)
 
-**Pehle yeh padhein:** Gold par yeh rules 2018 se July 2024 tak loss ya zero rahe. Fayda sirf uske baad ke tez trend me aaya. Isliye pehle sirf demo par chalayein.
+**Pehle yeh padhein:** EA M5 par din me 10 ke aas-paas trades le sakta hai, par 10 ki guarantee nahi hai. Lambe test me M5 kamzor aur M15 behtar raha. Pehle demo par chalayein.
+
+| | M5 (zyada trades) | M15 (behtar nateeja) |
+|---|---|---|
+| Gold trades har din | 7-8 | 3 |
+| BTC trades har din | 8-10 | 3-4 |
+| Gold profit factor | 1.00 (2018-22), 1.13 (2022-26) | **1.31 (2018-26)** |
+| BTC profit factor | 1.05 (2022-26) | 1.13 (2018-26) |
+
+## Trend: sirf BUY ya sirf SELL
+Koi indicator nahi. D1, H4 aur H1 par candles ke aakhri do swing high aur do swing low dekhe jaate hain:
+
+- **HH + HL = UP**
+- **LH + LL = DOWN**
+- Mila-jula = trend nahi
+
+Swing = beech ki candle, jiske dono taraf 3-3 candles usse neeche (high) ya upar (low) hon.
+
+| InpTrendRule | Matlab | Kitni baar milta hai |
+|---|---|---|
+| 0 (default) | 3 me se kam se kam 2 UP hon aur koi DOWN na ho = sirf BUY. Ulta = sirf SELL | lagbhag 33% samay |
+| 1 | Teeno UP = sirf BUY, teeno DOWN = sirf SELL | lagbhag 10% samay |
+
+Rule 1 me Gold M5 par din ki sirf 1-2 trades bani aur PF 1.06 raha, isliye default 0 hai.
+
+## 4 setups (BUY likha hai, SELL iska ulta)
+Har setup candle CLOSE hone par hi banta hai.
+
+1. **Breakout (BOS):** swing high ke upar pehla strong close, leg average range ka 3 guna ya zyada. SL = leg ke Fib 0.786 ke neeche.
+2. **Pullback:** BOS ke baad price Fibonacci 0.382-0.79, FVG, order block ya breaker block me wapas aaye, phir engulfing ya hammer candle. SL = leg ke neeche. Nayi dip par dobara entry mil sakti hai.
+3. **ICT:** swing low ka liquidity sweep, phir swing high ke upar close (MSS) FVG ke saath, phir us FVG me pehli dip jo tik jaye. SL = sweep ke neeche.
+4. **CRT:** pichhli H1 ya H4 candle ka low sweep ho aur bullish candle wapas range ke neeche wale aadhe hisse me close ho. SL = sweep ke neeche.
+
+## Exit
+- SL hamesha broker ke paas rehta hai.
+- Fixed TP nahi. Pichhli 40 candles (H1 entry par 20) ke low ke neeche candle close ho to saari khuli BUY trades band.
+- Trail level sirf candle close par check hota hai. SL ki line chart par apni jagah se nahi hilti.
+- 10 din ki candles poori hone par trade band.
 
 ## 10 inputs
 | Input | Default | Kaam |
 |---|---|---|
-| InpMagic | 281328 (BTC 281338) | EA ki pehchan |
+| InpMagic | 281328 | EA ki pehchan, har chart ka alag |
 | InpMode | 0 | 0 = normal, 1 = trades band karke ruk jao, 2 = drawdown ginti dobara shuru |
-| InpEntryTF | 15 | Entry timeframe: 15 = M15, 30 = M30, 60 = H1 |
-| InpSetup | 0 | 0 = dono, 1 = sirf breakout, 2 = sirf pullback |
-| InpSide | 0 | 0 = BUY + SELL, 1 = sirf BUY, 2 = sirf SELL |
+| InpEntryTF | 5 | Entry timeframe: 5, 15, 30 ya 60 minute |
+| InpTrendRule | 0 | 0 = 3 me se 2, 1 = teeno |
+| InpMaxTrades | 10 | Ek saath kitni trades khuli reh sakti hain (1-20) |
 | **InpLots** | 0.01 | Har leg ka lot |
-| **InpLegs** | 2 | Ek signal par kitni trades khulengi |
-| InpMaxRiskPct | 1.0 | Saari legs ka milakar SL par max loss (balance ka %) |
+| **InpLegs** | 1 | Har trade me kitni legs |
+| InpMaxRiskPct | 2.0 | **Saari khuli trades** ka milakar SL par max loss, balance ka % |
 | InpDailyLossPct | 3 | Itna loss = us din nayi trade nahi |
-| InpMaxDDPct | 20 | Itna drawdown = nayi trade band |
+| InpMaxDDPct | 20 | Itna drawdown = nayi trade band. Dobara shuru karne ke liye InpMode = 2 |
 
-Set files: `Presets/SwingZonePullback/XAUUSD_M15.set` aur `BTCUSD_M15.set`.
-Chart ka timeframe koi bhi ho, EA andar se `InpEntryTF` hi use karta hai.
+## Set files
+`Presets/SwingZonePullback/` me 4 files hain:
 
-## Lots aur Legs
-- Total lot = InpLots x InpLegs. Saari legs ek hi entry, ek hi SL, ek hi exit par.
-- Legs DCA nahi hain: loss me nayi leg nahi khulti.
-- Total risk `InpMaxRiskPct` se zyada ho to EA legs kam kar deta hai. Ek leg bhi fit na ho to trade skip.
-- Netting account par saari legs ek hi order me jaati hain.
+| File | Magic | Kab |
+|---|---|---|
+| XAUUSD_M5.set | 281329 | Zyada trades |
+| XAUUSD_M15.set | 281328 | Behtar test nateeja |
+| BTCUSD_M5.set | 281339 | Zyada trades |
+| BTCUSD_M15.set | 281338 | Behtar test nateeja |
 
-## Trade kaise leta hai (BUY; SELL ulta)
-1. **Bias:** H4 aur H1 dono me close EMA50 ke upar aur EMA50 upar ja raha ho. Dono alag bolein to trade nahi.
-2. **Swing aur BOS:** 3-3 candles wala swing high, uske upar pehla CLOSE.
-3. **Breakout entry:** leg 3 ATR ya zyada, strong close, aur leg me FVG ho. SL = Fib 0.786 ke neeche.
-4. **Pullback entry:** BOS ke baad 48 candles ke andar price wapas aaye aur in 4 me se **kam se kam 3** zone chhue:
-   Fibonacci 0.382-0.79, FVG, order block, breaker block. Phir engulfing ya hammer candle close ho. SL = leg ke shuru ke neeche.
-5. **Exit:** SL broker ke paas. Fixed TP nahi. Pichhli 40 candles (H1 par 20) ke low ke neeche candle close ho to exit, ya 10 din ki candles poori hone par.
-
-Ek time par ek hi signal. DCA, grid, martingale, hedge nahi. Doosri trades ko haath nahi lagata.
-
-## Test ka sach
-TradingView Strategy Tester, bid data, OANDA XAUUSD / Bitstamp BTCUSD. 1R = ek trade ka risk. Swap shamil nahi.
-
-| Symbol, TF | Period | Trades | Win rate | Profit factor | Total | Max drawdown |
-|---|---|---|---|---|---|---|
-| Gold M15 | Jan 2022 – Dec 2026 | 958 | 26% | **1.30** | +189R | 31R |
-| Gold M30 | Jan 2022 – Dec 2026 | 507 | 26% | 1.19 | +64R | 28R |
-| **Gold M15** | **Jan 2018 – July 2024** | 1,302 | 24% | **0.99** | **-7R** | **102R** |
-| **Gold M30** | **Jan 2018 – July 2024** | 706 | 23% | **0.95** | **-25R** | 77R |
-| **Gold H1** | **Jan 2018 – July 2024** | 482 | 26% | **0.89** | **-31R** | 57R |
-| BTC M15 | Jan 2022 – Dec 2026 | 1,479 | 24% | 1.17 | +178R | 71R |
-
-- Rules Aug 2024 – Dec 2026 ke data par chune gaye. 2018 – July 2024 wale saal hi asli "unseen" test hain, aur wahan fayda nahi mila.
-- **Win rate sirf 24-26% hai.** 4 me se 3 trades loss hoti hain; kamai kabhi-kabhi ke bade winners se aati hai. BTC me ek hi trade +66R thi, yaani total ka ek-tihai se zyada.
-- Gold par SELL kamzor raha: M15 PF 1.07 (2022-26) aur 0.97 (2018-24). BUY 1.49 aur 1.01. Chahein to `InpSide = 1`.
-- Kharcha: Gold 0.01% aur BTC 0.03% per round trip mana gaya. Broker ka spread zyada ho to nateeja kharab hoga.
-- Kareeb 4 trades har hafte (Gold M15), roz pakki trade nahi.
+- Ek symbol par M5 **ya** M15 lagayein, dono nahi. Dono saath lagane se risk double hoga.
+- v1.00 chal raha ho to pehle uski trades band karein, phir v2.00 lagayein. Purani set files v2.00 me mat load karein.
 
 ## Risk aur balance
-Oct – Dec 2026 ke M15 data me 0.01 lot ka SL loss:
+Oct - Dec 2026 ke data me 0.01 lot ka SL loss:
 
-| Symbol | Kam | Aam (median) | Zyada |
+| | Kam | Aam (median) | Zyada |
 |---|---|---|---|
-| Gold (1 lot = 100 oz) | $10 | $22 | $61 |
-| BTC (1 lot = 1 BTC) | $1.6 | $5.5 | $12.6 |
+| Gold M5 (1 lot = 100 oz) | $2 | $11 | $55 |
+| Gold M15 | $3 | $18.5 | $52 |
+| BTC M5 (1 lot = 1 BTC) | $1 | $3 | $35 |
+| BTC M15 | $1 | $5 | $37 |
 
-- Gold, 0.01 x 2 legs, 1% risk: lagbhag **$4,400 balance** chahiye. $1,000 par zyada-tar Gold trades skip hongi.
-- Drawdown 100R tak dekha gaya. 1% risk par yeh account ka bada hissa kha sakta hai, isliye `InpMaxDDPct` band na karein. Live me 0.25-0.5% behtar hai.
-- Gold aur BTC saath chalayein to dono ka risk judta hai.
-- SL ke paar gap aaye to loss 1R se zyada ho sakta hai (Gold me 1.75R tak, BTC me 2.6R tak dekha gaya).
+- Yeh sab trades alag-alag SL ke saath khulti hain, par ek hi direction me. Trend palte to **saari ek saath** loss me ja sakti hain. `InpMaxRiskPct` isi kul loss ki hadd hai.
+- Balance chhota ho to yeh hadd trades kaat deti hai. Usi data me default settings ke saath Gold M5: $1,000 par din ki 1.4 trades, $5,000 par 6, $20,000 par 7.2. BTC M5: $1,000 par 6.5, $5,000 par 10.4.
+- 10 ya zyada trades wale din: Gold M5 par 51 me se 16, BTC M5 par 60 me se 31 ($20,000 balance).
+- Test me sabse badi girawat bahut lambi thi: Gold M15 par 362R. Aaj ke median SL ($18.5) se 0.01 lot par yeh **lagbhag $6,700** banta hai (andaza). Isliye daily loss aur drawdown ki hadd band na karein.
+- SL ke paar gap aaye to loss socha hua se zyada ho sakta hai.
+
+## Test ka sach
+TradingView Strategy Tester, OANDA XAUUSD aur Bitstamp BTCUSD. Trend rule 0, max 10 trades. 1R = ek trade ka risk. Kharcha Gold 0.01%, BTC 0.03% per round trip. Swap shamil nahi.
+
+| Symbol, TF | Period | Trades | Win rate | PF | BUY PF | SELL PF | Total | Max drawdown |
+|---|---|---|---|---|---|---|---|---|
+| **Gold M15** | 2018 - 2026 | 7,680 | 23% | **1.31** | 1.48 | 1.06 | +1,712R | 362R |
+| Gold M15 | sirf 2018 - 2021 | 3,334 | 21% | 1.22 | 1.35 | 1.05 | +541R | 362R |
+| Gold M5 | 2022 - 2026 | 10,462 | 26% | 1.13 | 1.31 | 0.86 | +933R | 567R |
+| **Gold M5** | 2018 - 2022 | 10,264 | 23% | **1.00** | 1.04 | 0.95 | +28R | 946R |
+| Gold M5, rule 1 | 2022 - 2026 | 2,131 | 27% | 1.06 | 1.11 | 0.93 | +81R | 318R |
+| BTC M15 | 2018 - 2026 | 10,912 | 19% | 1.13 | 1.26 | 0.95 | +1,095R | 741R |
+| BTC M5 | 2022 - 2026 | 14,846 | 22% | 1.05 | 1.15 | 0.93 | +549R | 887R |
+
+- **Har 4 me se 3 ya zyada trades loss hoti hain (BTC M15 me 5 me se 4).** Kamai kam par bade winners se aati hai, isliye winner ko haath se jaldi band na karein.
+- SELL har jagah kamzor raha.
+- Setups aur settings 60 din ke data (Oct - Dec 2026) aur pehle ke tests dekhkar chune gaye. M15 ko behtar maine lambe test ke baad kaha, isliye asli saboot aapka demo hoga.
+- Yeh test har trade par barabar risk maanta hai, aur risk % ya daily loss ki hadd nahi lagata. EA ka nateeja alag hoga.
+- M5 par spread ka asar bada hai. Broker ka spread zyada ho to M5 loss me ja sakta hai.
 
 ## Trade na le to
-Chart ke upar panel me wajah likhi hoti hai, jaise "H1 and H4 do not agree on a trend", "one leg risks 2.03% of the balance", "spread is high" ya "Daily loss limit reached".
+Chart ke panel me D1, H4, H1 ka trend aur wajah likhi hoti hai:
+
+| Panel par | Matlab |
+|---|---|
+| No clear trend, no trade | Structure mila-jula hai |
+| Only BUY, waiting for a setup | Trend UP hai, setup ka intezaar |
+| one leg risks ... limit is | Balance ke hisaab se risk zyada, trade skip |
+| max open trades reached | Itni trades pehle se khuli hain |
+| spread is high | Spread SL ke 15% se zyada hai |
+| Daily loss limit reached | Agle din tak ruka hai |
 
 ## Install
 1. File ko `MQL5/Experts/` me copy karein, MetaEditor me kholkar **F7** dabayein.
-2. Chart par lagayein, Inputs > Load se set file chunein, Algo Trading ON karein.
+2. Kisi bhi timeframe ke chart par lagayein, Inputs > Load se set file chunein, Algo Trading ON karein.
 3. Strategy Tester: "Every tick based on real ticks", apne broker ka data, jitne purane saal milein.
 4. Phir 2-3 mahine demo.
 
 ## Bug check
 - Code asli MetaEditor me compile nahi hua. Ek nakli MT5 (C++) me compile karke chalaya gaya. F7 par error aaye to woh line bhej dein.
-- 4 symbols x 3 timeframes: EA ki 1,002 me se 993 entries Python test se usi candle aur usi direction me mili. Farq data ke shuru ya aakhir ka hai, ya data ke gap ka.
-- Restart har candle par, order fail, adhoori legs, close fail, data late, EA band rehna, netting account, bada spread aur withdrawal: sab chalaye, double trade ya crash nahi hua.
+- M5 par Gold, BTC aur EURUSD: 1,300 me se 1,298 entries Python test se usi candle aur usi direction me mili.
+- 22 tarah ke tests: har candle par restart, order fail, adhoori legs, close fail, data late, EA band rehna, netting account, bada spread, withdrawal, $100 se $5,000 balance. Crash, double trade, hedge ya risk ki hadd todna nahi mila.
+- Netting account par ek symbol par ek hi position hoti hai, isliye wahan ek time par ek hi trade chalegi. Hedging account behtar hai.
 
-Profit ki guarantee nahi hai.
+Grid, martingale, DCA aur hedge nahi hai. Profit ki guarantee nahi hai.

@@ -53,21 +53,21 @@ Hard stop 15% vs 65%: identical result – the hard stop never triggered in thes
 
 Rejected: Fib 0.5 pullback limit entry. Good on the first 60% (gold PF 1.27), losing on the unseen 40% (gold PF 0.80, BTC 0.87).
 
-# SwingZonePullbackEA – H1/H4 bias, breakout + pullback into zones (TradingView Strategy Tester)
+# SwingZonePullbackEA v2.00 – D1/H4/H1 structure, breakout + pullback + ICT + CRT (TradingView Strategy Tester)
 
 - OANDA:XAUUSD and BITSTAMP:BTCUSD, fixed $1,000 risk per trade, so $1,000 = 1R. Commission 0.005% per side on gold, 0.015% on BTC. No swap.
-- Rules were chosen on Aug 2024 – Dec 2026 data. The 2018 – July 2024 rows are the real unseen test, and they failed.
+- Up to 10 trades open in one direction. Trend rule 0 (two of three agree, none against) unless noted. The EA's risk cap, daily loss and drawdown limits are not in this test.
+- Setups were chosen on Oct – Dec 2026 data and earlier tests. M15 was preferred after the long test, so it still needs a demo run.
 
 | Set | Trades | Win rate | PF | BUY PF | SELL PF | Total R | Max DD (R) |
 |---|---|---|---|---|---|---|---|
-| Gold M15, 2022-01 → 2026-12 | 958 | 26.4% | 1.30 | 1.49 | 1.07 | +188.8 | 31.3 |
-| Gold M30, 2022-01 → 2026-12 | 507 | 26.0% | 1.19 | 1.53 | 0.83 | +64.1 | 27.6 |
-| Gold M15, 2018-01 → 2024-07 | 1,302 | 23.6% | 0.99 | 1.01 | 0.97 | -6.7 | 102.1 |
-| Gold M30, 2018-01 → 2024-07 | 706 | 22.9% | 0.95 | 1.08 | 0.79 | -25.0 | 76.9 |
-| Gold H1, 2018-01 → 2024-07 | 482 | 25.7% | 0.89 | 1.11 | 0.62 | -31.3 | 57.0 |
-| BTC M15, 2022-01 → 2026-12 | 1,479 | 23.9% | 1.17 | 1.34 | 1.01 | +178.3 | 70.6 |
-
-One BTC trade made +66R, more than a third of the BTC total.
+| Gold M15, 2018-01 → 2026-12 | 7,680 | 23.3% | 1.31 | 1.48 | 1.06 | +1,712 | 362 |
+| Gold M15, 2018-01 → 2021-12 | 3,334 | 21.5% | 1.22 | 1.35 | 1.05 | +541 | 362 |
+| Gold M5, 2022-01 → 2026-12 | 10,462 | 25.8% | 1.13 | 1.31 | 0.86 | +933 | 567 |
+| Gold M5, 2018-01 → 2022-12 | 10,264 | 23.1% | 1.00 | 1.04 | 0.95 | +28 | 946 |
+| Gold M5, all three agree, 2022-01 → 2026-12 | 2,131 | 26.9% | 1.06 | 1.11 | 0.93 | +81 | 318 |
+| BTC M15, 2018-01 → 2026-12 | 10,912 | 19.0% | 1.13 | 1.26 | 0.95 | +1,095 | 741 |
+| BTC M5, 2022-01 → 2026-12 | 14,846 | 22.5% | 1.05 | 1.15 | 0.93 | +549 | 887 |
 
 ## Setups from the user's images, H1 entries (Python, Yahoo data, Aug 2024 → Dec 2026)
 PF as first 60% / last 40% of the data. "Others" = ETH, SI, EURUSD, GBPUSD, USDJPY, CL, NQ pooled over the full period.
@@ -75,7 +75,7 @@ About 200 variants were tried, so the good rows are partly luck.
 
 | Setup | Gold | BTC | Others |
 |---|---|---|---|
-| Breakout + pullback into 3 of 4 zones, channel exit (this EA, H4 bias) | 1.78 / 1.65 | 1.60 / 1.74 | 1.01 |
+| Breakout + pullback into 3 of 4 zones, channel exit (v1 rules, H4 bias) | 1.78 / 1.65 | 1.60 / 1.74 | 1.01 |
 | Donchian 20/10 breakout + H4 trend | 1.46 / 1.44 | 1.23 / 1.47 | 1.04 |
 | EMA 9/21 pullback + H4 trend, 3R | 1.67 / 1.27 | 1.24 / 1.34 | 0.96 |
 | W pattern break, 2R | 1.33 / 1.41 | 1.14 / 0.96 | 0.98 |

@@ -1,0 +1,11 @@
+; SwingZonePullbackEA v2.00 - BTCUSD, D1/H4/H1 structure, M5 entry
+InpMagic=281339
+InpMode=0
+InpEntryTF=5
+InpTrendRule=0
+InpMaxTrades=10
+InpLots=0.01
+InpLegs=1
+InpMaxRiskPct=2.0
+InpDailyLossPct=3.0
+InpMaxDDPct=20.0
