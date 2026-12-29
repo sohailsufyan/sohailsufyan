@@ -418,11 +418,3 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
   safety layer (permissions, sessions, trade mode, retcode cooldowns, margin), partial-fill-safe closes, hedge re-send guard,
   Max DD close loop, max 5 closes per tick in a group close, account switch reset, GV cleanup at start; panel line `Main EA`
 
-
----
-
-# USDNewsEngine – News alerts (trade nahi karta)
-
-- Subah 08:00 / sham 17:30 IST: high impact USD calendar
-- Real time: US data result, Trump posts / speeches, Fed, tariff, war, gold aur BTC news, USD STRONG / WEAK ke saath
-- Setup (WebRequest URLs, phone push): `Guides/USDNewsEngine_Guide.md`
