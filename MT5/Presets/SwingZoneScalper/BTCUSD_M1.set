@@ -1,0 +1,11 @@
+; SwingZoneScalperEA v1.00 - BTCUSD, D1/H4/H1 structure, M1 entry
+InpMagic=281358
+InpMinTrades=3
+InpTrendRule=2
+InpMaxTrades=50
+InpLots=0.01
+InpLegs=1
+InpMaxRiskPct=2.0
+InpDailyLossPct=3.0
+InpFixedSL=200.0
+InpTrailStep=100.0
