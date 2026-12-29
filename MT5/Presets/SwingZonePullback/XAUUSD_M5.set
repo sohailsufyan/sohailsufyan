@@ -1,11 +1,11 @@
-; SwingZonePullbackEA v2.04 - XAUUSD, D1/H4/H1 structure, M5 entry
+; SwingZonePullbackEA v2.05 - XAUUSD, D1/H4/H1 structure, M5 entry
 InpMagic=281329
-InpMode=0
 InpEntryTF=5
-InpTrendRule=0
-InpMaxTrades=10
+InpTrendRule=2
+InpMaxTrades=20
 InpLots=0.01
 InpLegs=1
 InpMaxRiskPct=2.0
 InpDailyLossPct=3.0
+InpFixedSL=15.0
 InpTrailStep=50.0

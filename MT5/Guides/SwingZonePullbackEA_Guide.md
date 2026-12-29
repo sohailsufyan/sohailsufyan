@@ -1,6 +1,8 @@
-# SwingZonePullbackEA v2.04 – Guide (pure price action)
+# SwingZonePullbackEA v2.05 – Guide (pure price action)
 
-**Pehle yeh padhein:** EA M5 par din me 10 ke aas-paas trades le sakta hai, par 10 ki guarantee nahi hai. Lambe test me M5 kamzor aur M15 behtar raha. Pehle demo par chalayein.
+**Pehle yeh padhein:** M5 ki set files ab trend rule 2 par hain: aam din BTC me 40 aur Gold me 26 trades. 20 ki guarantee nahi hai. Zyada trades me har trade ka fayda kam ho jaata hai aur BTC lambe test me loss me raha. M15 behtar raha. Pehle demo par chalayein.
+
+Neeche ki table trend rule 0 ki hai:
 
 | | M5 (zyada trades) | M15 (behtar nateeja) |
 |---|---|---|
@@ -20,10 +22,31 @@ Swing = beech ki candle, jiske dono taraf 3-3 candles usse neeche (high) ya upar
 
 | InpTrendRule | Matlab | Kitni baar milta hai |
 |---|---|---|
-| 0 (default) | 3 me se kam se kam 2 UP hon aur koi DOWN na ho = sirf BUY. Ulta = sirf SELL | lagbhag 33% samay |
+| 0 | 3 me se kam se kam 2 UP hon aur koi DOWN na ho = sirf BUY. Ulta = sirf SELL | lagbhag 33% samay |
 | 1 | Teeno UP = sirf BUY, teeno DOWN = sirf SELL | lagbhag 10% samay |
 
-Rule 1 me Gold M5 par din ki sirf 1-2 trades bani aur PF 1.06 raha, isliye default 0 hai.
+Rule 1 me Gold M5 par din ki sirf 1-2 trades bani aur PF 1.06 raha.
+
+**Rule 2 (default, sabse zyada trades):** rule 0 jaisa, par trend mila-jula ho jaye to EA **pichhla saaf trend pakde rakhta hai**. Isse bina trade wale din lagbhag khatam ho jaate hain.
+
+| M5, 60 din, max 20 trades, fixed SL | Aam din | 20+ trades wale din | 0 trade wale din | PF |
+|---|---|---|---|---|
+| BTC rule 0 | 15 | 57 me se 23 | 13 | 1.27 |
+| **BTC rule 2** | **40** | **57 me se 55** | 0 | 1.08 |
+| Gold rule 0 | 4 | 48 me se 9 | 17 | 1.69 |
+| **Gold rule 2** | **26** | **48 me se 38** | 1 | 1.71 |
+
+Lamba test (TradingView, fixed SL = price ka %, max 20 trades, trail ke bina):
+
+| M5 | Kharcha (round trip) | Trades | PF | Total |
+|---|---|---|---|---|
+| Gold rule 0, SL 0.4%, 2022-26 | 0.01% | 12,743 | 1.27 (hisaab se) | +1,242R |
+| Gold rule 2, SL 0.4%, 2022-26 | 0.01% | 38,885 | 1.13 (hisaab se) | +1,848R |
+| Gold rule 0, SL 0.4%, 2022-26 | 0.03% | 12,743 | 1.12 | +605R |
+| **Gold rule 2, SL 0.4%, 2022-26** | 0.03% | 38,885 | **0.99** | -96R |
+| **BTC rule 2, SL 0.6%, Jul 2024 - Dec 2026** | 0.03% | 30,661 | **0.93** | -991R |
+
+Yaani zyada trades tabhi theek hain jab spread kam ho, aur BTC me rule 2 lambe test me **loss** me raha. Behtar trades chahiye to `InpTrendRule = 0`.
 
 ## 4 setups (BUY likha hai, SELL iska ulta)
 Har setup candle CLOSE hone par hi banta hai.
@@ -35,6 +58,8 @@ Har setup candle CLOSE hone par hi banta hai.
 
 ## Exit
 - SL hamesha broker ke paas rehta hai.
+- **Fixed SL (InpFixedSL):** entry se kitne $ peeche SL lage. Gold 15 = BUY 4000 par SL 3985. Har setup aur re-entry par yahi lagta hai. 0 = SL setup ke hisaab se (upar likha hua).
+- Fixed SL tab tak nahi hilti jab tak price ek trail step ($50) aapke haq me na chale. Bilkul na hile, iske liye `InpTrailStep = 0`.
 - Fixed TP nahi. Pichhli 40 candles (H1 entry par 20) ke low ke neeche candle close ho to saari khuli BUY trades band.
 - 10 din ki candles poori hone par trade band.
 
@@ -60,9 +85,11 @@ EA khud chunta hai ki kaunsa trail lagega. Panel par "SL trail" line me likha ho
 - 40 candle wala exit bhi chalta rehta hai; jo pehle aaye.
 
 ## Re-entry (tight SL)
-Ek hi leg me doosra pullback aaye aur confirm candle bane to EA dobara entry leta hai. Pehli entry ka SL poori leg ke neeche hota hai, **re-entry ka SL sirf us naye pullback ke low ke neeche**. Order comment me "SZ Re-entry" likha aata hai.
+InpFixedSL = 0 par tight SL lagta hai. Fixed SL ho to re-entry par bhi wahi fixed SL lagega. Ek hi leg me doosra pullback aaye aur confirm candle bane to EA dobara entry leta hai. Pehli entry ka SL poori leg ke neeche hota hai, **re-entry ka SL sirf us naye pullback ke low ke neeche**. Order comment me "SZ Re-entry" likha aata hai.
 
 ## Trail aur re-entry ka test
+Yeh table trend rule 0, max 10 trades aur setup wale SL (InpFixedSL = 0) ki hai.
+
 60 din (Oct - Dec 2026, Yahoo data), total $ price me, 1 unit:
 
 | | BTC M5 | BTC M15 | Gold M5 | Gold M15 |
@@ -70,7 +97,7 @@ Ek hi leg me doosra pullback aaye aur confirm candle bane to EA dobara entry let
 | Koi trail nahi | +59,144 | +152,044 | +697 | +135 |
 | Sirf step 50 | +9,523 | +26,126 | +792 | +626 |
 | Step 50 + H1 HL/LH | +25,546 | +96,127 | +627 | +618 |
-| **Step 50 + H1 + tight re-entry (yeh EA)** | **+35,990** | **+64,765** | **+718** | **+649** |
+| **Step 50 + H1 + tight re-entry (v2.03)** | **+35,990** | **+64,765** | **+718** | **+649** |
 
 - BTC me $50 chhoti chaal hai (M5 ka aam SL $274 door), isliye step 50 bade winners jaldi kaat deta hai. BTC me 500 try karne layak hai.
 - Gold me $50 badi chaal hai, wahan step kam hi lagta hai.
@@ -82,31 +109,33 @@ Ek hi leg me doosra pullback aaye aur confirm candle bane to EA dobara entry let
 | Input | Default | Kaam |
 |---|---|---|
 | InpMagic | 281328 | EA ki pehchan, har chart ka alag |
-| InpMode | 0 | 0 = normal, 1 = trades band karke ruk jao |
 | InpEntryTF | 5 | Entry timeframe: 5, 15, 30 ya 60 minute |
-| InpTrendRule | 0 | 0 = 3 me se 2, 1 = teeno |
-| InpMaxTrades | 10 | Ek saath kitni trades khuli reh sakti hain (1-20) |
+| InpTrendRule | 2 | 0 = 3 me se 2, 1 = teeno, 2 = 3 me se 2 aur mila-jula ho to pichhla trend |
+| InpMaxTrades | 20 | Ek saath kitni trades khuli reh sakti hain (1-20). 0 = nayi trade band, khuli trades chalti rahengi |
 | **InpLots** | 0.01 | Har leg ka lot |
 | **InpLegs** | 1 | Har trade me kitni legs |
 | InpMaxRiskPct | 2.0 | **Saari khuli trades** ka milakar SL par max loss, balance ka % (0 se 100). 0 = limit band |
 | InpDailyLossPct | 3 | Din ke shuru ki equity se itna % loss = us din nayi trade nahi. Khuli trades band nahi hoti. 0 = off |
+| **InpFixedSL** | 0 | Entry se kitne $ peeche SL. 0 = setup ka SL |
 | InpTrailStep | 50 | Step trail, price me $. 0 = dono trail band |
 
 ## Set files
 `Presets/SwingZonePullback/` me 4 files hain:
 
-| File | Magic | Kab |
-|---|---|---|
-| XAUUSD_M5.set | 281329 | Zyada trades |
-| XAUUSD_M15.set | 281328 | Behtar test nateeja |
-| BTCUSD_M5.set | 281339 | Zyada trades |
-| BTCUSD_M15.set | 281338 | Behtar test nateeja |
+| File | Magic | Fixed SL | Trend rule | Max trades | Kab |
+|---|---|---|---|---|---|
+| XAUUSD_M5.set | 281329 | $15 | 2 | 20 | Zyada trades |
+| XAUUSD_M15.set | 281328 | $20 | 0 | 10 | Behtar test nateeja |
+| BTCUSD_M5.set | 281339 | $300 | 2 | 20 | Zyada trades |
+| BTCUSD_M15.set | 281338 | $500 | 0 | 10 | Behtar test nateeja |
 
 - Ek symbol par M5 **ya** M15 lagayein, dono nahi. Dono saath lagane se risk double hoga.
 - v1.00 chal raha ho to pehle uski trades band karein, phir yeh version lagayein. v1.00 ki set files isme mat load karein.
 
 ## Risk aur balance
-Oct - Dec 2026 ke data me 0.01 lot ka SL loss:
+Fixed SL par hisaab seedha hai: 0.01 lot Gold, SL $15 = **$15 loss**. 0.01 lot BTC, SL $300 = **$3 loss**. 20 trades saath khuli hon to Gold me 20 x $15 = $300; 2% ki hadd par iske liye $15,000 balance chahiye, warna trades kam aayengi.
+
+InpFixedSL = 0 par, Oct - Dec 2026 ke data me 0.01 lot ka SL loss:
 
 | | Kam | Aam (median) | Zyada |
 |---|---|---|---|
@@ -116,8 +145,8 @@ Oct - Dec 2026 ke data me 0.01 lot ka SL loss:
 | BTC M15 | $1 | $5 | $37 |
 
 - Yeh sab trades alag-alag SL ke saath khulti hain, par ek hi direction me. Trend palte to **saari ek saath** loss me ja sakti hain. `InpMaxRiskPct` isi kul loss ki hadd hai.
-- Balance chhota ho to yeh hadd trades kaat deti hai. Usi data me default settings ke saath Gold M5: $1,000 par din ki 1.4 trades, $5,000 par 6, $20,000 par 7.2. BTC M5: $1,000 par 6.5, $5,000 par 10.4.
-- 10 ya zyada trades wale din: Gold M5 par 51 me se 16, BTC M5 par 60 me se 31 ($20,000 balance).
+- Balance chhota ho to yeh hadd trades kaat deti hai. Usi data me v2.00 (rule 0) ke saath Gold M5: $1,000 par din ki 1.4 trades, $5,000 par 6, $20,000 par 7.2. BTC M5: $1,000 par 6.5, $5,000 par 10.4.
+- Rule 0 me 10 ya zyada trades wale din: Gold M5 par 51 me se 16, BTC M5 par 60 me se 31 ($20,000 balance).
 - Test me sabse badi girawat bahut lambi thi: Gold M15 par 362R. Aaj ke median SL ($18.5) se 0.01 lot par yeh **lagbhag $6,700** banta hai (andaza). EA me kul drawdown ki hadd **nahi** hai: har naye din trade phir shuru hoti hai. Isliye lot chhota rakhein aur daily loss ki hadd band na karein.
 - SL ke paar gap aaye to loss socha hua se zyada ho sakta hai.
 
@@ -160,8 +189,8 @@ Chart ke panel me D1, H4, H1 ka trend aur wajah likhi hoti hai:
 4. Phir 2-3 mahine demo.
 
 ## Bug check
-- v2.00 asli MT5 par compile hokar demo me trades le chuka hai. v2.03 aur v2.04 (trail, tight re-entry, risk 0-100%) abhi sirf nakli MT5 (C++) me chala hai: Gold, BTC aur EURUSD ki 1,539 me se 1,537 entries Python test se match hui.
-- 16 tarah ke tests: har candle par restart, order fail, adhoori legs, close fail, data late, EA band rehna, netting account, bada spread, withdrawal, SL change fail. Crash, double trade, hedge ya risk ki hadd todna nahi mila.
+- v2.00 asli MT5 par compile hokar demo me trades le chuka hai. v2.05 (trail, tight re-entry, fixed SL, rule 2) abhi sirf nakli MT5 (C++) me chala hai. Purane rule par Gold aur BTC ki saari 1,239 entries Python test se match hui. Rule 2 + fixed SL par 3,578 me se 3,512; baaki me se zyadatar isliye ki EA me 20 trades ki hadd bhari thi.
+- 18 tarah ke tests: har candle par restart, order fail, adhoori legs, close fail, data late, EA band rehna, netting account, bada spread, withdrawal, SL change fail. Crash, double trade, hedge ya risk ki hadd todna nahi mila.
 - Netting account par ek symbol par ek hi position hoti hai, isliye wahan ek time par ek hi trade chalegi. Hedging account behtar hai.
 
 Grid, martingale, DCA aur hedge nahi hai. Profit ki guarantee nahi hai.

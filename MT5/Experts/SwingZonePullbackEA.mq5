@@ -8,6 +8,8 @@
 //|     HH + HL = up, LH + LL = down, mixed = no trend.              |
 //|     Rule 0: at least two are up and none is down = only BUY.     |
 //|     Rule 1: all three are up = only BUY.                         |
+//|     Rule 2: as rule 0, and while it is mixed the last direction  |
+//|     stays. Most trades, weakest long-term result.                |
 //|     A swing has 3 candles on each side.                          |
 //|  2. Four setups on the entry timeframe:                          |
 //|     BREAKOUT first close beyond a swing (BOS), leg >= 3 x range, |
@@ -28,6 +30,9 @@
 //|  3. Exit : SL at the broker, or a close beyond the low of the    |
 //|     previous 40 candles (20 on H1), or 10 days of candles.       |
 //|     There is no fixed TP, so winners can run.                    |
+//|     InpFixedSL > 0: every SL is that price distance from the     |
+//|     entry, and it stays there until the price has moved one      |
+//|     trail step in favour. 0 = SL from the setup (see 2).         |
 //|     Step trail (InpTrailStep, price distance, e.g. 50):          |
 //|     +50 = SL to entry, +100 = SL to +50, +150 = SL to +100 ...   |
 //|     Good market (H1 makes HH + HL for a BUY, LH + LL for a SELL):|
@@ -42,16 +47,11 @@
 //| Tests, including the years it lost: SwingZonePullbackEA_Guide.md |
 //+------------------------------------------------------------------+
 #property copyright "SwingZonePullbackEA"
-#property version   "2.04"
+#property version   "2.05"
 #property description "Price action: D1/H4/H1 structure, M5 entries (breakout, pullback, ICT, CRT). Test on demo first."
 
 #include <Trade/Trade.mqh>
 
-enum ENUM_SZ_MODE
-  {
-   SZ_NORMAL=0,     // Normal trading
-   SZ_CLOSE_STOP=1  // Close this EA's trades and stop
-  };
 enum ENUM_SZ_TF
   {
    SZ_M5=5,         // M5
@@ -62,21 +62,22 @@ enum ENUM_SZ_TF
 enum ENUM_SZ_TREND
   {
    SZ_TWO=0,        // Two of D1/H4/H1 agree, none against
-   SZ_THREE=1       // D1, H4 and H1 all agree (few trades)
+   SZ_THREE=1,      // D1, H4 and H1 all agree (few trades)
+   SZ_HOLD=2        // Two agree, last direction stays while mixed (most trades)
   };
 
 input group "=== General ==="
 input long          InpMagic        = 281328;    // Magic number
-input ENUM_SZ_MODE  InpMode         = SZ_NORMAL; // EA mode
 input ENUM_SZ_TF    InpEntryTF      = SZ_M5;     // Entry timeframe
-input ENUM_SZ_TREND InpTrendRule    = SZ_TWO;    // Trend rule (HH-HL / LH-LL)
-input int           InpMaxTrades    = 10;        // Max trades open together (1-20)
+input ENUM_SZ_TREND InpTrendRule    = SZ_HOLD;   // Trend rule (HH-HL / LH-LL)
+input int           InpMaxTrades    = 20;        // Max trades open together (1-20, 0 = no new trades)
 
 input group "=== Size and risk ==="
 input double        InpLots         = 0.01;      // Lots per leg
 input int           InpLegs         = 1;         // Legs per trade (1-20)
 input double        InpMaxRiskPct   = 2.0;       // Max loss of ALL open trades at SL, % of balance (0-100, 0 = off)
 input double        InpDailyLossPct = 3.0;       // Daily loss %: no new trades that day (0 = off)
+input double        InpFixedSL      = 0.0;       // Fixed SL: price $ behind the entry (0 = SL from the setup)
 input double        InpTrailStep    = 50.0;      // Step trail in price $: 50 = BE at +50, +50 at +100; H1 HL/LH when H1 trends (0 = off)
 
 // Fixed settings, the same values as in the tests
@@ -96,7 +97,7 @@ const double SL_BUFFER         = 0.15;    // x average range
 const double MIN_SL            = 0.50;    // x average range
 const double MAX_SPREAD_PCT_SL = 15.0;    // max spread as % of the SL distance
 const int    WINDOW            = 600;     // candles replayed at every new candle
-const int    TREND_WINDOW      = 300;     // candles read on D1, H4 and H1
+const int    TREND_WINDOW      = 600;     // candles read on D1, H4 and H1
 
 enum ENUM_SZ_SETUP { SETUP_BREAKOUT=1, SETUP_PULLBACK=2, SETUP_ICT=3, SETUP_CRT_H1=4, SETUP_CRT_H4=5, SETUP_REENTRY=6 };
 
@@ -136,7 +137,6 @@ datetime g_lastBar=0;
 datetime g_lastTry=0;
 datetime g_lastClose=0;
 datetime g_lastTrail=0;     // last failed SL change
-datetime g_lastPanel=0;
 int      g_trailDir=0;      // 1 or -1 while H1 structure trends, 0 = step trail
 double   g_trailSL=0.0;     // SL behind the last H1 swing
 string   g_exitWhy="";      // not empty = all open legs must be closed
@@ -164,10 +164,10 @@ int OnInit()
   {
    if(InpLegs<1 || InpLegs>20)
      { Print("Invalid input: legs must be 1 to 20"); return(INIT_PARAMETERS_INCORRECT); }
-   if(InpMaxTrades<1 || InpMaxTrades>20)
-     { Print("Invalid input: max trades must be 1 to 20"); return(INIT_PARAMETERS_INCORRECT); }
-   if(InpMaxRiskPct<0.0 || InpMaxRiskPct>100.0 || InpDailyLossPct<0.0 || InpTrailStep<0.0)
-     { Print("Invalid input: max risk must be 0 (off) to 100%, daily loss and trail step not negative"); return(INIT_PARAMETERS_INCORRECT); }
+   if(InpMaxTrades<0 || InpMaxTrades>20)
+     { Print("Invalid input: max trades must be 0 to 20"); return(INIT_PARAMETERS_INCORRECT); }
+   if(InpMaxRiskPct<0.0 || InpMaxRiskPct>100.0 || InpDailyLossPct<0.0 || InpTrailStep<0.0 || InpFixedSL<0.0)
+     { Print("Invalid input: max risk must be 0 (off) to 100%, daily loss, fixed SL and trail step not negative"); return(INIT_PARAMETERS_INCORRECT); }
    double vmin=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MIN);
    double vmax=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MAX);
    if(InpLots<=0.0 || InpLots<vmin-0.00000001 || (vmax>0.0 && InpLots>vmax))
@@ -206,18 +206,6 @@ void OnDeinit(const int reason)
 //+------------------------------------------------------------------+
 void OnTick()
   {
-   if(InpMode==SZ_CLOSE_STOP)
-     {
-      CloseLegs("EA mode");
-      g_status="Close and stop mode, no trading";
-      if(TimeCurrent()!=g_lastPanel)
-        {
-         g_lastPanel=TimeCurrent();
-         DrawPanel();
-        }
-      return;
-     }
-
    datetime bar=iTime(_Symbol,TF,0);
    if(bar!=0 && bar!=g_lastBar)
      {
@@ -342,13 +330,16 @@ void TrailStops()
       bool   buy=(PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY);
       double open=PositionGetDouble(POSITION_PRICE_OPEN);
       double old=PositionGetDouble(POSITION_SL);
+      double moved=(buy ? tk.bid-open : open-tk.ask);
+      if(InpFixedSL>0.0 && moved<InpTrailStep-_Point/2.0)
+         continue;                              // the fixed SL stays until the first step
       double sl=0.0;
       string how="H1 swing";
       if(g_trailDir==(buy ? 1 : -1))
          sl=NormPrice(g_trailSL);
       else
         {
-         double steps=MathFloor((buy ? tk.bid-open : open-tk.ask)/InpTrailStep+0.0000001);
+         double steps=MathFloor(moved/InpTrailStep+0.0000001);
          if(steps<1.0)
             continue;
          double lock=(steps-1.0)*InpTrailStep;
@@ -553,8 +544,13 @@ void UpdateTrailLevel(const datetime at)
 //+------------------------------------------------------------------+
 int TrendAt(const datetime at)
   {
-   int sum=StructureAt(g_d1,at)+StructureAt(g_h4,at)+StructureAt(g_h1,at);
    int need=(InpTrendRule==SZ_THREE ? 3 : 2);
+   int sum=StructureAt(g_d1,at)+StructureAt(g_h4,at)+StructureAt(g_h1,at);
+   if(InpTrendRule==SZ_HOLD && MathAbs(sum)<need)
+      // mixed: go back in H1 steps to the last clear trend
+      for(int i=ArraySize(g_h1.from)-1; i>=0 && MathAbs(sum)<need; i--)
+         if(g_h1.from[i]<=at)
+            sum=StructureAt(g_d1,g_h1.from[i])+StructureAt(g_h4,g_h1.from[i])+StructureAt(g_h1,g_h1.from[i]);
    return(sum>=need ? 1 : sum<=-need ? -1 : 0);
   }
 //+------------------------------------------------------------------+
@@ -883,7 +879,7 @@ string SetupName(const int setup)
 void SetSignal(const datetime bar,const int dir,const int setup,const double legStart,const double legEnd,const double level,const double range,const double close,const datetime legTime,const string zones)
   {
    double sl=level-SL_BUFFER*range;
-   if(close-sl<MIN_SL*range)
+   if(InpFixedSL<=0.0 && close-sl<MIN_SL*range)
       return;                             // SL too close, normal noise would hit it
    g_sig.active=true;
    g_sig.dir=dir;
@@ -974,7 +970,7 @@ void TryEnter()
       if(dirOpen!=0 && dirOpen!=g_sig.dir)
         { Reject("trades in the other direction are still open"); return; }
       if(tradesOpen>=InpMaxTrades)
-        { Reject("max open trades reached"); return; }
+        { Reject(InpMaxTrades==0 ? string("new trades are off (max trades = 0)") : string("max open trades reached")); return; }
       if(NettingConflict())
         { Reject("netting account already has a position here"); return; }
      }
@@ -993,10 +989,17 @@ void TryEnter()
    double price=(buy ? tk.ask : tk.bid);
    // a SELL is closed at the ask, so its SL gets the spread on top
    double sl=NormPrice(buy ? g_sig.sl : g_sig.sl+spread);
+   if(InpFixedSL>0.0)
+     {
+      sl=NormPrice(buy ? price-InpFixedSL : price+InpFixedSL);
+      if(sl<=0.0)
+        { Reject("fixed SL is larger than the price"); return; }
+      g_sig.sl=sl;                             // for the line on the chart
+     }
    double risk=(buy ? price-sl : sl-price);
    double minStop=SymbolInfoInteger(_Symbol,SYMBOL_TRADE_STOPS_LEVEL)*_Point;
    if(risk<=minStop+spread)
-     { Reject("price is already too close to the SL"); return; }
+     { Reject(InpFixedSL>0.0 ? string("fixed SL is too small for this broker") : string("price is already too close to the SL")); return; }
    if(spread>risk*MAX_SPREAD_PCT_SL/100.0)
      { g_status="Waiting: spread is high"; return; }     // retried inside the entry window
 

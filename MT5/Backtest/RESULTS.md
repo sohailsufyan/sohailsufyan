@@ -53,7 +53,7 @@ Hard stop 15% vs 65%: identical result – the hard stop never triggered in thes
 
 Rejected: Fib 0.5 pullback limit entry. Good on the first 60% (gold PF 1.27), losing on the unseen 40% (gold PF 0.80, BTC 0.87).
 
-# SwingZonePullbackEA v2.04 – D1/H4/H1 structure, breakout + pullback + ICT + CRT (TradingView Strategy Tester)
+# SwingZonePullbackEA v2.05 – D1/H4/H1 structure, breakout + pullback + ICT + CRT (TradingView Strategy Tester)
 
 - OANDA:XAUUSD and BITSTAMP:BTCUSD, fixed $1,000 risk per trade, so $1,000 = 1R. Commission 0.005% per side on gold, 0.015% on BTC. No swap.
 - Up to 10 trades open in one direction. Trend rule 0 (two of three agree, none against) unless noted. The EA's risk cap and daily loss limit are not in this test, and neither are the SL trail and the tight re-entry stop.
@@ -68,6 +68,17 @@ Rejected: Fib 0.5 pullback limit entry. Good on the first 60% (gold PF 1.27), lo
 | Gold M5, all three agree, 2022-01 → 2026-12 | 2,131 | 26.9% | 1.06 | 1.11 | 0.93 | +81 | 318 |
 | BTC M15, 2018-01 → 2026-12 | 10,912 | 19.0% | 1.13 | 1.26 | 0.95 | +1,095 | 741 |
 | BTC M5, 2022-01 → 2026-12 | 14,846 | 22.5% | 1.05 | 1.15 | 0.93 | +549 | 887 |
+
+Trend rule 2 (last direction stays while mixed) and a fixed SL, M5, up to 20 trades, no trail. "Repriced" rows are calculated from the same run at a lower commission; their PF is approximate.
+
+| Set | Round-trip cost | Trades | PF | Total R |
+|---|---|---|---|---|
+| Gold, rule 0, SL 0.4%, 2022-01 → 2026-12 | 0.03% | 12,743 | 1.12 | +605 |
+| Gold, rule 0, repriced | 0.01% | 12,743 | 1.27 | +1,242 |
+| Gold, rule 2, SL 0.4%, 2022-01 → 2026-12 | 0.03% | 38,885 | 0.99 | -96 |
+| Gold, rule 2, repriced | 0.01% | 38,885 | 1.13 | +1,848 |
+| Gold, rule 2, SL from the setup, 2022-01 → 2026-12 | 0.03% | 40,282 | 0.86 | -4,684 |
+| BTC, rule 2, SL 0.6%, 2024-07 → 2026-12 | 0.03% | 30,661 | 0.93 | -991 |
 
 ## Setups from the user's images, H1 entries (Python, Yahoo data, Aug 2024 → Dec 2026)
 PF as first 60% / last 40% of the data. "Others" = ETH, SI, EURUSD, GBPUSD, USDJPY, CL, NQ pooled over the full period.
