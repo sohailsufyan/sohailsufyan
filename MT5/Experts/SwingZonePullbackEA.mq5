@@ -35,7 +35,7 @@
 //| Tests, including the years it lost: SwingZonePullbackEA_Guide.md |
 //+------------------------------------------------------------------+
 #property copyright "SwingZonePullbackEA"
-#property version   "2.00"
+#property version   "2.01"
 #property description "Price action: D1/H4/H1 structure, M5 entries (breakout, pullback, ICT, CRT). Test on demo first."
 
 #include <Trade/Trade.mqh>
@@ -43,8 +43,7 @@
 enum ENUM_SZ_MODE
   {
    SZ_NORMAL=0,     // Normal trading
-   SZ_CLOSE_STOP=1, // Close this EA's trades and stop
-   SZ_RESET_DD=2    // Trade, and restart the drawdown count
+   SZ_CLOSE_STOP=1  // Close this EA's trades and stop
   };
 enum ENUM_SZ_TF
   {
@@ -71,7 +70,6 @@ input double        InpLots         = 0.01;      // Lots per leg
 input int           InpLegs         = 1;         // Legs per trade (1-20)
 input double        InpMaxRiskPct   = 2.0;       // Max loss of ALL open trades at SL, % of balance
 input double        InpDailyLossPct = 3.0;       // Daily loss %: no new trades that day (0 = off)
-input double        InpMaxDDPct     = 20.0;      // Drawdown % from peak: stop new trades (0 = off)
 
 // Fixed settings, the same values as in the tests
 const int    PIVOT             = 3;       // candles on each side of a swing
@@ -133,7 +131,6 @@ bool     g_draw=false;
 string   g_status="Waiting for a setup";
 string   g_trend="";
 string   g_prefix="SZP_";
-string   g_gvPeak="";
 string   g_gvDayEq="";
 string   g_gvDay="";
 string   g_gvFlow="";
@@ -155,7 +152,7 @@ int OnInit()
      { Print("Invalid input: legs must be 1 to 20"); return(INIT_PARAMETERS_INCORRECT); }
    if(InpMaxTrades<1 || InpMaxTrades>20)
      { Print("Invalid input: max trades must be 1 to 20"); return(INIT_PARAMETERS_INCORRECT); }
-   if(InpMaxRiskPct<=0.0 || InpMaxRiskPct>10.0 || InpDailyLossPct<0.0 || InpMaxDDPct<0.0)
+   if(InpMaxRiskPct<=0.0 || InpMaxRiskPct>10.0 || InpDailyLossPct<0.0)
      { Print("Invalid input: max risk must be above 0 and at most 10%"); return(INIT_PARAMETERS_INCORRECT); }
    double vmin=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MIN);
    double vmax=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MAX);
@@ -170,14 +167,11 @@ int OnInit()
    trade.SetTypeFillingBySymbol(_Symbol);
 
    string id="SZP_"+IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))+"_"+_Symbol+"_"+IntegerToString(InpMagic);
-   g_gvPeak=id+"_peak";
    g_gvDayEq=id+"_dayeq";
    g_gvDay=id+"_day";
    g_gvFlow=id+"_flow";
    g_gvEntry=id+"_entry";
    g_gvCount=id+"_count";
-   if(InpMode==SZ_RESET_DD)
-      GlobalVariableDel(g_gvPeak);
 
    g_sig.active=false;
    g_lastBar=0;
@@ -229,7 +223,7 @@ void OnTick()
   }
 //+------------------------------------------------------------------+
 //| Deposits and withdrawals since the last check, so that they are  |
-//| not mistaken for profit or drawdown                              |
+//| not mistaken for profit or loss                                  |
 //+------------------------------------------------------------------+
 double NewCashFlow()
   {
@@ -263,7 +257,7 @@ double NewCashFlow()
    return(sum);
   }
 //+------------------------------------------------------------------+
-//| Day-start equity and equity peak, once per bar, kept on restart  |
+//| Day-start equity, checked once per bar, kept on restart          |
 //+------------------------------------------------------------------+
 void UpdateEquityMarks()
   {
@@ -273,8 +267,6 @@ void UpdateEquityMarks()
    double flow=NewCashFlow();
    if(flow!=0.0)
      {
-      if(GlobalVariableCheck(g_gvPeak))
-         GlobalVariableSet(g_gvPeak,GlobalVariableGet(g_gvPeak)+flow);
       if(GlobalVariableCheck(g_gvDayEq))
          GlobalVariableSet(g_gvDayEq,GlobalVariableGet(g_gvDayEq)+flow);
      }
@@ -285,17 +277,12 @@ void UpdateEquityMarks()
       GlobalVariableSet(g_gvDayEq,eq);
       GlobalVariableSet(g_gvCount,0.0);
      }
-   if(!GlobalVariableCheck(g_gvPeak) || eq>GlobalVariableGet(g_gvPeak))
-      GlobalVariableSet(g_gvPeak,eq);
   }
 //+------------------------------------------------------------------+
 bool TradingAllowed(string &why)
   {
    double eq=AccountInfoDouble(ACCOUNT_EQUITY);
-   double peak=GlobalVariableGet(g_gvPeak);
    double dayEq=GlobalVariableGet(g_gvDayEq);
-   if(InpMaxDDPct>0.0 && peak>0.0 && (peak-eq)/peak*100.0>=InpMaxDDPct)
-     { why="Max drawdown reached, new trades stopped"; return(false); }
    if(InpDailyLossPct>0.0 && dayEq>0.0 && (dayEq-eq)/dayEq*100.0>=InpDailyLossPct)
      { why="Daily loss limit reached"; return(false); }
    long mode=SymbolInfoInteger(_Symbol,SYMBOL_TRADE_MODE);

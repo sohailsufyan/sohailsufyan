@@ -1,4 +1,4 @@
-# SwingZonePullbackEA v2.00 – Guide (pure price action)
+# SwingZonePullbackEA v2.01 – Guide (pure price action)
 
 **Pehle yeh padhein:** EA M5 par din me 10 ke aas-paas trades le sakta hai, par 10 ki guarantee nahi hai. Lambe test me M5 kamzor aur M15 behtar raha. Pehle demo par chalayein.
 
@@ -39,19 +39,18 @@ Har setup candle CLOSE hone par hi banta hai.
 - Trail level sirf candle close par check hota hai. SL ki line chart par apni jagah se nahi hilti.
 - 10 din ki candles poori hone par trade band.
 
-## 10 inputs
+## 9 inputs
 | Input | Default | Kaam |
 |---|---|---|
 | InpMagic | 281328 | EA ki pehchan, har chart ka alag |
-| InpMode | 0 | 0 = normal, 1 = trades band karke ruk jao, 2 = drawdown ginti dobara shuru |
+| InpMode | 0 | 0 = normal, 1 = trades band karke ruk jao |
 | InpEntryTF | 5 | Entry timeframe: 5, 15, 30 ya 60 minute |
 | InpTrendRule | 0 | 0 = 3 me se 2, 1 = teeno |
 | InpMaxTrades | 10 | Ek saath kitni trades khuli reh sakti hain (1-20) |
 | **InpLots** | 0.01 | Har leg ka lot |
 | **InpLegs** | 1 | Har trade me kitni legs |
 | InpMaxRiskPct | 2.0 | **Saari khuli trades** ka milakar SL par max loss, balance ka % |
-| InpDailyLossPct | 3 | Itna loss = us din nayi trade nahi |
-| InpMaxDDPct | 20 | Itna drawdown = nayi trade band. Dobara shuru karne ke liye InpMode = 2 |
+| InpDailyLossPct | 3 | Din ke shuru ki equity se itna % loss = us din nayi trade nahi. Khuli trades band nahi hoti. 0 = off |
 
 ## Set files
 `Presets/SwingZonePullback/` me 4 files hain:
@@ -64,7 +63,7 @@ Har setup candle CLOSE hone par hi banta hai.
 | BTCUSD_M15.set | 281338 | Behtar test nateeja |
 
 - Ek symbol par M5 **ya** M15 lagayein, dono nahi. Dono saath lagane se risk double hoga.
-- v1.00 chal raha ho to pehle uski trades band karein, phir v2.00 lagayein. Purani set files v2.00 me mat load karein.
+- v1.00 chal raha ho to pehle uski trades band karein, phir yeh version lagayein. v1.00 ki set files isme mat load karein.
 
 ## Risk aur balance
 Oct - Dec 2026 ke data me 0.01 lot ka SL loss:
@@ -79,7 +78,7 @@ Oct - Dec 2026 ke data me 0.01 lot ka SL loss:
 - Yeh sab trades alag-alag SL ke saath khulti hain, par ek hi direction me. Trend palte to **saari ek saath** loss me ja sakti hain. `InpMaxRiskPct` isi kul loss ki hadd hai.
 - Balance chhota ho to yeh hadd trades kaat deti hai. Usi data me default settings ke saath Gold M5: $1,000 par din ki 1.4 trades, $5,000 par 6, $20,000 par 7.2. BTC M5: $1,000 par 6.5, $5,000 par 10.4.
 - 10 ya zyada trades wale din: Gold M5 par 51 me se 16, BTC M5 par 60 me se 31 ($20,000 balance).
-- Test me sabse badi girawat bahut lambi thi: Gold M15 par 362R. Aaj ke median SL ($18.5) se 0.01 lot par yeh **lagbhag $6,700** banta hai (andaza). Isliye daily loss aur drawdown ki hadd band na karein.
+- Test me sabse badi girawat bahut lambi thi: Gold M15 par 362R. Aaj ke median SL ($18.5) se 0.01 lot par yeh **lagbhag $6,700** banta hai (andaza). EA me kul drawdown ki hadd **nahi** hai: har naye din trade phir shuru hoti hai. Isliye lot chhota rakhein aur daily loss ki hadd band na karein.
 - SL ke paar gap aaye to loss socha hua se zyada ho sakta hai.
 
 ## Test ka sach
@@ -120,7 +119,7 @@ Chart ke panel me D1, H4, H1 ka trend aur wajah likhi hoti hai:
 4. Phir 2-3 mahine demo.
 
 ## Bug check
-- Code asli MetaEditor me compile nahi hua. Ek nakli MT5 (C++) me compile karke chalaya gaya. F7 par error aaye to woh line bhej dein.
+- v2.00 asli MT5 par compile hokar demo me trades le chuka hai. v2.01 me sirf drawdown ki hadd hatayi gayi hai, aur use nakli MT5 (C++) me dobara chalaya gaya.
 - M5 par Gold, BTC aur EURUSD: 1,300 me se 1,298 entries Python test se usi candle aur usi direction me mili.
 - 22 tarah ke tests: har candle par restart, order fail, adhoori legs, close fail, data late, EA band rehna, netting account, bada spread, withdrawal, $100 se $5,000 balance. Crash, double trade, hedge ya risk ki hadd todna nahi mila.
 - Netting account par ek symbol par ek hi position hoti hai, isliye wahan ek time par ek hi trade chalegi. Hedging account behtar hai.
