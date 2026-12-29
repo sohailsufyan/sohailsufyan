@@ -53,6 +53,22 @@ Hard stop 15% vs 65%: identical result – the hard stop never triggered in thes
 
 Rejected: Fib 0.5 pullback limit entry. Good on the first 60% (gold PF 1.27), losing on the unseen 40% (gold PF 0.80, BTC 0.87).
 
+# SwingZoneScalperEA v1.00 – M1 (mock of MT5 in C++, not the MT5 Strategy Tester)
+
+Yahoo M1 data, 1-29 Dec 2026, 0.01 lot, spread deducted, no slippage or commission, no risk or daily limit. SL and trail sizes were chosen on this same month.
+
+| | Trades | Win | PF (halves) | Total | Max DD | Trending 5-minute windows with 3+ trades |
+|---|---|---|---|---|---|---|
+| Gold SL 5 / step 2, max 30, spread 0.21 | 3,706 | 37% | 1.05 (0.93 / 1.16) | +$264 | $579 | 99% |
+| same, spread 0.28 | 3,706 | 37% | 1.04 (0.93 / 1.15) | +$242 | $592 | 99% |
+| same, spread 0.35 | 3,706 | 37% | 0.98 (0.88 / 1.08) | -$95 | $740 | 99% |
+| Gold, setups only (`InpMinTrades` 0) | 1,100 | 37% | 1.07 (0.99 / 1.14) | +$119 | $272 | 5% |
+| BTC SL 200 / step 100, max 50, spread 17 | 6,533 | 34% | 1.16 (1.43 / 0.87) | +$741 | $541 | 99% |
+| same, spread 25 | 6,529 | 33% | 1.08 (1.35 / 0.80) | +$386 | $721 | 99% |
+| BTC, setups only | 1,923 | 32% | 1.12 (1.49 / 0.78) | +$157 | $259 | 5% |
+
+Checks: every entry was compared with a separate Python calculation of the trend and sideways filters, 0 of them wrong. 22 fault and setting runs and 7 other symbols finished without a rule being broken. Positions of another magic number and manual positions stayed untouched; a copy of the EA without the magic filter failed that test, as it should.
+
 # SwingZonePullbackEA v2.08 – D1/H4/H1 structure, breakout + pullback + ICT + CRT (TradingView)
 
 ## v2.08: three more setups on M15

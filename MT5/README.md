@@ -428,6 +428,16 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 - Presets: `Presets/GoldBreakoutFib/` (Gold: magic 281226, risk 1%; BTC: magic 281227, risk 0.5%)
 - Guide aur test ka sach: `Guides/GoldBreakoutFibEA_Guide.md`
 
+# SwingZoneScalperEA v1.00 – M1 scalper
+
+- SwingZonePullbackEA ki strategy, entry 1 minute par. Alag EA, alag Magic: usi symbol ke doosre chart par saath chal sakti hai (hedging account).
+- **Trend me har 5 minute me kam se kam 3 trades** (`InpMinTrades`), sideways market me koi nayi trade nahi.
+- Fixed SL aur step trail: Gold $5 / $2, BTC $200 / $100. 10 inputs, daily loss limit, kul risk ki hadd.
+- 28 din ka test, spread kaat kar: Gold PF 1.05, BTC PF 1.16. Gold me spread $0.35 ho to loss. Pehle demo.
+- Guide: `Guides/SwingZoneScalperEA_Guide.md` | Presets: `Presets/SwingZoneScalper/`
+
+---
+
 # SwingZonePullbackEA v2.08 (`Experts/SwingZonePullbackEA.mq5`) – D1/H4/H1 structure, M5 – H1 entry
 - Price action: HH-HL par sirf BUY, LH-LL par sirf SELL
 - **Sideways filter (hamesha ON, input nahi):** H1 EMA 20/50/200 line me na hon to nayi trade nahi; entry timeframe ki EMA 20/50 ka confirmation bhi chahiye

@@ -1,0 +1,11 @@
+; SwingZoneScalperEA v1.00 - XAUUSD, D1/H4/H1 structure, M1 entry
+InpMagic=281348
+InpMinTrades=3
+InpTrendRule=2
+InpMaxTrades=30
+InpLots=0.01
+InpLegs=1
+InpMaxRiskPct=2.0
+InpDailyLossPct=3.0
+InpFixedSL=5.0
+InpTrailStep=2.0
