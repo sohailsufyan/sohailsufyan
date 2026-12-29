@@ -16,7 +16,7 @@
 //|       is sideways or against the trade = no new trade.           |
 //|     - confirmation: on the entry timeframe, EMA 20 > EMA 50 and  |
 //|       the candle closed above EMA 50.                            |
-//|  2. Four setups on the entry timeframe:                          |
+//|  2. Four setups on the entry timeframe, three more on M15:       |
 //|     BREAKOUT first close beyond a swing (BOS), leg >= 3 x range, |
 //|              strong close. SL at Fib 0.786 of the leg.           |
 //|     PULLBACK after a BOS leg >= 2 x range, a dip into Fibonacci  |
@@ -34,6 +34,15 @@
 //|     CRT      the low of the previous H1 or H4 candle is swept,   |
 //|              then a bullish close back inside, in its lower      |
 //|              half. SL below the sweep.                           |
+//|     M15 only, used when none of the four gives an entry. The SL  |
+//|     is below the lowest low of 10 candles:                       |
+//|     VWAP     below the VWAP of the day, a close back above it,   |
+//|              then the first bullish candle whose low comes back  |
+//|              to the VWAP.                                        |
+//|     EMA ZONE ADX 14 > 25, the low reaches EMA 20, the close is   |
+//|              above EMA 50, engulfing or hammer candle. At least  |
+//|              6 candles after the last one.                       |
+//|     RSI 2    the RSI of 2 candles falls below 10.                |
 //|     "Range" is the average true range of 14 candles, from price. |
 //|  3. Exit : SL at the broker, or a close beyond the low of the    |
 //|     previous 40 candles (20 on H1), or 10 days of candles.       |
@@ -59,7 +68,7 @@
 //| Tests, including the years it lost: SwingZonePullbackEA_Guide.md |
 //+------------------------------------------------------------------+
 #property copyright "SwingZonePullbackEA"
-#property version   "2.07"
+#property version   "2.08"
 #property description "Price action: D1/H4/H1 structure, no trades in a sideways market (H1 EMA 20/50/200). Test on demo first."
 
 #include <Trade/Trade.mqh>
@@ -106,6 +115,13 @@ const int    PULL_BARS         = 48;
 const int    REENTRY_FROM      = 7;       // M15 re-entries only from this hour, UTC
 const int    REENTRY_TO        = 20;      // ... until this hour, UTC
 const int    ICT_BARS          = 36;
+const int    ADX_BARS          = 14;
+const double ADX_MIN           = 25.0;
+const int    ZONE_GAP          = 5;       // candles without a new EMA zone entry
+const double VWAP_NEAR         = 0.10;    // x average range
+const int    RSI_BARS          = 2;
+const double RSI_LOW           = 10.0;
+const int    EXTRA_SL_BARS     = 10;      // SL of the three M15 setups: lowest low of these candles
 const int    BLOCK_SEARCH      = 5;       // candles searched for a block candle
 const double SL_BUFFER         = 0.15;    // x average range
 const double MIN_SL            = 0.50;    // x average range
@@ -118,7 +134,7 @@ const int    EMA_SLOW          = 200;
 const int    EMA_WINDOW        = 1500;    // H1 candles read, so that EMA 200 has settled
 const int    EMA_MIN_BARS      = 400;     // fewer H1 candles than this = no trade
 
-enum ENUM_SZ_SETUP { SETUP_BREAKOUT=1, SETUP_PULLBACK=2, SETUP_ICT=3, SETUP_CRT_H1=4, SETUP_CRT_H4=5, SETUP_REENTRY=6 };
+enum ENUM_SZ_SETUP { SETUP_BREAKOUT=1, SETUP_PULLBACK=2, SETUP_ICT=3, SETUP_CRT_H1=4, SETUP_CRT_H4=5, SETUP_REENTRY=6, SETUP_VWAP=7, SETUP_EMAZONE=8, SETUP_RSI2=9 };
 
 struct Signal
   {
@@ -177,6 +193,7 @@ double   g_h[];
 double   g_l[];
 double   g_c[];
 double   g_a[];             // average true range
+double   g_v[];             // tick volume
 datetime g_t[];
 
 //+------------------------------------------------------------------+
@@ -720,6 +737,7 @@ bool LoadCandles(const int dir)
    ArrayResize(g_l,n);
    ArrayResize(g_c,n);
    ArrayResize(g_t,n);
+   ArrayResize(g_v,n);
    for(int i=0; i<n; i++)
      {
       g_o[i]=dir*r[i].open;
@@ -727,6 +745,7 @@ bool LoadCandles(const int dir)
       g_l[i]=(dir>0 ? r[i].low : -r[i].high);
       g_c[i]=dir*r[i].close;
       g_t[i]=r[i].time;
+      g_v[i]=MathMax((double)r[i].tick_volume,1.0);
       g_a[i]=0.0;
       if(i>=RANGE_BARS)
         {
@@ -979,7 +998,80 @@ bool DetectSignal(const datetime bar)
          if(!ReentryHours(at))
             Reject(StringFormat("re-entry only %02d:00-%02d:00 UTC",REENTRY_FROM,REENTRY_TO));
      }
+   if(!g_sig.active && TF==PERIOD_M15 && EmaConfirms())
+     {
+      int setup=ExtraSetup();
+      if(setup>0)
+        {
+         int low=n-1;
+         for(int q=n-EXTRA_SL_BARS; q<n; q++)
+            if(g_l[q]<g_l[low])
+               low=q;
+         SetSignal(bar,dir,setup,g_l[low],g_c[n-1],g_l[low],g_a[n-1],g_c[n-1],g_t[low],"");
+        }
+     }
    return(true);
+  }
+//+------------------------------------------------------------------+
+//| M15 only: VWAP retest, EMA 20-50 zone or RSI 2 dip on the LAST   |
+//| closed candle, in BUY view. 0 = none.                            |
+//+------------------------------------------------------------------+
+int ExtraSetup()
+  {
+   int    n=ArraySize(g_c);
+   double fast=g_c[0],mid=g_c[0];
+   double tr=0.0,up=0.0,down=0.0,dx=0.0,adx=0.0;    // averages for the ADX
+   double gain=0.0,loss=0.0,rsi=50.0,rsiBefore=50.0;
+   double pv=0.0,vol=0.0;
+   bool   below=false,reclaimed=false;
+   int    lastZone=-1000;
+   bool   vwapHit=false,zoneHit=false;
+   for(int i=1; i<n; i++)
+     {
+      double c=g_c[i];
+      fast=NextEMA(fast,c,EMA_FAST);
+      mid=NextEMA(mid,c,EMA_MID);
+
+      //--- ADX, smoothed as by Wilder
+      double rise=g_h[i]-g_h[i-1],fall=g_l[i-1]-g_l[i];
+      tr+=(MathMax(g_h[i],g_c[i-1])-MathMin(g_l[i],g_c[i-1])-tr)/ADX_BARS;
+      up+=((rise>fall && rise>0.0 ? rise : 0.0)-up)/ADX_BARS;
+      down+=((fall>rise && fall>0.0 ? fall : 0.0)-down)/ADX_BARS;
+      dx=(up+down>0.0 ? 100.0*MathAbs(up-down)/(up+down) : 0.0);
+      adx+=(dx-adx)/ADX_BARS;
+
+      //--- RSI
+      gain+=(MathMax(c-g_c[i-1],0.0)-gain)/RSI_BARS;
+      loss+=(MathMax(g_c[i-1]-c,0.0)-loss)/RSI_BARS;
+      rsiBefore=rsi;
+      rsi=(gain+loss>0.0 ? 100.0*gain/(gain+loss) : 50.0);
+
+      //--- VWAP from the start of the server day
+      if((long)g_t[i]/86400!=(long)g_t[i-1]/86400)
+        { pv=0.0; vol=0.0; below=false; reclaimed=false; }
+      pv+=(g_h[i]+g_l[i]+c)/3.0*g_v[i];
+      vol+=g_v[i];
+      double vwap=pv/vol;
+      vwapHit=false;
+      if(c<vwap)
+        { below=true; reclaimed=false; }
+      else
+         if(below)
+           { below=false; reclaimed=true; }
+         else
+            if(reclaimed && g_l[i]<=vwap+VWAP_NEAR*g_a[i] && c>g_o[i])
+              { vwapHit=true; reclaimed=false; }
+
+      //--- EMA 20-50 zone
+      zoneHit=(adx>ADX_MIN && g_l[i]<=fast && c>mid && i-lastZone>ZONE_GAP && ConfirmCandle(i));
+      if(zoneHit)
+         lastZone=i;
+     }
+   if(vwapHit)
+      return(SETUP_VWAP);
+   if(zoneHit)
+      return(SETUP_EMAZONE);
+   return(rsi<RSI_LOW && rsiBefore>=RSI_LOW ? SETUP_RSI2 : 0);
   }
 //+------------------------------------------------------------------+
 //| `at` is server time. The server's distance from UTC comes from   |
@@ -1003,6 +1095,9 @@ string SetupName(const int setup)
       case SETUP_ICT:      return("ICT sweep+MSS+FVG");
       case SETUP_CRT_H1:   return("CRT H1");
       case SETUP_CRT_H4:   return("CRT H4");
+      case SETUP_VWAP:     return("VWAP retest");
+      case SETUP_EMAZONE:  return("EMA zone");
+      case SETUP_RSI2:     return("RSI 2 dip");
      }
    return("");
   }

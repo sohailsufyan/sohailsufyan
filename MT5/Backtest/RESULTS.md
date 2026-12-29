@@ -53,7 +53,26 @@ Hard stop 15% vs 65%: identical result – the hard stop never triggered in thes
 
 Rejected: Fib 0.5 pullback limit entry. Good on the first 60% (gold PF 1.27), losing on the unseen 40% (gold PF 0.80, BTC 0.87).
 
-# SwingZonePullbackEA v2.07 – D1/H4/H1 structure, breakout + pullback + ICT + CRT (TradingView)
+# SwingZonePullbackEA v2.08 – D1/H4/H1 structure, breakout + pullback + ICT + CRT (TradingView)
+
+## v2.08: three more setups on M15
+
+VWAP retest, EMA 20-50 zone (ADX 14 > 25) and RSI 2 dip, used when the four setups give no entry. Same trend rule, sideways filter, fixed SL and trail. TradingView, OANDA:XAUUSD and BITSTAMP:BTCUSD, 15m, 2019-01-01 to Dec 2026, trend rule 0, SL 0.55% (gold) and 1% (BTC) of price, round trip cost 0.01% and 0.03%.
+
+| | Trades (older / newer) | PF (older / newer) | Total R | Max DD (R) |
+|---|---|---|---|---|
+| Gold v2.07 | 1,950 / 1,519 | 1.42 / 1.55 | +761 | 93 |
+| Gold + VWAP | 2,288 / 1,765 | 1.44 / 1.57 | +913 | 102 |
+| Gold + VWAP + EMA zone | 2,445 / 1,863 | 1.43 / 1.53 | +936 | 118 |
+| **Gold + all three (v2.08)** | 2,980 / 2,272 | **1.45 / 1.55** | **+1,171** | 138 |
+| BTC v2.07 | 2,783 / 1,722 | 1.07 / 1.08 | +134 | 234 |
+| BTC + VWAP | 3,240 / 1,989 | 1.06 / 1.12 | +176 | 247 |
+| BTC + VWAP + EMA zone | 3,501 / 2,120 | 1.09 / 1.16 | +263 | 235 |
+| **BTC + all three (v2.08)** | 4,098 / 2,553 | **1.07 / 1.15** | **+280** | 272 |
+
+- About 50% more trades at the same quality. Drawdown rises too: 48% on gold, 16% on BTC.
+- The test has no cap on open trades (the M15 presets allow 10) and no swap or news.
+- The setups were chosen on these same years. On M5 they were not clearly better, so they are M15 only. The setup SL (`InpFixedSL = 0`) was not tested over the long period.
 
 ## v2.07: re-entries on M15
 Same method, costs, halves and trail as in the v2.06 section below (M15 rule 0, M5 rule 2). Profit factor of the re-entries alone, older / newer half:

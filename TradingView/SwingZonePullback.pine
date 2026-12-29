@@ -5,6 +5,7 @@
 // Sideways: no trade unless H1 EMA 20 > 50 > 200 (BUY) or 20 < 50 < 200 (SELL), and the chart EMA 20/50 confirms.
 // Entries : breakout (BOS), pullback, re-entry, ICT (sweep + MSS + FVG), CRT (H1/H4).
 //           On M15 a re-entry needs a dip into Fibonacci 0.382-0.79 and the hours 07:00-20:00 UTC.
+//           M15 only, when none of these gives an entry: VWAP retest, EMA 20-50 zone (ADX > 25), RSI 2 dip.
 // Exit    : SL (with trail), or a close beyond the last 40 candles, or 10 days.
 // TP1-TP3 are guide levels in R. The EA has no TP with one leg, so a TP does not close the trade.
 // Signals appear when the candle closes and do not repaint. Use on M5, M15, M30 or H1.
@@ -252,6 +253,35 @@ f_side(o, h, l, c, t) =>
         sig := 5
         sl := x4
     [sig, sl, fib]
+// M15 only: 7 = VWAP retest, 8 = EMA 20-50 zone, 9 = RSI 2 dip
+[dpl, dmi, adx] = ta.dmi(14, 14)
+rsi2 = ta.rsi(close, 2)
+vwp = ta.vwap(hlc3, timeframe.change("1D"))
+f_extra(o, h, l, c, e2, e5, v, rs) =>
+    var int lastZone = 0
+    var bool below = false
+    var bool recl = false
+    rg = h - l
+    conf = rg > 0 and ((c > o and c[1] < o[1] and c >= o[1]) or (math.min(o, c) - l >= 0.5 * rg and c - l >= 0.6 * rg))
+    zone = adx > 25 and l <= e2 and c > e5 and conf and bar_index - lastZone > 5
+    if zone
+        lastZone := bar_index
+    vr = false
+    if timeframe.change("1D")
+        below := false
+        recl := false
+    if c < v
+        below := true
+        recl := false
+    else if below
+        below := false
+        recl := true
+    else if recl and l <= v + 0.1 * a and c > o
+        vr := true
+        recl := false
+    [vr ? 7 : zone ? 8 : rs < 10 and rs[1] >= 10 ? 9 : 0, ta.lowest(l, 10) - 0.15 * a]
+[xb, xlb] = f_extra(open, high, low, close, e20, e50, vwp, rsi2)
+[xs, xls] = f_extra(-open, -low, -high, -close, -e20, -e50, -vwp, 100 - rsi2)
 [sb, slb, fb] = f_side(open, high, low, close, bias)
 [ss, sls, fs] = f_side(-open, -low, -high, -close, -bias)
 hr = hour(time_close, "UTC")
@@ -316,9 +346,16 @@ if barstate.isconfirmed and okTf
             outTxt := str.tostring(xp, format.mintick) + ", " + why
             pos := 0
     dir = sb > 0 ? 1 : ss > 0 ? -1 : 0
-    reOk = mins != 15 or (dir > 0 ? sb : ss) != 6 or (dayOk and (dir > 0 ? fb : fs))
+    code = dir > 0 ? sb : ss
+    from = dir > 0 ? slb : -sls
+    reOk = mins != 15 or code != 6 or (dayOk and (dir > 0 ? fb : fs))
+    if (dir == 0 or not reOk or (fix <= 0 and dir * (close - from) < 0.5 * a)) and mins == 15 and (bias > 0 ? xb : bias < 0 ? xs : 0) > 0
+        dir := bias
+        code := bias > 0 ? xb : xs
+        from := bias > 0 ? xlb : -xls
+        reOk := true
     if dir != 0 and reOk and market == dir and dir * (e20 - e50) > 0 and dir * (close - e50) > 0
-        lvl = fix > 0 ? close - dir * fix : dir > 0 ? slb : -sls
+        lvl = fix > 0 ? close - dir * fix : from
         if fix > 0 or dir * (close - lvl) >= 0.5 * a
             if pos == 0
                 pos := dir
@@ -328,7 +365,7 @@ if barstate.isconfirmed and okTf
                 sl := lvl
                 best := 0.0
                 eb := bar_index
-                setup := dir > 0 ? sb : ss
+                setup := code
                 xp := na
                 why := ""
                 buy := dir > 0
@@ -354,7 +391,7 @@ plotshape(extra and more < 0, "Extra SELL", shape.triangledown, location.aboveba
 // ---------- panel, top right ----------
 f_p(v) => na(v) ? "-" : str.tostring(v, format.mintick)
 f_ar(d) => d > 0 ? "▲" : d < 0 ? "▼" : "–"
-f_setup(n) => n == 1 ? "Breakout" : n == 2 ? "Pullback" : n == 6 ? "Re-entry" : n == 3 ? "ICT" : "CRT"
+f_setup(n) => n == 1 ? "Breakout" : n == 2 ? "Pullback" : n == 6 ? "Re-entry" : n == 3 ? "ICT" : n == 7 ? "VWAP" : n == 8 ? "EMA zone" : n == 9 ? "RSI 2" : "CRT"
 tz = sizeIn == "Tiny" ? size.tiny : sizeIn == "Normal" ? size.normal : size.small
 green = #0f9d58
 red = #d93025

@@ -1,6 +1,6 @@
-# SwingZonePullbackEA v2.07 – Guide (price action + sideways filter)
+# SwingZonePullbackEA v2.08 – Guide (price action + sideways filter)
 
-**Pehle yeh padhein:** EA sideways market me nayi trade nahi leta. M5 par aam din Gold me 12 aur BTC me 14 trades aati hain (filter se pehle 26 aur 40), M15 par 0-1. **v2.07 me naya: M15 ki re-entry sirf Fibonacci zone me aur 7-20 UTC me.** M5, M30 aur H1 me kuch nahi badla. Pehle demo par chalayein.
+**Pehle yeh padhein:** EA sideways market me nayi trade nahi leta. M5 par aam din Gold me 12 aur BTC me 14 trades aati hain (filter se pehle 26 aur 40), M15 par kam. **v2.08 me naya: M15 par 3 aur setup (VWAP retest, EMA zone, RSI 2 dip), koi naya input nahi.** Sideways market me yeh bhi trade nahi lete. M5, M30 aur H1 me kuch nahi badla. Pehle demo par chalayein.
 
 ## Sideways filter (hamesha ON, koi input nahi)
 BUY ke liye dono cheezein chahiye, SELL iska ulta:
@@ -103,6 +103,36 @@ Har setup candle CLOSE hone par hi banta hai.
 2. **Pullback:** BOS ke baad price Fibonacci 0.382-0.79, FVG, order block ya breaker block me wapas aaye, phir engulfing ya hammer candle. SL = leg ke neeche. Nayi dip par re-entry milti hai, tight SL ke saath (M15 par time aur Fib ki shart, neeche dekhein).
 3. **ICT:** swing low ka liquidity sweep, phir swing high ke upar close (MSS) FVG ke saath, phir us FVG me pehli dip jo tik jaye. SL = sweep ke neeche.
 4. **CRT:** pichhli H1 ya H4 candle ka low sweep ho aur bullish candle wapas range ke neeche wale aadhe hisse me close ho. SL = sweep ke neeche.
+
+## M15 ke 3 naye setup (v2.08, koi input nahi)
+Sirf M15 par, aur sirf tab jab upar ke 4 setup me se koi entry na de. Trend, sideways filter aur EMA confirmation inpar bhi lagte hain, isliye **sideways market me inki bhi koi trade nahi**. BUY likha hai, SELL iska ulta:
+
+1. **VWAP retest:** price din ke VWAP ke neeche jaye, candle wapas VWAP ke upar close ho, phir pehli bullish candle jiska low VWAP ko chhoo le.
+2. **EMA zone:** ADX 14 25 se upar, candle ka low EMA 20 tak aaye, close EMA 50 ke upar, aur candle engulfing ya hammer ho. Do entry ke beech kam se kam 6 candles.
+3. **RSI 2 dip:** 2 candle wala RSI 10 ke neeche gire (SELL me 90 ke upar jaye).
+
+SL: fixed SL (set files me Gold $20, BTC $500). InpFixedSL = 0 ho to pichhli 10 candles ke low ke neeche. **Yeh 0 wala SL lambe test me nahi naapa gaya.**
+
+TradingView, 2019 - Dec 2026, M15, trend rule 0, EA ke trail ke saath:
+
+| | Trades | PF purane / naye saal | Total | Max drawdown |
+|---|---|---|---|---|
+| Gold v2.07 | 3,469 | 1.42 / 1.55 | +761R | 93R |
+| Gold + VWAP | 4,053 | 1.44 / 1.57 | +913R | 102R |
+| Gold + VWAP + EMA zone | 4,308 | 1.43 / 1.53 | +936R | 118R |
+| **Gold v2.08 (teeno)** | **5,252** | **1.45 / 1.55** | **+1,171R** | **138R** |
+| BTC v2.07 | 4,505 | 1.07 / 1.08 | +134R | 234R |
+| BTC + VWAP | 5,229 | 1.06 / 1.12 | +176R | 247R |
+| BTC + VWAP + EMA zone | 5,621 | 1.09 / 1.16 | +263R | 235R |
+| **BTC v2.08 (teeno)** | **6,651** | **1.07 / 1.15** | **+280R** | **272R** |
+
+- **Trades lagbhag 50% badhi:** Gold me din ki average 1.7 se 2.5, BTC me 1.5 se 2.3. Har trade ki quality lagbhag wahi rahi.
+- **Drawdown bhi badha:** Gold me 48%, BTC me 16%. Lot usi hisaab se chhota rakhein.
+- BTC ka fayda patla hai (PF 1.07 / 1.15). Spread zyada ho to khatam ho sakta hai.
+- Test me ek saath khuli trades ki hadd nahi thi. Set files me 10 ki hadd hai, isliye EA ki trades kam hongi. Swap aur news shamil nahi.
+- Teeno setup inhi saalon ka data dekhkar chune gaye. Asli saboot demo hoga.
+- M5 par yeh setup saaf behtar nahi nikle, isliye wahan nahi lage. M30 aur H1 par test nahi hue.
+- VWAP broker ke server din aur tick volume se banta hai, isliye TradingView se thoda alag ho sakta hai.
 
 ## Exit
 - SL hamesha broker ke paas rehta hai.
@@ -207,7 +237,7 @@ Yeh table trend rule 0, max 10 trades aur setup wale SL (InpFixedSL = 0) ki hai.
 | BTCUSD_M15.set | 281338 | $500 | 0 | 10 | Behtar test nateeja |
 
 - Ek symbol par M5 **ya** M15 lagayein, dono nahi. Dono saath lagane se risk double hoga.
-- v2.05 aur v2.06 ki set files v2.07 me bhi chalti hain, inputs wahi 10 hain. v1.00 ki set files mat load karein.
+- v2.05 se v2.07 tak ki set files v2.08 me bhi chalti hain, inputs wahi 10 hain. v1.00 ki set files mat load karein.
 
 ## Risk aur balance
 Fixed SL par hisaab seedha hai: 0.01 lot Gold, SL $15 = **$15 loss**. 0.01 lot BTC, SL $300 = **$3 loss**. 20 trades saath khuli hon to Gold me 20 x $15 = $300; 2% ki hadd par iske liye $15,000 balance chahiye, warna trades kam aayengi.
@@ -272,13 +302,13 @@ Chart ke panel me D1, H4, H1 ka trend aur wajah likhi hoti hai:
 4. Phir 2-3 mahine demo.
 
 ## Bug check
-v2.00 asli MT5 par compile hokar demo me trades le chuka hai. **v2.07 abhi asli MT5 me compile nahi hua** (MetaEditor me F7 dabayein); yeh paanch checks nakli MT5 (C++) aur TradingView par hue:
+v2.00 asli MT5 par compile hokar demo me trades le chuka hai. **v2.08 abhi asli MT5 me compile nahi hua** (MetaEditor me F7 dabayein); yeh paanch checks nakli MT5 (C++) aur TradingView par hue:
 
-1. **M5 ka milaan:** 60 din, Gold aur BTC, rule 2. EA ki entries v2.06 jitni hi rahi (540 aur 885), yaani M5 me kuch nahi badla.
-2. **M15 ka milaan:** alag likhe Python test ki 690 entries me se 684 EA me bhi mili, direction bhi same. Baki me data ke aakhir me khuli trades bhi hain.
-3. **Time ka test:** server ka time UTC se 0, +2, +3 aur -5 ghante alag rakha. M15 ki re-entry har baar sirf 7-20 UTC me aayi, aur M5 par poore din.
-4. **Fault tests (32):** 16 M5 par aur 16 M15 par. Har candle par restart, order fail, adhoori legs, close fail, SL change fail, data late, EA band rehna, netting, withdrawal, chhoti H1 history, chhota balance, sab ek saath. Crash, double trade, hedge ya risk ki hadd todna nahi mila.
-5. **13 runs:** 9 symbols (Gold, BTC, ETH, EURUSD, GBPUSD, USDJPY, NQ, silver, crude oil) aur M5, M15, M30, H1 entry. Koi error nahi. TradingView ke rules Gold M15 par chale: 317 re-entry li, 341 roki, rule ke khilaaf 0.
+1. **M5 ka milaan:** 60 din, Gold aur BTC, rule 2. EA ki entries v2.07 jitni hi rahi (540 aur 885), yaani M5 me kuch nahi badla.
+2. **M15 ka milaan:** naye setup Python me alag se likhe gaye. Rule 2 par Python ki saari 647 entries EA me mili (fixed SL), aur setup wale SL par saari 609. Rule 0 par BTC ki 230 me se 33 EA ne nahi li, kyunki 10 khuli trades ki hadd poori thi.
+3. **Sideways ka test:** M15 ki 1,456 EA entries me se ek bhi us waqt nahi thi jab Python ke hisaab se market sideways tha.
+4. **Fault tests (32 me se 25 poore):** M15 ke saare 16 aur M5 ke 9; M5 ke 7 abhi chal rahe hain. Har candle par restart, order fail, adhoori legs, close fail, SL change fail, data late, EA band rehna, netting, withdrawal, chhoti H1 history, chhota balance, sab ek saath. Crash, double trade, hedge ya risk ki hadd todna nahi mila.
+5. **Symbol runs (13 me se 2 poore):** ETH ke dono run bina error ke. Baaki symbols aur M30, H1 ke run abhi chal rahe hain. Indicator Gold M15 par TradingView me chala: 1,323 signals, jinme 135 VWAP, 69 EMA zone aur 218 RSI 2 ke.
 
 - Netting account par ek symbol par ek hi position hoti hai, isliye wahan ek time par ek hi trade chalegi. Hedging account behtar hai.
 
