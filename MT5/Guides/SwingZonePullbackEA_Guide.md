@@ -1,4 +1,4 @@
-# SwingZonePullbackEA v2.03 – Guide (pure price action)
+# SwingZonePullbackEA v2.04 – Guide (pure price action)
 
 **Pehle yeh padhein:** EA M5 par din me 10 ke aas-paas trades le sakta hai, par 10 ki guarantee nahi hai. Lambe test me M5 kamzor aur M15 behtar raha. Pehle demo par chalayein.
 
@@ -88,7 +88,7 @@ Ek hi leg me doosra pullback aaye aur confirm candle bane to EA dobara entry let
 | InpMaxTrades | 10 | Ek saath kitni trades khuli reh sakti hain (1-20) |
 | **InpLots** | 0.01 | Har leg ka lot |
 | **InpLegs** | 1 | Har trade me kitni legs |
-| InpMaxRiskPct | 2.0 | **Saari khuli trades** ka milakar SL par max loss, balance ka % |
+| InpMaxRiskPct | 2.0 | **Saari khuli trades** ka milakar SL par max loss, balance ka % (0 se 100). 0 = limit band |
 | InpDailyLossPct | 3 | Din ke shuru ki equity se itna % loss = us din nayi trade nahi. Khuli trades band nahi hoti. 0 = off |
 | InpTrailStep | 50 | Step trail, price me $. 0 = dono trail band |
 
@@ -160,7 +160,7 @@ Chart ke panel me D1, H4, H1 ka trend aur wajah likhi hoti hai:
 4. Phir 2-3 mahine demo.
 
 ## Bug check
-- v2.00 asli MT5 par compile hokar demo me trades le chuka hai. v2.03 (trail aur tight re-entry) abhi sirf nakli MT5 (C++) me chala hai: Gold, BTC aur EURUSD ki 1,539 me se 1,537 entries Python test se match hui.
+- v2.00 asli MT5 par compile hokar demo me trades le chuka hai. v2.03 aur v2.04 (trail, tight re-entry, risk 0-100%) abhi sirf nakli MT5 (C++) me chala hai: Gold, BTC aur EURUSD ki 1,539 me se 1,537 entries Python test se match hui.
 - 16 tarah ke tests: har candle par restart, order fail, adhoori legs, close fail, data late, EA band rehna, netting account, bada spread, withdrawal, SL change fail. Crash, double trade, hedge ya risk ki hadd todna nahi mila.
 - Netting account par ek symbol par ek hi position hoti hai, isliye wahan ek time par ek hi trade chalegi. Hedging account behtar hai.
 

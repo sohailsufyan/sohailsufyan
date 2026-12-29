@@ -35,14 +35,14 @@
 //|     Checked on every tick; the SL never moves back.              |
 //|  4. Several trades may be open, all in ONE direction. A trade =  |
 //|     InpLegs orders of InpLots. The loss of all open trades at    |
-//|     their SL is kept below InpMaxRiskPct of the balance.         |
+//|     their SL is kept below InpMaxRiskPct of the balance (0 = off).|
 //|                                                                  |
 //| NEVER: averaging without a setup, bigger lots after a loss,      |
 //| grid, hedge, or touching other trades.                           |
 //| Tests, including the years it lost: SwingZonePullbackEA_Guide.md |
 //+------------------------------------------------------------------+
 #property copyright "SwingZonePullbackEA"
-#property version   "2.03"
+#property version   "2.04"
 #property description "Price action: D1/H4/H1 structure, M5 entries (breakout, pullback, ICT, CRT). Test on demo first."
 
 #include <Trade/Trade.mqh>
@@ -75,7 +75,7 @@ input int           InpMaxTrades    = 10;        // Max trades open together (1-
 input group "=== Size and risk ==="
 input double        InpLots         = 0.01;      // Lots per leg
 input int           InpLegs         = 1;         // Legs per trade (1-20)
-input double        InpMaxRiskPct   = 2.0;       // Max loss of ALL open trades at SL, % of balance
+input double        InpMaxRiskPct   = 2.0;       // Max loss of ALL open trades at SL, % of balance (0-100, 0 = off)
 input double        InpDailyLossPct = 3.0;       // Daily loss %: no new trades that day (0 = off)
 input double        InpTrailStep    = 50.0;      // Step trail in price $: 50 = BE at +50, +50 at +100; H1 HL/LH when H1 trends (0 = off)
 
@@ -166,8 +166,8 @@ int OnInit()
      { Print("Invalid input: legs must be 1 to 20"); return(INIT_PARAMETERS_INCORRECT); }
    if(InpMaxTrades<1 || InpMaxTrades>20)
      { Print("Invalid input: max trades must be 1 to 20"); return(INIT_PARAMETERS_INCORRECT); }
-   if(InpMaxRiskPct<=0.0 || InpMaxRiskPct>10.0 || InpDailyLossPct<0.0 || InpTrailStep<0.0)
-     { Print("Invalid input: max risk must be above 0 and at most 10%, daily loss and trail step not negative"); return(INIT_PARAMETERS_INCORRECT); }
+   if(InpMaxRiskPct<0.0 || InpMaxRiskPct>100.0 || InpDailyLossPct<0.0 || InpTrailStep<0.0)
+     { Print("Invalid input: max risk must be 0 (off) to 100%, daily loss and trail step not negative"); return(INIT_PARAMETERS_INCORRECT); }
    double vmin=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MIN);
    double vmax=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MAX);
    if(InpLots<=0.0 || InpLots<vmin-0.00000001 || (vmax>0.0 && InpLots>vmax))
@@ -1007,7 +1007,9 @@ void TryEnter()
      { Reject("could not calculate the risk"); return; }
    // legs of this trade that are already open are counted in riskOpen
    double room=bal*InpMaxRiskPct/100.0-riskOpen;
-   int    legs=g_sig.sent+(int)MathMin((double)(InpLegs-g_sig.sent),MathFloor(MathMax(room,0.0)/loss+0.0000001));
+   int    legs=InpLegs;                     // InpMaxRiskPct = 0: no risk cap
+   if(InpMaxRiskPct>0.0)
+      legs=g_sig.sent+(int)MathMin((double)(InpLegs-g_sig.sent),MathFloor(MathMax(room,0.0)/loss+0.0000001));
    if(legs<1)
      { Reject(StringFormat("one leg risks %.2f%%, open trades %.2f%%, limit is %.2f%%",loss/bal*100.0,riskOpen/bal*100.0,InpMaxRiskPct)); return; }
    if(legs<=g_sig.sent)
