@@ -46,9 +46,13 @@
 //| NEVER: bigger lots after a loss, grid, hedge, or touching trades |
 //| with another magic number.                                       |
 //| Tests, including the weeks it lost: SwingZoneScalperEA_Guide.md  |
+//|                                                                  |
+//| v1.01: VWAP from the start of the server day (also after 10:00), |
+//| a withdrawal is no longer seen as a daily loss, a repeated skip  |
+//| reason is printed once, no SL change inside the freeze level.    |
 //+------------------------------------------------------------------+
 #property copyright "SwingZoneScalperEA"
-#property version   "1.00"
+#property version   "1.01"
 #property description "M1 scalper: D1/H4/H1 structure, no trades in a sideways market (H1 EMA 20/50/200). Needs a low spread. Test on demo first."
 
 #include <Trade/Trade.mqh>
@@ -141,7 +145,6 @@ Structure       g_h1;
 datetime g_lastBar=0;
 datetime g_lastTry=0;
 datetime g_lastClose=0;
-datetime g_lastTrail=0;     // last failed SL change
 string   g_exitWhy="";      // not empty = all open legs must be closed
 bool     g_dataOk=true;
 bool     g_draw=false;
@@ -156,6 +159,10 @@ string   g_gvFlow="";
 string   g_gvEntry="";
 string   g_gvCount="";
 string   g_gvMask="";         // minutes with an entry: bit 0 = the minute of the last entry, bit 1 = one before it ...
+string   g_lastPrinted="";    // last skip reason printed, the same one is not printed again
+ulong    g_failTk[];          // positions whose SL change failed, tried again 5 seconds later
+datetime g_failAt[];
+int      g_dir=0;             // direction of the candles in g_o ... g_c (1 = BUY view, -1 = SELL view)
 
 // candles in "BUY view", oldest first: for a SELL all prices are negative
 double   g_o[];
@@ -197,7 +204,6 @@ int OnInit()
    g_lastBar=0;
    g_lastTry=0;
    g_lastClose=0;
-   g_lastTrail=0;
    g_exitWhy="";
    // no drawing in a non-visual test, it only slows it down
    g_draw=(!MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_VISUAL_MODE));
@@ -292,6 +298,7 @@ void UpdateEquityMarks()
 //+------------------------------------------------------------------+
 bool TradingAllowed(string &why)
   {
+   UpdateEquityMarks();                     // a deposit or withdrawal of this minute is counted first
    double eq=AccountInfoDouble(ACCOUNT_EQUITY);
    double dayEq=GlobalVariableGet(g_gvDayEq);
    if(InpDailyLossPct>0.0 && dayEq>0.0 && (dayEq-eq)/dayEq*100.0>=InpDailyLossPct)
@@ -343,12 +350,13 @@ double EntryRisk(const bool buy,const double open)
 void TrailStops()
   {
    bool half=HalfBooking();
-   if((InpTrailStep<=0.0 && !half) || TimeCurrent()-g_lastTrail<5)
+   if(InpTrailStep<=0.0 && !half)
       return;
    MqlTick tk;
    if(!SymbolInfoTick(_Symbol,tk) || tk.ask<=0.0 || tk.bid<=0.0)
       return;
-   double gap=MathMax((double)SymbolInfoInteger(_Symbol,SYMBOL_TRADE_STOPS_LEVEL),(double)SymbolInfoInteger(_Symbol,SYMBOL_TRADE_FREEZE_LEVEL))*_Point;
+   double freeze=(double)SymbolInfoInteger(_Symbol,SYMBOL_TRADE_FREEZE_LEVEL)*_Point;
+   double gap=MathMax((double)SymbolInfoInteger(_Symbol,SYMBOL_TRADE_STOPS_LEVEL)*_Point,freeze);
    for(int i=PositionsTotal()-1; i>=0; i--)
      {
       ulong t=PositionGetTicket(i);
@@ -387,14 +395,55 @@ void TrailStops()
          continue;                              // the SL is already there or better
       if((buy ? tk.bid-sl : sl-tk.ask)<=gap)
          continue;                              // too close for the broker, tried again on the next tick
-      if(!trade.PositionModify(t,sl,PositionGetDouble(POSITION_TP)) || trade.ResultRetcode()!=TRADE_RETCODE_DONE)
+      // inside the freeze level of the old SL or of the TP the broker refuses every change
+      double tp=PositionGetDouble(POSITION_TP);
+      double px=(buy ? tk.bid : tk.ask);
+      if(freeze>0.0 && ((old>0.0 && MathAbs(px-old)<=freeze) || (tp>0.0 && MathAbs(tp-px)<=freeze)))
+         continue;
+      if(TrailFailedRecently(t))
+         continue;                              // this leg failed less than 5 seconds ago
+      if(!trade.PositionModify(t,sl,tp) || trade.ResultRetcode()!=TRADE_RETCODE_DONE)
         {
          PrintFormat("SL change failed: %u %s",trade.ResultRetcode(),trade.ResultRetcodeDescription());
-         g_lastTrail=TimeCurrent();             // next try after 5 seconds, the other legs go on now
+         TrailFailed(t);                        // next try for this leg after 5 seconds, the other legs go on now
          continue;
         }
       PrintFormat("Trail: #%s SL to %s (%s)",IntegerToString((long)t),DoubleToString(sl,_Digits),how);
      }
+  }
+//+------------------------------------------------------------------+
+//| SL change of one leg failed: wait 5 seconds for that leg only    |
+//+------------------------------------------------------------------+
+bool TrailFailedRecently(const ulong t)
+  {
+   datetime now=TimeCurrent();
+   for(int i=ArraySize(g_failTk)-1; i>=0; i--)
+     {
+      if(now-g_failAt[i]>=5)
+        {
+         // old entry: remove it (last element moves here)
+         int last=ArraySize(g_failTk)-1;
+         g_failTk[i]=g_failTk[last];
+         g_failAt[i]=g_failAt[last];
+         ArrayResize(g_failTk,last);
+         ArrayResize(g_failAt,last);
+         continue;
+        }
+      if(g_failTk[i]==t)
+         return(true);
+     }
+   return(false);
+  }
+//+------------------------------------------------------------------+
+void TrailFailed(const ulong t)
+  {
+   int n=ArraySize(g_failTk);
+   if(n>=200)
+      return;
+   ArrayResize(g_failTk,n+1);
+   ArrayResize(g_failAt,n+1);
+   g_failTk[n]=t;
+   g_failAt[n]=TimeCurrent();
   }
 //+------------------------------------------------------------------+
 //| Reads this EA's legs on this symbol. A trade = all legs opened   |
@@ -672,6 +721,7 @@ bool LoadCandles(const int dir)
    ArrayResize(g_c,n);
    ArrayResize(g_t,n);
    ArrayResize(g_v,n);
+   g_dir=dir;
    for(int i=0; i<n; i++)
      {
       g_o[i]=dir*r[i].open;
@@ -984,6 +1034,7 @@ int ExtraSetup()
    double tr=0.0,up=0.0,down=0.0,dx=0.0,adx=0.0;    // averages for the ADX
    double gain=0.0,loss=0.0,rsi=50.0,rsiBefore=50.0;
    double pv=0.0,vol=0.0;
+   DayStartVWAP(pv,vol);                  // candles of today before the window
    bool   below=false,reclaimed=false;
    int    lastZone=-1000;
    bool   vwapHit=false,zoneHit=false;
@@ -1033,6 +1084,41 @@ int ExtraSetup()
    if(zoneHit)
       return(SETUP_EMAZONE);
    return(rsi<RSI_LOW && rsiBefore>=RSI_LOW ? SETUP_RSI2 : 0);
+  }
+//+------------------------------------------------------------------+
+//| Price x volume and volume of today's candles before the first    |
+//| candle of the window, in BUY view. The window has 600 candles    |
+//| (10 hours), so after 10:00 server time the day starts before it. |
+//+------------------------------------------------------------------+
+void DayStartVWAP(double &pv,double &vol)
+  {
+   pv=0.0;
+   vol=0.0;
+   int n=ArraySize(g_t);
+   if(n<2)
+      return;
+   datetime first=g_t[0];
+   datetime day=(datetime)(((long)first/86400)*86400);
+   // the loop of ExtraSetup starts at candle 1 and starts again at a new day:
+   // when candle 1 is already on a new day nothing before it counts
+   if((long)g_t[1]/86400!=(long)first/86400)
+      return;
+   if(first>day)
+     {
+      MqlRates r[];
+      int got=CopyRates(_Symbol,TF,day,first-1,r);
+      for(int i=0; i<got; i++)
+        {
+         if(r[i].time<day || r[i].time>=first)
+            continue;
+         double v=MathMax((double)r[i].tick_volume,1.0);
+         pv+=g_dir*(r[i].high+r[i].low+r[i].close)/3.0*v;
+         vol+=v;
+        }
+     }
+   // candle 0 of the window is not in that loop either: add it here
+   pv+=(g_h[0]+g_l[0]+g_c[0])/3.0*g_v[0];
+   vol+=g_v[0];
   }
 //+------------------------------------------------------------------+
 string SetupName(const int setup)
@@ -1123,8 +1209,27 @@ void Reject(const string why)
   {
    g_sig.active=false;
    g_status="Setup skipped: "+why;
-   Print(g_status);
+   string key=WithoutNumbers(g_status);
+   if(key!=g_lastPrinted)                  // the same reason every minute is printed once (numbers may change)
+      Print(g_status);
+   g_lastPrinted=key;
    DrawPanel();
+  }
+//+------------------------------------------------------------------+
+//| Text without digits, dots and minus signs                        |
+//+------------------------------------------------------------------+
+string WithoutNumbers(const string text)
+  {
+   string out="";
+   int    n=StringLen(text);
+   for(int i=0; i<n; i++)
+     {
+      ushort ch=StringGetCharacter(text,i);
+      if((ch>='0' && ch<='9') || ch=='.' || ch=='-')
+         continue;
+      out+=ShortToString(ch);
+     }
+   return(out);
   }
 //+------------------------------------------------------------------+
 void TryEnter()
@@ -1238,6 +1343,7 @@ void TryEnter()
      }
    if(g_sig.sent==0)
       return;
+   g_lastPrinted="";                        // after a trade the next skip reason is printed again
    if(before==0)
      {
       GlobalVariableSet(g_gvCount,GlobalVariableGet(g_gvCount)+1.0);

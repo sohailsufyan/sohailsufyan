@@ -1,8 +1,15 @@
-# SwingZoneScalperEA v1.00 – Guide (M1 scalper)
+# SwingZoneScalperEA v1.01 – Guide (M1 scalper)
 
 **Pehle yeh padhein:** 28 din ke test me spread kaatne ke baad Gold lagbhag barabari par raha (PF 1.05) aur BTC ka fayda do hafton se aaya (PF 1.16, baaki teen hafte loss). Yeh bahut chhota test hai. Pehle demo par chalayein.
 
 Strategy wahi hai jo SwingZonePullbackEA ki hai, bas entry 1 minute par hoti hai. Yeh **alag EA hai**: purani EA ko nahi chhedti.
+
+## v1.01 me kya badla
+- **VWAP retest:** VWAP ab hamesha server din ki shuruaat se ginta hai. Pehle 10:00 ke baad sirf pichhle 10 ghante se ginta tha.
+- **Paisa nikalna:** withdrawal ab daily loss nahi gina jaata. Pehle us minute nayi trade ruk jaati thi.
+- **Log:** ek hi wajah (jaise "max trades") har minute baar-baar nahi likhi jaati. Wajah badle tabhi nayi line aati hai.
+- **SL trail:** price SL ya TP ki freeze level ke andar ho to EA SL badalne ki koshish hi nahi karta. Kisi ek leg ka SL change fail ho to sirf wahi leg 5 second rukta hai, baaki legs ka trail chalta rehta hai.
+- Strategy, inputs aur set files wahi hain. Neeche ke test v1.00 ke hain. VWAP fix se VWAP retest wali trades thodi alag ho sakti hain.
 
 ## Lagana
 1. `SwingZoneScalperEA.mq5` ko `MQL5/Experts` me daalein, MetaEditor me kholkar **F7** dabayein.
