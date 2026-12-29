@@ -48,7 +48,7 @@
 //| Tests, including the weeks it lost: SwingZoneScalperEA_Guide.md  |
 //+------------------------------------------------------------------+
 #property copyright "SwingZoneScalperEA"
-#property version   "1.00"
+#property version   "1.01"
 #property description "M1 scalper: D1/H4/H1 structure, no trades in a sideways market (H1 EMA 20/50/200). Needs a low spread. Test on demo first."
 
 #include <Trade/Trade.mqh>
@@ -61,18 +61,18 @@ enum ENUM_SZ_TREND
   };
 
 input group "=== General ==="
-input long          InpMagic        = 281348;    // Magic number (not the one of another EA)
-input int           InpMinTrades    = 3;         // Min trades in 5 minutes while the market trends (0-5, 0 = only setups)
-input ENUM_SZ_TREND InpTrendRule    = SZ_HOLD;   // Trend rule (HH-HL / LH-LL)
-input int           InpMaxTrades    = 30;        // Max trades open together (1-50, 0 = no new trades)
+input long          InpMagic        = 281348;    // Magic number
+input int           InpMinTrades    = 3;         // Min trades per 5 min (0-5)
+input ENUM_SZ_TREND InpTrendRule    = SZ_HOLD;   // Trend rule
+input int           InpMaxTrades    = 30;        // Max open trades (0-50)
 
 input group "=== Size and risk ==="
 input double        InpLots         = 0.01;      // Lots per leg
-input int           InpLegs         = 1;         // Legs per trade (1-20). 2+: every second leg closes at 1 x SL, rest to BE
-input double        InpMaxRiskPct   = 2.0;       // Max loss of ALL open trades at SL, % of balance (0-100, 0 = off)
-input double        InpDailyLossPct = 3.0;       // Daily loss %: no new trades that day (0 = off)
-input double        InpFixedSL      = 5.0;       // Fixed SL: price $ behind the entry (0 = SL from the setup)
-input double        InpTrailStep    = 2.0;       // Trail in price $: 2 = BE at +2, +2 at +4, +4 at +6 (0 = off)
+input int           InpLegs         = 1;         // Legs per trade (1-20)
+input double        InpMaxRiskPct   = 2.0;       // Max risk % (0 = off)
+input double        InpDailyLossPct = 3.0;       // Daily loss % (0 = off)
+input double        InpFixedSL      = 5.0;       // Fixed SL $ (0 = setup SL)
+input double        InpTrailStep    = 2.0;       // Trail step $ (0 = off)
 
 // Fixed settings, the same values as in the tests
 const int    PIVOT             = 3;       // candles on each side of a swing
@@ -201,6 +201,10 @@ int OnInit()
    g_exitWhy="";
    // no drawing in a non-visual test, it only slows it down
    g_draw=(!MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_VISUAL_MODE));
+   // shows the inputs that are really in use, at once and not only at the next tick
+   PrintFormat("Inputs in use: trail step %s, fixed SL %s, lots %s x %d legs, max trades %d, min trades %d",DoubleToString(InpTrailStep,_Digits),DoubleToString(InpFixedSL,_Digits),DoubleToString(InpLots,2),InpLegs,InpMaxTrades,InpMinTrades);
+   DrawPanel();
+   ChartRedraw(0);
    return(INIT_SUCCEEDED);
   }
 //+------------------------------------------------------------------+
@@ -1331,6 +1335,6 @@ void DrawPanel()
    PanelLine(1,StringFormat("Open trades %d of %d, risk at SL %.2f | Today %d trades",trades,InpMaxTrades,risk,(int)GlobalVariableGet(g_gvCount)));
    PanelLine(2,g_status);
    PanelLine(3,StringFormat("Trades in the last 5 minutes: %d, wanted in a trend: %d",FlowNow(),InpMinTrades));
-   PanelLine(4,"SL trail: "+(InpTrailStep<=0.0 ? string("off") : string("steps of ")+DoubleToString(InpTrailStep,2)));
+   PanelLine(4,"SL trail: "+(InpTrailStep<=0.0 ? string("off") : string("steps of ")+DoubleToString(InpTrailStep,_Digits))+" | Fixed SL: "+(InpFixedSL<=0.0 ? string("from the setup") : DoubleToString(InpFixedSL,_Digits)));
   }
 //+------------------------------------------------------------------+

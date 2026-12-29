@@ -1,4 +1,4 @@
-; SwingZoneScalperEA v1.00 - XAUUSD, D1/H4/H1 structure, M1 entry
+; SwingZoneScalperEA v1.01 - XAUUSD, D1/H4/H1 structure, M1 entry
 InpMagic=281348
 InpMinTrades=3
 InpTrendRule=2

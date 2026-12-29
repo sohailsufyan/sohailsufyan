@@ -428,7 +428,7 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 - Presets: `Presets/GoldBreakoutFib/` (Gold: magic 281226, risk 1%; BTC: magic 281227, risk 0.5%)
 - Guide aur test ka sach: `Guides/GoldBreakoutFibEA_Guide.md`
 
-# SwingZoneScalperEA v1.00 – M1 scalper
+# SwingZoneScalperEA v1.01 – M1 scalper
 
 - SwingZonePullbackEA ki strategy, entry 1 minute par. Alag EA, alag Magic: usi symbol ke doosre chart par saath chal sakti hai (hedging account).
 - **Trend me har 5 minute me kam se kam 3 trades** (`InpMinTrades`), sideways market me koi nayi trade nahi.

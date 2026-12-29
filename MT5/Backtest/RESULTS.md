@@ -53,7 +53,7 @@ Hard stop 15% vs 65%: identical result – the hard stop never triggered in thes
 
 Rejected: Fib 0.5 pullback limit entry. Good on the first 60% (gold PF 1.27), losing on the unseen 40% (gold PF 0.80, BTC 0.87).
 
-# SwingZoneScalperEA v1.00 – M1 (mock of MT5 in C++, not the MT5 Strategy Tester)
+# SwingZoneScalperEA v1.01 – M1 (mock of MT5 in C++, not the MT5 Strategy Tester)
 
 Yahoo M1 data, 1-29 Dec 2026, 0.01 lot, spread deducted, no slippage or commission, no risk or daily limit. SL and trail sizes were chosen on this same month.
 

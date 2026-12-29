@@ -1,4 +1,4 @@
-# SwingZoneScalperEA v1.00 – Guide (M1 scalper)
+# SwingZoneScalperEA v1.01 – Guide (M1 scalper)
 
 **Pehle yeh padhein:** 28 din ke test me spread kaatne ke baad Gold lagbhag barabari par raha (PF 1.05) aur BTC ka fayda do hafton se aaya (PF 1.16, baaki teen hafte loss). Yeh bahut chhota test hai. Pehle demo par chalayein.
 
@@ -30,18 +30,20 @@ Strategy wahi hai jo SwingZonePullbackEA ki hai, bas entry 1 minute par hoti hai
 - `InpFixedSL = 0` karein to SL setup se banega.
 
 ## 10 inputs
-| Input | Gold | BTC | Matlab |
-|---|---|---|---|
-| InpMagic | 281348 | 281358 | EA ki pehchaan. Doosri EA se alag rakhein |
-| InpMinTrades | 3 | 3 | 5 minute me kam se kam itni trades (0 = sirf setups, max 5) |
-| InpTrendRule | 2 | 2 | 0 = 3 me se 2, 1 = teeno, 2 = mixed me pichhla trend |
-| InpMaxTrades | 30 | 50 | Ek saath kitni trades khuli |
-| InpLots | 0.01 | 0.01 | Lot har leg ka |
-| InpLegs | 1 | 1 | Ek trade me kitni legs |
-| InpMaxRiskPct | 2 | 2 | Saari khuli trades ka SL par kul loss, % (0 = band) |
-| InpDailyLossPct | 3 | 3 | Itna loss hua to us din nayi trade nahi (0 = band) |
-| InpFixedSL | 5 | 200 | SL entry se kitne $ peeche |
-| InpTrailStep | 2 | 100 | Trail ka step $ me (0 = band) |
+MT5 ki Inputs window me naam nahi, **label** dikhta hai. Badalne ke liye label ke daayin taraf **Value** par double-click karein, number likhein, Enter, phir OK. Chart ke panel ki aakhri line me naya number turant dikhega.
+
+| Label (MT5 me) | Input | Gold | BTC | Matlab |
+|---|---|---|---|---|
+| Magic number | InpMagic | 281348 | 281358 | EA ki pehchaan. Doosri EA se alag rakhein |
+| Min trades per 5 min (0-5) | InpMinTrades | 3 | 3 | 5 minute me kam se kam itni trades (0 = sirf setups, max 5) |
+| Trend rule | InpTrendRule | 2 | 2 | 0 = 3 me se 2, 1 = teeno, 2 = mixed me pichhla trend |
+| Max open trades (0-50) | InpMaxTrades | 30 | 50 | Ek saath kitni trades khuli |
+| Lots per leg | InpLots | 0.01 | 0.01 | Lot har leg ka |
+| Legs per trade (1-20) | InpLegs | 1 | 1 | Ek trade me kitni legs |
+| Max risk % (0 = off) | InpMaxRiskPct | 2 | 2 | Saari khuli trades ka SL par kul loss, % (0 = band) |
+| Daily loss % (0 = off) | InpDailyLossPct | 3 | 3 | Itna loss hua to us din nayi trade nahi (0 = band) |
+| Fixed SL $ (0 = setup SL) | InpFixedSL | 5 | 200 | SL entry se kitne $ peeche |
+| Trail step $ (0 = off) | InpTrailStep | 2 | 100 | Trail ka step $ me (0 = band) |
 
 Purani EA ke `InpEntryTF` ki jagah `InpMinTrades` hai, kyunki yahan timeframe hamesha M1 hai. Baaki 9 inputs wahi hain.
 
