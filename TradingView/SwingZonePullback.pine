@@ -4,6 +4,7 @@
 // Bias    : D1, H4 and H1 swing structure (HH + HL = up, LH + LL = down).
 // Sideways: no trade unless H1 EMA 20 > 50 > 200 (BUY) or 20 < 50 < 200 (SELL), and the chart EMA 20/50 confirms.
 // Entries : breakout (BOS), pullback, re-entry, ICT (sweep + MSS + FVG), CRT (H1/H4).
+//           On M15 a re-entry needs a dip into Fibonacci 0.382-0.79 and the hours 07:00-20:00 UTC.
 // Exit    : SL (with trail), or a close beyond the last 40 candles, or 10 days.
 // TP1-TP3 are guide levels in R. The EA has no TP with one leg, so a TP does not close the trade.
 // Signals appear when the candle closes and do not repaint. Use on M5, M15, M30 or H1.
@@ -124,6 +125,7 @@ f_side(o, h, l, c, t) =>
     s2 = 0.0
     p3 = false
     s3 = 0.0
+    fib = false
     hh = ta.highest(h, 7)
     ll = ta.lowest(l, 7)
     rg = h - l
@@ -144,6 +146,7 @@ f_side(o, h, l, c, t) =>
                 lo := na
             else if bar_index > i0 + 1 and hi - tl >= 0.236 * leg and conf and t == 1
                 z = tl >= hi - 0.79 * leg and tl <= hi - 0.382 * leg   // Fibonacci
+                fib := z
                 om = bar_index - im
                 oi = bar_index - i0
                 if not z                                               // FVG
@@ -248,9 +251,11 @@ f_side(o, h, l, c, t) =>
     if sig == 0 and c4 and t == 1
         sig := 5
         sl := x4
-    [sig, sl]
-[sb, slb] = f_side(open, high, low, close, bias)
-[ss, sls] = f_side(-open, -low, -high, -close, -bias)
+    [sig, sl, fib]
+[sb, slb, fb] = f_side(open, high, low, close, bias)
+[ss, sls, fs] = f_side(-open, -low, -high, -close, -bias)
+hr = hour(time_close, "UTC")
+dayOk = hr >= 7 and hr < 20
 lowNow = ta.lowest(low, X)
 highNow = ta.highest(high, X)
 
@@ -311,7 +316,8 @@ if barstate.isconfirmed and okTf
             outTxt := str.tostring(xp, format.mintick) + ", " + why
             pos := 0
     dir = sb > 0 ? 1 : ss > 0 ? -1 : 0
-    if dir != 0 and market == dir and dir * (e20 - e50) > 0 and dir * (close - e50) > 0
+    reOk = mins != 15 or (dir > 0 ? sb : ss) != 6 or (dayOk and (dir > 0 ? fb : fs))
+    if dir != 0 and reOk and market == dir and dir * (e20 - e50) > 0 and dir * (close - e50) > 0
         lvl = fix > 0 ? close - dir * fix : dir > 0 ? slb : -sls
         if fix > 0 or dir * (close - lvl) >= 0.5 * a
             if pos == 0

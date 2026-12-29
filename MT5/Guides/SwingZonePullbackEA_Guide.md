@@ -1,6 +1,6 @@
-# SwingZonePullbackEA v2.06 – Guide (price action + sideways filter)
+# SwingZonePullbackEA v2.07 – Guide (price action + sideways filter)
 
-**Pehle yeh padhein:** v2.06 sideways market me nayi trade nahi leta. Isliye trades kam ho gayi: M5 par aam din Gold me 12 aur BTC me 14 (pehle 26 aur 40), M15 par 0-1. Pehle demo par chalayein.
+**Pehle yeh padhein:** EA sideways market me nayi trade nahi leta. M5 par aam din Gold me 12 aur BTC me 14 trades aati hain (filter se pehle 26 aur 40), M15 par 0-1. **v2.07 me naya: M15 ki re-entry sirf Fibonacci zone me aur 7-20 UTC me.** M5, M30 aur H1 me kuch nahi badla. Pehle demo par chalayein.
 
 ## Sideways filter (hamesha ON, koi input nahi)
 BUY ke liye dono cheezein chahiye, SELL iska ulta:
@@ -100,7 +100,7 @@ Yaani zyada trades tabhi theek hain jab spread kam ho, aur BTC me rule 2 lambe t
 Har setup candle CLOSE hone par hi banta hai.
 
 1. **Breakout (BOS):** swing high ke upar pehla strong close, leg average range ka 3 guna ya zyada. SL = leg ke Fib 0.786 ke neeche.
-2. **Pullback:** BOS ke baad price Fibonacci 0.382-0.79, FVG, order block ya breaker block me wapas aaye, phir engulfing ya hammer candle. SL = leg ke neeche. Nayi dip par re-entry milti hai, tight SL ke saath.
+2. **Pullback:** BOS ke baad price Fibonacci 0.382-0.79, FVG, order block ya breaker block me wapas aaye, phir engulfing ya hammer candle. SL = leg ke neeche. Nayi dip par re-entry milti hai, tight SL ke saath (M15 par time aur Fib ki shart, neeche dekhein).
 3. **ICT:** swing low ka liquidity sweep, phir swing high ke upar close (MSS) FVG ke saath, phir us FVG me pehli dip jo tik jaye. SL = sweep ke neeche.
 4. **CRT:** pichhli H1 ya H4 candle ka low sweep ho aur bullish candle wapas range ke neeche wale aadhe hisse me close ho. SL = sweep ke neeche.
 
@@ -134,6 +134,35 @@ EA khud chunta hai ki kaunsa trail lagega. Panel par "SL trail" line me likha ho
 
 ## Re-entry (tight SL)
 InpFixedSL = 0 par tight SL lagta hai. Fixed SL ho to re-entry par bhi wahi fixed SL lagega. Ek hi leg me doosra pullback aaye aur confirm candle bane to EA dobara entry leta hai. Pehli entry ka SL poori leg ke neeche hota hai, **re-entry ka SL sirf us naye pullback ke low ke neeche**. Order comment me "SZ Re-entry" likha aata hai.
+
+### M15 ki re-entry: time + Fibonacci (v2.07, koi input nahi)
+M15 par re-entry tabhi milti hai jab dono baatein sahi hon:
+
+1. Dip Fibonacci 0.382-0.79 me ho. Sirf FVG ya order block kaafi nahi.
+2. Time 7:00 se 20:00 UTC ho, yaani India me 12:30 PM se 1:30 AM.
+
+Pehla pullback, breakout, ICT aur CRT pehle jaise hain. Har test alag kiya gaya (TradingView, EA ke trail ke saath, PF purane / naye saal):
+
+| Sirf re-entry trades | Gold M15 | BTC M15 | Gold M5 | BTC M5 |
+|---|---|---|---|---|
+| Har re-entry (v2.06) | 1.62 / 1.43 | 0.96 / 1.11 | 0.95 / 1.35 | 1.06 / 1.04 |
+| Sirf 7-20 UTC | 1.55 / 1.77 | 1.10 / 1.14 | 0.89 / 1.43 | 1.14 / 1.01 |
+| Sirf Fib zone | 1.53 / 1.52 | 1.03 / 1.15 | 0.98 / 1.37 | 1.02 / 1.03 |
+| **Time + Fib** | **1.54 / 1.76** | **1.22 / 1.18** | 0.90 / 1.43 | 1.02 / 1.01 |
+| Pichhli trades risk-free hon tabhi | 0.81 / 0.22 | 0.89 / 1.72 | 0.96 / 1.42 | 1.07 / 1.25 |
+
+| Poori EA | Gold M15 | BTC M15 |
+|---|---|---|
+| v2.06: PF | 1.49 / 1.45 | 0.98 / 1.07 |
+| **v2.07: PF** | **1.42 / 1.55** | **1.07 / 1.08** |
+| v2.06: total | +522R / +480R | -46R / +65R |
+| v2.07: total | +335R / +426R | +83R / +51R |
+
+- **BTC M15 me fayda saaf hai. Gold M15 me mila-jula:** naye saal ka PF badha, purane ka ghata, aur trades 26% kam hone se kul R bhi kam hua.
+- **M5 par rule nahi lagaya:** wahan re-entry behtar nahi hui, aur pichhle 60 din me aam din ki trades 12 se 8 (Gold) aur 14 se 9 (BTC) ho rahi thi.
+- **"Pichhli trade risk-free" wala rule nahi dala:** Gold M15 me 2,195 me se sirf 50 re-entry bachi aur woh loss me rahi. BTC me PF kuch jagah behtar hua, par zyadatar re-entry chali gayi.
+- M30 aur H1 par yeh rule test nahi hua, isliye wahan pehle jaisa hai.
+- UTC time PC ki ghadi se nikalta hai, isliye PC ka time sahi rakhein. **Strategy Tester ko UTC ka pata nahi hota:** wahan 7-20 broker ke server time me gina jaata hai.
 
 ## Trail aur re-entry ka test
 Yeh table trend rule 0, max 10 trades aur setup wale SL (InpFixedSL = 0) ki hai.
@@ -178,7 +207,7 @@ Yeh table trend rule 0, max 10 trades aur setup wale SL (InpFixedSL = 0) ki hai.
 | BTCUSD_M15.set | 281338 | $500 | 0 | 10 | Behtar test nateeja |
 
 - Ek symbol par M5 **ya** M15 lagayein, dono nahi. Dono saath lagane se risk double hoga.
-- v2.05 ki set files v2.06 me bhi chalti hain, inputs wahi 10 hain. v1.00 ki set files mat load karein.
+- v2.05 aur v2.06 ki set files v2.07 me bhi chalti hain, inputs wahi 10 hain. v1.00 ki set files mat load karein.
 
 ## Risk aur balance
 Fixed SL par hisaab seedha hai: 0.01 lot Gold, SL $15 = **$15 loss**. 0.01 lot BTC, SL $300 = **$3 loss**. 20 trades saath khuli hon to Gold me 20 x $15 = $300; 2% ki hadd par iske liye $15,000 balance chahiye, warna trades kam aayengi.
@@ -226,6 +255,8 @@ Chart ke panel me D1, H4, H1 ka trend aur wajah likhi hoti hai:
 | Market: SIDEWAYS / Sideways market, no trade | H1 EMA 20/50/200 line me nahi hain |
 | H1 EMAs are against the trend, no trade | EMA aur structure ulti taraf hain |
 | ... without EMA confirmation | Setup bana, par entry timeframe ki EMA saath nahi |
+| re-entry outside Fibonacci ... | M15: dip Fib zone me nahi thi |
+| re-entry only 07:00-20:00 UTC | M15: re-entry ka time nahi hai |
 | Not enough H1 history for EMA 200 | H1 ka chart ek baar kholein, history load hogi |
 | No clear trend, no trade | Structure mila-jula hai |
 | Only BUY, waiting for a setup | Trend UP hai, setup ka intezaar |
@@ -241,13 +272,13 @@ Chart ke panel me D1, H4, H1 ka trend aur wajah likhi hoti hai:
 4. Phir 2-3 mahine demo.
 
 ## Bug check
-v2.00 asli MT5 par compile hokar demo me trades le chuka hai. **v2.06 abhi asli MT5 me compile nahi hua** (MetaEditor me F7 dabayein); yeh paanch checks nakli MT5 (C++) aur TradingView par hue:
+v2.00 asli MT5 par compile hokar demo me trades le chuka hai. **v2.07 abhi asli MT5 me compile nahi hua** (MetaEditor me F7 dabayein); yeh paanch checks nakli MT5 (C++) aur TradingView par hue:
 
-1. **Entries ka milaan:** 60 din, Gold aur BTC M5. Alag likhe Python test ki 2,078 entries me se 2,055 EA me bhi mili, direction bhi same. Baki 23 sab BTC rule 2 ki hain, shayad 20 trades ki hadd alag samay par bharne se.
-2. **Half booking ka milaan:** Legs 2 aur 5 par wahi test. Har trade me legs ki ginti sahi, Gold ka win rate dono me same; BTC me candle ke andar ke raaste ka andaza alag hone se 2-4% farak.
-3. **Fault tests (16):** har candle par restart, order fail, adhoori legs, close fail, SL change fail, data late, EA band rehna, netting, withdrawal, chhoti H1 history, chhota balance, sab ek saath. Crash, double trade, hedge ya risk ki hadd todna nahi mila.
-4. **Code line-by-line:** ek kamzori mili aur theek hui. Pehle ek trade ki SL change fail hone par baki trades ki SL bhi 5 second rukti thi.
-5. **13 runs:** 9 symbols (Gold, BTC, ETH, EURUSD, GBPUSD, USDJPY, NQ, silver, crude oil) aur M5, M15, M30, H1 entry. Koi error nahi. TradingView file Gold M5 par chali: 108 trades, sideways ya ulti taraf 0.
+1. **M5 ka milaan:** 60 din, Gold aur BTC, rule 2. EA ki entries v2.06 jitni hi rahi (540 aur 885), yaani M5 me kuch nahi badla.
+2. **M15 ka milaan:** alag likhe Python test ki 690 entries me se 684 EA me bhi mili, direction bhi same. Baki me data ke aakhir me khuli trades bhi hain.
+3. **Time ka test:** server ka time UTC se 0, +2, +3 aur -5 ghante alag rakha. M15 ki re-entry har baar sirf 7-20 UTC me aayi, aur M5 par poore din.
+4. **Fault tests (32):** 16 M5 par aur 16 M15 par. Har candle par restart, order fail, adhoori legs, close fail, SL change fail, data late, EA band rehna, netting, withdrawal, chhoti H1 history, chhota balance, sab ek saath. Crash, double trade, hedge ya risk ki hadd todna nahi mila.
+5. **13 runs:** 9 symbols (Gold, BTC, ETH, EURUSD, GBPUSD, USDJPY, NQ, silver, crude oil) aur M5, M15, M30, H1 entry. Koi error nahi. TradingView ke rules Gold M15 par chale: 317 re-entry li, 341 roki, rule ke khilaaf 0.
 
 - Netting account par ek symbol par ek hi position hoti hai, isliye wahan ek time par ek hi trade chalegi. Hedging account behtar hai.
 

@@ -24,7 +24,10 @@
 //|              block, then an engulfing or hammer candle.          |
 //|              SL below the leg.                                   |
 //|              RE-ENTRY: a new dip in the same leg gives a new     |
-//|              entry with a tight SL below that dip.               |
+//|              entry with a tight SL below that dip. On M15 only   |
+//|              if the dip is in Fibonacci 0.382-0.79 and the time  |
+//|              is 07:00-20:00 UTC (no input). On M5 this rule did  |
+//|              not help in the tests; M30 and H1 are not tested.   |
 //|     ICT      sweep of a swing low, close above the swing high    |
 //|              (MSS) with an FVG, first dip into that FVG that     |
 //|              holds. SL below the sweep.                          |
@@ -56,7 +59,7 @@
 //| Tests, including the years it lost: SwingZonePullbackEA_Guide.md |
 //+------------------------------------------------------------------+
 #property copyright "SwingZonePullbackEA"
-#property version   "2.06"
+#property version   "2.07"
 #property description "Price action: D1/H4/H1 structure, no trades in a sideways market (H1 EMA 20/50/200). Test on demo first."
 
 #include <Trade/Trade.mqh>
@@ -100,6 +103,8 @@ const double FIB_NEAR          = 0.382;
 const double FIB_FAR           = 0.79;
 const double MIN_PULLBACK      = 0.236;
 const int    PULL_BARS         = 48;
+const int    REENTRY_FROM      = 7;       // M15 re-entries only from this hour, UTC
+const int    REENTRY_TO        = 20;      // ... until this hour, UTC
 const int    ICT_BARS          = 36;
 const int    BLOCK_SEARCH      = 5;       // candles searched for a block candle
 const double SL_BUFFER         = 0.15;    // x average range
@@ -966,7 +971,26 @@ bool DetectSignal(const datetime bar)
      }
    if(g_sig.active && !EmaConfirms())
       Reject(SetupName(g_sig.setup)+" without EMA confirmation");
+   if(g_sig.active && g_sig.setup==SETUP_REENTRY && TF==PERIOD_M15)
+     {
+      if(StringFind(g_sig.zones,"Fib")<0)
+         Reject("re-entry outside Fibonacci 0.382-0.79");
+      else
+         if(!ReentryHours(at))
+            Reject(StringFormat("re-entry only %02d:00-%02d:00 UTC",REENTRY_FROM,REENTRY_TO));
+     }
    return(true);
+  }
+//+------------------------------------------------------------------+
+//| `at` is server time. The server's distance from UTC comes from   |
+//| the clock of the PC. The Strategy Tester does not know it: there |
+//| server time counts as UTC.                                       |
+//+------------------------------------------------------------------+
+bool ReentryHours(const datetime at)
+  {
+   long offset=(long)MathRound((double)((long)TimeTradeServer()-(long)TimeGMT())/900.0)*900;
+   long hour=(((long)at-offset)%86400)/3600;
+   return(hour>=REENTRY_FROM && hour<REENTRY_TO);
   }
 //+------------------------------------------------------------------+
 string SetupName(const int setup)

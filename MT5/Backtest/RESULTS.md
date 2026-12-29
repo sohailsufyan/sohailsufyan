@@ -53,7 +53,32 @@ Hard stop 15% vs 65%: identical result – the hard stop never triggered in thes
 
 Rejected: Fib 0.5 pullback limit entry. Good on the first 60% (gold PF 1.27), losing on the unseen 40% (gold PF 0.80, BTC 0.87).
 
-# SwingZonePullbackEA v2.06 – D1/H4/H1 structure, breakout + pullback + ICT + CRT (TradingView)
+# SwingZonePullbackEA v2.07 – D1/H4/H1 structure, breakout + pullback + ICT + CRT (TradingView)
+
+## v2.07: re-entries on M15
+Same method, costs, halves and trail as in the v2.06 section below (M15 rule 0, M5 rule 2). Profit factor of the re-entries alone, older / newer half:
+
+| | Gold M15 | BTC M15 | Gold M5 | BTC M5 |
+|---|---|---|---|---|
+| All re-entries (v2.06) | 1.62 / 1.43 | 0.96 / 1.11 | 0.95 / 1.35 | 1.06 / 1.04 |
+| 07:00-20:00 UTC | 1.55 / 1.77 | 1.10 / 1.14 | 0.89 / 1.43 | 1.14 / 1.01 |
+| Fib 0.382-0.79 | 1.53 / 1.52 | 1.03 / 1.15 | 0.98 / 1.37 | 1.02 / 1.03 |
+| **Both (used on M15 only)** | **1.54 / 1.76** | **1.22 / 1.18** | 0.90 / 1.43 | 1.02 / 1.01 |
+| Only if all open trades are at breakeven or better | 0.81 / 0.22 | 0.89 / 1.72 | 0.96 / 1.42 | 1.07 / 1.25 |
+| Number of all / both | 2,195 / 959 | 3,529 / 1,394 | 7,209 / 3,113 | 7,589 / 3,161 |
+
+All trades of the EA, before and with the rule:
+
+| | Gold M15 | BTC M15 | Gold M5 (not used) | BTC M5 (not used) |
+|---|---|---|---|---|
+| PF before | 1.49 / 1.45 | 0.98 / 1.07 | 1.03 / 1.44 | 1.16 / 1.05 |
+| PF with it | 1.42 / 1.55 | 1.07 / 1.08 | 1.05 / 1.51 | 1.19 / 1.05 |
+| Total R before | 522 / 480 | -46 / 65 | 57 / 1,354 | 334 / 122 |
+| Total R with it | 335 / 426 | 83 / 51 | 60 / 1,089 | 270 / 72 |
+
+- BTC M15 gains. Gold M15 is mixed: better newer half, weaker older half, and a lower total from 26% fewer trades.
+- Not used on M5: the re-entries did not improve there, and the median day fell from 12 to 8 trades on gold and 14 to 9 on BTC (60 days). M30 and H1 were not tested and are unchanged.
+- The hours were picked on these same years, so a demo run is still the real check.
 
 ## v2.06: sideways filter and half booking
 Every signal of the EA rules followed as its own trade: no cap on open trades, no swap, intrabar order SL first. Fixed SL, round-trip cost gold 0.01%, BTC 0.03%. Results are older / newer half.
