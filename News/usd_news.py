@@ -53,8 +53,7 @@ def calendar():
     shown = 0
     for e in rows:
         t = datetime.fromisoformat(e["date"])
-        key = e["impact"] == "High" or re.search(r"trump|fed chair", e["title"], re.I)
-        if e["country"] != "USD" or not key or not NOW - timedelta(hours=12) <= t <= NOW + timedelta(hours=26):
+        if e["country"] != "USD" or e["impact"] != "High" or not NOW - timedelta(hours=12) <= t <= NOW + timedelta(hours=26):
             continue
         shown += 1
         print(f"{ist(t)} IST [{'DONE' if t < NOW else 'AHEAD'}] {e['title']} | forecast {e['forecast'] or '-'} | previous {e['previous'] or '-'}")
