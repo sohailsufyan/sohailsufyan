@@ -307,8 +307,8 @@ v2.00 asli MT5 par compile hokar demo me trades le chuka hai. **v2.08 abhi asli 
 1. **M5 ka milaan:** 60 din, Gold aur BTC, rule 2. EA ki entries v2.07 jitni hi rahi (540 aur 885), yaani M5 me kuch nahi badla.
 2. **M15 ka milaan:** naye setup Python me alag se likhe gaye. Rule 2 par Python ki saari 647 entries EA me mili (fixed SL), aur setup wale SL par saari 609. Rule 0 par BTC ki 230 me se 33 EA ne nahi li, kyunki 10 khuli trades ki hadd poori thi.
 3. **Sideways ka test:** M15 ki 1,456 EA entries me se ek bhi us waqt nahi thi jab Python ke hisaab se market sideways tha.
-4. **Fault tests (32 me se 25 poore):** M15 ke saare 16 aur M5 ke 9; M5 ke 7 abhi chal rahe hain. Har candle par restart, order fail, adhoori legs, close fail, SL change fail, data late, EA band rehna, netting, withdrawal, chhoti H1 history, chhota balance, sab ek saath. Crash, double trade, hedge ya risk ki hadd todna nahi mila.
-5. **Symbol runs (13 me se 2 poore):** ETH ke dono run bina error ke. Baaki symbols aur M30, H1 ke run abhi chal rahe hain. Indicator Gold M15 par TradingView me chala: 1,323 signals, jinme 135 VWAP, 69 EMA zone aur 218 RSI 2 ke.
+4. **Fault tests (32):** 16 M5 par aur 16 M15 par. Har candle par restart, order fail, adhoori legs, close fail, SL change fail, data late, EA band rehna, netting, withdrawal, chhoti H1 history, chhota balance, sab ek saath. Crash, double trade, hedge ya risk ki hadd todna nahi mila.
+5. **13 runs:** 9 symbols (Gold, BTC, ETH, EURUSD, GBPUSD, USDJPY, NQ, silver, crude oil) aur M5, M15, M30, H1 entry. Koi error nahi. Indicator Gold M15 par TradingView me chala: 1,323 signals, jinme 135 VWAP, 69 EMA zone aur 218 RSI 2 ke.
 
 - Netting account par ek symbol par ek hi position hoti hai, isliye wahan ek time par ek hi trade chalegi. Hedging account behtar hai.
 
