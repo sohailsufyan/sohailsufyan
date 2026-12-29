@@ -428,10 +428,10 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 - Presets: `Presets/GoldBreakoutFib/` (Gold: magic 281226, risk 1%; BTC: magic 281227, risk 0.5%)
 - Guide aur test ka sach: `Guides/GoldBreakoutFibEA_Guide.md`
 
-# SwingZonePullbackEA v2.01 (`Experts/SwingZonePullbackEA.mq5`) – D1/H4/H1 structure, M5 – H1 entry
+# SwingZonePullbackEA v2.02 (`Experts/SwingZonePullbackEA.mq5`) – D1/H4/H1 structure, M5 – H1 entry
 - Pure price action, koi indicator nahi: HH-HL par sirf BUY, LH-LL par sirf SELL
 - 4 setups: breakout (BOS), pullback (Fibonacci, FVG, order block, breaker block), ICT (sweep + MSS + FVG), CRT (H1/H4 candle range)
-- Ek direction me kai trades saath (default 10), sabka kul SL risk balance ke 2% tak, daily loss ki hadd (kul drawdown ki hadd nahi), Lots aur Legs alag inputs, 9 inputs, DCA/hedge nahi
+- Ek direction me kai trades saath (default 10), sabka kul SL risk balance ke 2% tak, daily loss ki hadd (kul drawdown ki hadd nahi), step trail ($50 par breakeven, $100 par +$50 ...), Lots aur Legs alag inputs, 10 inputs, DCA/hedge nahi
 - **M5 par din ki 7-10 trades par Gold PF 1.00 – 1.13. M15 par 3 trades, PF 1.31 (2018 – 2026). Sirf demo par shuru karein.**
 - Presets: `Presets/SwingZonePullback/` (Gold M5 281329, M15 281328; BTC M5 281339, M15 281338)
 - Guide: `Guides/SwingZonePullbackEA_Guide.md`, book: `Guides/SwingZonePullback_Book_Hinglish.pdf`

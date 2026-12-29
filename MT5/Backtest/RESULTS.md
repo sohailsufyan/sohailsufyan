@@ -53,10 +53,10 @@ Hard stop 15% vs 65%: identical result – the hard stop never triggered in thes
 
 Rejected: Fib 0.5 pullback limit entry. Good on the first 60% (gold PF 1.27), losing on the unseen 40% (gold PF 0.80, BTC 0.87).
 
-# SwingZonePullbackEA v2.01 – D1/H4/H1 structure, breakout + pullback + ICT + CRT (TradingView Strategy Tester)
+# SwingZonePullbackEA v2.02 – D1/H4/H1 structure, breakout + pullback + ICT + CRT (TradingView Strategy Tester)
 
 - OANDA:XAUUSD and BITSTAMP:BTCUSD, fixed $1,000 risk per trade, so $1,000 = 1R. Commission 0.005% per side on gold, 0.015% on BTC. No swap.
-- Up to 10 trades open in one direction. Trend rule 0 (two of three agree, none against) unless noted. The EA's risk cap and daily loss limit are not in this test.
+- Up to 10 trades open in one direction. Trend rule 0 (two of three agree, none against) unless noted. The EA's risk cap and daily loss limit are not in this test, and neither is the step trail.
 - Setups were chosen on Oct – Dec 2026 data and earlier tests. M15 was preferred after the long test, so it still needs a demo run.
 
 | Set | Trades | Win rate | PF | BUY PF | SELL PF | Total R | Max DD (R) |

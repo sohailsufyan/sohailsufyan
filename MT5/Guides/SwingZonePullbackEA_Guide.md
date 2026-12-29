@@ -1,4 +1,4 @@
-# SwingZonePullbackEA v2.01 – Guide (pure price action)
+# SwingZonePullbackEA v2.02 – Guide (pure price action)
 
 **Pehle yeh padhein:** EA M5 par din me 10 ke aas-paas trades le sakta hai, par 10 ki guarantee nahi hai. Lambe test me M5 kamzor aur M15 behtar raha. Pehle demo par chalayein.
 
@@ -36,10 +36,38 @@ Har setup candle CLOSE hone par hi banta hai.
 ## Exit
 - SL hamesha broker ke paas rehta hai.
 - Fixed TP nahi. Pichhli 40 candles (H1 entry par 20) ke low ke neeche candle close ho to saari khuli BUY trades band.
-- Trail level sirf candle close par check hota hai. SL ki line chart par apni jagah se nahi hilti.
 - 10 din ki candles poori hone par trade band.
 
-## 9 inputs
+## Step trail (InpTrailStep)
+Price trade ke haq me chale to SL khud aage badhta hai. `InpTrailStep = 50` par:
+
+| Price kitna chala | SL kahan |
+|---|---|
+| $50 | Entry par (breakeven) |
+| $100 | Entry se $50 profit par |
+| $150 | $100 profit par |
+| Har agle $50 par | SL $50 aur aage |
+
+- $50 ka matlab **price ki chaal** hai, account ka profit nahi. Lot aur legs se farq nahi padta.
+- Har leg ki SL har tick par check hoti hai. SL kabhi peeche nahi jaati. 0 = step trail band.
+- Upar wala 40 candle ka exit bhi chalta rehta hai; jo pehle aaye.
+- Breakeven par bhi swap, commission ya slippage ka chhota loss ho sakta hai.
+
+60 din ka test (Oct - Dec 2026, Yahoo data, 1 unit, total $):
+
+| Step | BTC M5 | BTC M15 | Gold M5 | Gold M15 |
+|---|---|---|---|---|
+| 0 (band) | +59,144 | +152,044 | +697 | +135 |
+| **50 (set files me)** | **+9,523** | **+26,126** | **+792** | **+626** |
+| 300 | +35,254 | +57,449 | - | - |
+| 500 | +55,438 | +103,903 | - | - |
+| 800 | +71,072 | +125,414 | - | - |
+
+- BTC M5 me step 50 se win rate 23% se 51% hua aur girawat $35,958 se $9,913, par **total profit 84% kam** hua. BTC me $50 chhoti chaal hai (aam SL $274 door), isliye bade winners jaldi kat jaate hain.
+- Gold me $50 badi chaal hai (M5 ka aam SL $11 door), isliye wahan trail kam hi lagti hai.
+- Yeh sirf 60 din hain, aur candle ke andar price ka raasta andaza hai. "Test ka sach" wali table step trail ke bina hai.
+
+## 10 inputs
 | Input | Default | Kaam |
 |---|---|---|
 | InpMagic | 281328 | EA ki pehchan, har chart ka alag |
@@ -51,6 +79,7 @@ Har setup candle CLOSE hone par hi banta hai.
 | **InpLegs** | 1 | Har trade me kitni legs |
 | InpMaxRiskPct | 2.0 | **Saari khuli trades** ka milakar SL par max loss, balance ka % |
 | InpDailyLossPct | 3 | Din ke shuru ki equity se itna % loss = us din nayi trade nahi. Khuli trades band nahi hoti. 0 = off |
+| InpTrailStep | 50 | Step trail, price me $. 0 = band |
 
 ## Set files
 `Presets/SwingZonePullback/` me 4 files hain:
@@ -119,7 +148,7 @@ Chart ke panel me D1, H4, H1 ka trend aur wajah likhi hoti hai:
 4. Phir 2-3 mahine demo.
 
 ## Bug check
-- v2.00 asli MT5 par compile hokar demo me trades le chuka hai. v2.01 me sirf drawdown ki hadd hatayi gayi hai, aur use nakli MT5 (C++) me dobara chalaya gaya.
+- v2.00 asli MT5 par compile hokar demo me trades le chuka hai. v2.02 me drawdown ki hadd hati hai aur step trail juda hai. Yeh version nakli MT5 (C++) me chalaya gaya: step 50 par Gold aur BTC ki 1,293 me se 1,292 entries Python test se match hui.
 - M5 par Gold, BTC aur EURUSD: 1,300 me se 1,298 entries Python test se usi candle aur usi direction me mili.
 - 22 tarah ke tests: har candle par restart, order fail, adhoori legs, close fail, data late, EA band rehna, netting account, bada spread, withdrawal, $100 se $5,000 balance. Crash, double trade, hedge ya risk ki hadd todna nahi mila.
 - Netting account par ek symbol par ek hi position hoti hai, isliye wahan ek time par ek hi trade chalegi. Hedging account behtar hai.

@@ -26,6 +26,9 @@
 //|  3. Exit : SL at the broker, or a close beyond the low of the    |
 //|     previous 40 candles (20 on H1), or 10 days of candles.       |
 //|     There is no fixed TP, so winners can run.                    |
+//|     Step trail (InpTrailStep, price distance, e.g. 50):          |
+//|     +50 = SL to entry, +100 = SL to +50, +150 = SL to +100 ...   |
+//|     Checked on every tick; the SL never moves back.              |
 //|  4. Several trades may be open, all in ONE direction. A trade =  |
 //|     InpLegs orders of InpLots. The loss of all open trades at    |
 //|     their SL is kept below InpMaxRiskPct of the balance.         |
@@ -35,7 +38,7 @@
 //| Tests, including the years it lost: SwingZonePullbackEA_Guide.md |
 //+------------------------------------------------------------------+
 #property copyright "SwingZonePullbackEA"
-#property version   "2.01"
+#property version   "2.02"
 #property description "Price action: D1/H4/H1 structure, M5 entries (breakout, pullback, ICT, CRT). Test on demo first."
 
 #include <Trade/Trade.mqh>
@@ -70,6 +73,7 @@ input double        InpLots         = 0.01;      // Lots per leg
 input int           InpLegs         = 1;         // Legs per trade (1-20)
 input double        InpMaxRiskPct   = 2.0;       // Max loss of ALL open trades at SL, % of balance
 input double        InpDailyLossPct = 3.0;       // Daily loss %: no new trades that day (0 = off)
+input double        InpTrailStep    = 50.0;      // Step trail in price $: 50 = BE at +50, +50 at +100 (0 = off)
 
 // Fixed settings, the same values as in the tests
 const int    PIVOT             = 3;       // candles on each side of a swing
@@ -124,6 +128,7 @@ int      g_maxHold=2880;
 datetime g_lastBar=0;
 datetime g_lastTry=0;
 datetime g_lastClose=0;
+datetime g_lastTrail=0;     // last failed SL change
 datetime g_lastPanel=0;
 string   g_exitWhy="";      // not empty = all open legs must be closed
 bool     g_dataOk=true;
@@ -152,8 +157,8 @@ int OnInit()
      { Print("Invalid input: legs must be 1 to 20"); return(INIT_PARAMETERS_INCORRECT); }
    if(InpMaxTrades<1 || InpMaxTrades>20)
      { Print("Invalid input: max trades must be 1 to 20"); return(INIT_PARAMETERS_INCORRECT); }
-   if(InpMaxRiskPct<=0.0 || InpMaxRiskPct>10.0 || InpDailyLossPct<0.0)
-     { Print("Invalid input: max risk must be above 0 and at most 10%"); return(INIT_PARAMETERS_INCORRECT); }
+   if(InpMaxRiskPct<=0.0 || InpMaxRiskPct>10.0 || InpDailyLossPct<0.0 || InpTrailStep<0.0)
+     { Print("Invalid input: max risk must be above 0 and at most 10%, daily loss and trail step not negative"); return(INIT_PARAMETERS_INCORRECT); }
    double vmin=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MIN);
    double vmax=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MAX);
    if(InpLots<=0.0 || InpLots<vmin-0.00000001 || (vmax>0.0 && InpLots>vmax))
@@ -177,6 +182,7 @@ int OnInit()
    g_lastBar=0;
    g_lastTry=0;
    g_lastClose=0;
+   g_lastTrail=0;
    g_exitWhy="";
    // no drawing in a non-visual test, it only slows it down
    g_draw=(!MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_VISUAL_MODE));
@@ -202,6 +208,7 @@ void OnTick()
       return;
      }
 
+   StepTrail();
    datetime bar=iTime(_Symbol,TF,0);
    if(bar!=0 && bar!=g_lastBar)
      {
@@ -303,6 +310,43 @@ int CountLegs()
          n++;
      }
    return(n);
+  }
+//+------------------------------------------------------------------+
+//| Step trail: +1 step = SL to entry, +2 steps = SL to +1 step ...  |
+//+------------------------------------------------------------------+
+void StepTrail()
+  {
+   if(InpTrailStep<=0.0 || TimeCurrent()-g_lastTrail<5)
+      return;
+   MqlTick tk;
+   if(!SymbolInfoTick(_Symbol,tk) || tk.ask<=0.0 || tk.bid<=0.0)
+      return;
+   double gap=MathMax((double)SymbolInfoInteger(_Symbol,SYMBOL_TRADE_STOPS_LEVEL),(double)SymbolInfoInteger(_Symbol,SYMBOL_TRADE_FREEZE_LEVEL))*_Point;
+   for(int i=PositionsTotal()-1; i>=0; i--)
+     {
+      ulong t=PositionGetTicket(i);
+      if(t==0 || PositionGetString(POSITION_SYMBOL)!=_Symbol || PositionGetInteger(POSITION_MAGIC)!=InpMagic)
+         continue;
+      bool   buy=(PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY);
+      double open=PositionGetDouble(POSITION_PRICE_OPEN);
+      double old=PositionGetDouble(POSITION_SL);
+      double steps=MathFloor((buy ? tk.bid-open : open-tk.ask)/InpTrailStep+0.0000001);
+      if(steps<1.0)
+         continue;
+      double lock=(steps-1.0)*InpTrailStep;
+      double sl=NormPrice(buy ? open+lock : open-lock);
+      if(old>0.0 && (buy ? sl<=old+_Point/2.0 : sl>=old-_Point/2.0))
+         continue;                              // the SL is already there or better
+      if((buy ? tk.bid-sl : sl-tk.ask)<=gap)
+         continue;                              // too close for the broker, tried again on the next tick
+      if(!trade.PositionModify(t,sl,PositionGetDouble(POSITION_TP)) || trade.ResultRetcode()!=TRADE_RETCODE_DONE)
+        {
+         PrintFormat("SL change failed: %u %s",trade.ResultRetcode(),trade.ResultRetcodeDescription());
+         g_lastTrail=TimeCurrent();             // next try after 5 seconds
+         return;
+        }
+      PrintFormat("Step trail: #%s SL to %s (%s)",IntegerToString((long)t),DoubleToString(sl,_Digits),lock>0.0 ? "+"+DoubleToString(lock,_Digits) : string("breakeven"));
+     }
   }
 //+------------------------------------------------------------------+
 //| Reads this EA's legs on this symbol. A trade = all legs opened   |
