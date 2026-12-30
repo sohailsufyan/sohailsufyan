@@ -52,23 +52,29 @@
 //|     trail step in favour. 0 = SL from the setup (see 2).         |
 //|     Step trail (InpTrailStep, price distance, e.g. 50):          |
 //|     +50 = SL to entry, +100 = SL to +50, +150 = SL to +100 ...   |
-//|     Good market (H1 makes HH + HL for a BUY, LH + LL for a SELL):|
-//|     the SL follows the last H1 HL (LH) instead of the steps.     |
+//|     The steps always count. When H1 makes HH + HL for a BUY      |
+//|     (LH + LL for a SELL), the SL goes behind the last H1 HL (LH) |
+//|     if that is better than the step.                             |
 //|     Checked on every tick; the SL never moves back.              |
 //|     InpLegs >= 2 (hedging account): every second leg has a TP at |
 //|     1 x SL distance. There the SL of the other legs goes to the  |
 //|     entry, and they run on with the trail. More winning trades,  |
 //|     smaller winners. InpLegs = 1: no TP, the whole trade runs.   |
 //|  4. Several trades may be open, all in ONE direction. A trade =  |
-//|     InpLegs orders of InpLots. The loss of all open trades at    |
-//|     their SL is kept below InpMaxRiskPct of the balance (0 = off).|
+//|     InpLegs orders of InpLots.                                   |
+//|  5. MAX DRAWDOWN, the only loss limit (InpMaxDDPct, 0 = off):    |
+//|     the account equity is that many % below the highest balance  |
+//|     since the EA was attached. All trades of this EA are closed  |
+//|     and no new one is opened. Take the EA off the chart and      |
+//|     attach it again (or raise the %) to go on. Deposits and      |
+//|     withdrawals do not count.                                    |
 //|                                                                  |
 //| NEVER: averaging without a setup, bigger lots after a loss,      |
 //| grid, hedge, or touching other trades.                           |
 //| Tests, including the years it lost: SwingZonePullbackEA_Guide.md |
 //+------------------------------------------------------------------+
 #property copyright "SwingZonePullbackEA"
-#property version   "2.08"
+#property version   "2.09"
 #property description "Price action: D1/H4/H1 structure, no trades in a sideways market (H1 EMA 20/50/200). Test on demo first."
 
 #include <Trade/Trade.mqh>
@@ -90,16 +96,15 @@ enum ENUM_SZ_TREND
 input group "=== General ==="
 input long          InpMagic        = 281328;    // Magic number
 input ENUM_SZ_TF    InpEntryTF      = SZ_M5;     // Entry timeframe
-input ENUM_SZ_TREND InpTrendRule    = SZ_HOLD;   // Trend rule (HH-HL / LH-LL)
-input int           InpMaxTrades    = 20;        // Max trades open together (1-20, 0 = no new trades)
+input ENUM_SZ_TREND InpTrendRule    = SZ_HOLD;   // Trend rule
+input int           InpMaxTrades    = 20;        // Max open trades (0-20)
 
 input group "=== Size and risk ==="
 input double        InpLots         = 0.01;      // Lots per leg
-input int           InpLegs         = 1;         // Legs per trade (1-20). 2+: every second leg closes at 1 x SL, rest to BE
-input double        InpMaxRiskPct   = 2.0;       // Max loss of ALL open trades at SL, % of balance (0-100, 0 = off)
-input double        InpDailyLossPct = 3.0;       // Daily loss %: no new trades that day (0 = off)
-input double        InpFixedSL      = 0.0;       // Fixed SL: price $ behind the entry (0 = SL from the setup)
-input double        InpTrailStep    = 50.0;      // Step trail in price $: 50 = BE at +50, +50 at +100; H1 HL/LH when H1 trends (0 = off)
+input int           InpLegs         = 1;         // Legs per trade (1-20)
+input double        InpMaxDDPct     = 20.0;      // Max drawdown % (0 = off)
+input double        InpFixedSL      = 0.0;       // Fixed SL $ (0 = setup SL)
+input double        InpTrailStep    = 50.0;      // Trail step $ (0 = off)
 
 // Fixed settings, the same values as in the tests
 const int    PIVOT             = 3;       // candles on each side of a swing
@@ -181,7 +186,10 @@ string   g_status="Waiting for a setup";
 string   g_trend="";
 string   g_market="";       // TREND UP, TREND DOWN or SIDEWAYS
 string   g_prefix="SZP_";
-string   g_gvDayEq="";
+string   g_gvPeak="";         // highest balance since the EA was attached
+string   g_gvHalt="";         // the max drawdown % that was reached, 0 = not reached
+datetime g_ddSince=0;
+double   g_balSeen=0.0;       // balance at the last check
 string   g_gvDay="";
 string   g_gvFlow="";
 string   g_gvEntry="";
@@ -203,8 +211,8 @@ int OnInit()
      { Print("Invalid input: legs must be 1 to 20"); return(INIT_PARAMETERS_INCORRECT); }
    if(InpMaxTrades<0 || InpMaxTrades>20)
      { Print("Invalid input: max trades must be 0 to 20"); return(INIT_PARAMETERS_INCORRECT); }
-   if(InpMaxRiskPct<0.0 || InpMaxRiskPct>100.0 || InpDailyLossPct<0.0 || InpTrailStep<0.0 || InpFixedSL<0.0)
-     { Print("Invalid input: max risk must be 0 (off) to 100%, daily loss, fixed SL and trail step not negative"); return(INIT_PARAMETERS_INCORRECT); }
+   if(InpMaxDDPct<0.0 || InpMaxDDPct>=100.0 || InpTrailStep<0.0 || InpFixedSL<0.0)
+     { Print("Invalid input: max drawdown must be 0 (off) to 99%, fixed SL and trail step not negative"); return(INIT_PARAMETERS_INCORRECT); }
    double vmin=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MIN);
    double vmax=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MAX);
    if(InpLots<=0.0 || InpLots<vmin-0.00000001 || (vmax>0.0 && InpLots>vmax))
@@ -218,7 +226,8 @@ int OnInit()
    trade.SetTypeFillingBySymbol(_Symbol);
 
    string id="SZP_"+IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))+"_"+_Symbol+"_"+IntegerToString(InpMagic);
-   g_gvDayEq=id+"_dayeq";
+   g_gvPeak=id+"_maxbal";
+   g_gvHalt=id+"_halt";
    g_gvDay=id+"_day";
    g_gvFlow=id+"_flow";
    g_gvEntry=id+"_entry";
@@ -230,15 +239,26 @@ int OnInit()
    g_lastClose=0;
    g_lastTrail=0;
    g_trailDir=0;
+   g_ddSince=0;
+   g_balSeen=0.0;
    g_exitWhy="";
    // no drawing in a non-visual test, it only slows it down
    g_draw=(!MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_VISUAL_MODE));
+   // shows the inputs that are really in use, at once and not only at the next tick
+   PrintFormat("Inputs in use: trail step %s, fixed SL %s, max drawdown %.1f%%, lots %s x %d legs, max trades %d",DoubleToString(InpTrailStep,_Digits),DoubleToString(InpFixedSL,_Digits),InpMaxDDPct,DoubleToString(InpLots,2),InpLegs,InpMaxTrades);
+   DrawPanel();
+   ChartRedraw(0);
    return(INIT_SUCCEEDED);
   }
 //+------------------------------------------------------------------+
 void OnDeinit(const int reason)
   {
    ObjectsDeleteAll(0,g_prefix);
+   if(reason==REASON_REMOVE)          // taken off the chart: the drawdown count starts again next time
+     {
+      GlobalVariableDel(g_gvPeak);
+      GlobalVariableDel(g_gvHalt);
+     }
   }
 //+------------------------------------------------------------------+
 void OnTick()
@@ -252,6 +272,7 @@ void OnTick()
          g_lastBar=bar;
       DrawPanel();
      }
+   CheckDrawdown();
    if(g_lastBar!=0 && g_exitWhy=="")
       TrailStops();
    if(g_exitWhy!="")
@@ -300,34 +321,79 @@ double NewCashFlow()
    return(sum);
   }
 //+------------------------------------------------------------------+
-//| Day-start equity, checked once per bar, kept on restart          |
+//| Highest balance and the trades of the day, kept on restart       |
 //+------------------------------------------------------------------+
 void UpdateEquityMarks()
   {
-   double eq=AccountInfoDouble(ACCOUNT_EQUITY);
-   if(eq<=0.0)
+   double bal=AccountInfoDouble(ACCOUNT_BALANCE);
+   if(bal<=0.0)
       return;
    double flow=NewCashFlow();
-   if(flow!=0.0)
-     {
-      if(GlobalVariableCheck(g_gvDayEq))
-         GlobalVariableSet(g_gvDayEq,GlobalVariableGet(g_gvDayEq)+flow);
-     }
+   if(flow!=0.0 && GlobalVariableCheck(g_gvPeak))
+      GlobalVariableSet(g_gvPeak,GlobalVariableGet(g_gvPeak)+flow);
+   // the lower of two checks: a deposit can be in the balance before it is in the history,
+   // and must not be counted twice
+   double seen=(GlobalVariableCheck(g_gvPeak) ? MathMin(bal,g_balSeen) : bal);
+   if(!GlobalVariableCheck(g_gvPeak) || seen>GlobalVariableGet(g_gvPeak))
+      GlobalVariableSet(g_gvPeak,seen);
+   g_balSeen=bal;
    double day=(double)((long)TimeCurrent()/86400);
    if(!GlobalVariableCheck(g_gvDay) || GlobalVariableGet(g_gvDay)!=day)
      {
       GlobalVariableSet(g_gvDay,day);
-      GlobalVariableSet(g_gvDayEq,eq);
       GlobalVariableSet(g_gvCount,0.0);
+     }
+  }
+//+------------------------------------------------------------------+
+//| Equity below the highest balance, in %                           |
+//+------------------------------------------------------------------+
+double Drawdown()
+  {
+   double peak=(GlobalVariableCheck(g_gvPeak) ? GlobalVariableGet(g_gvPeak) : 0.0);
+   return(peak>0.0 ? MathMax(0.0,(peak-AccountInfoDouble(ACCOUNT_EQUITY))/peak*100.0) : 0.0);
+  }
+//+------------------------------------------------------------------+
+//| Stays true after the limit was reached, also after a restart. A  |
+//| higher InpMaxDDPct, 0, or attaching the EA again ends it.        |
+//+------------------------------------------------------------------+
+bool Halted()
+  {
+   return(InpMaxDDPct>0.0 && GlobalVariableCheck(g_gvHalt) && GlobalVariableGet(g_gvHalt)>=InpMaxDDPct);
+  }
+//+------------------------------------------------------------------+
+void CheckDrawdown()
+  {
+   if(InpMaxDDPct<=0.0)
+      return;
+   if(!Halted())
+     {
+      if(Drawdown()<InpMaxDDPct)
+        { g_ddSince=0; return; }
+      UpdateEquityMarks();                   // was it a withdrawal?
+      if(Drawdown()<InpMaxDDPct)
+        { g_ddSince=0; return; }
+      if(g_ddSince==0)
+         g_ddSince=TimeCurrent();
+      if(TimeCurrent()-g_ddSince<3)
+         return;                             // its history entry can come a moment later
+      GlobalVariableSet(g_gvHalt,InpMaxDDPct);
+      PrintFormat("Max drawdown %.1f%% reached: closing all trades of this EA, no new trades",InpMaxDDPct);
+     }
+   g_sig.active=false;
+   if(CountLegs()>0)
+      g_exitWhy="max drawdown";
+   string text=StringFormat("STOPPED: max drawdown %.1f%% reached. Attach the EA again to go on",InpMaxDDPct);
+   if(g_status!=text)
+     {
+      g_status=text;
+      DrawPanel();
      }
   }
 //+------------------------------------------------------------------+
 bool TradingAllowed(string &why)
   {
-   double eq=AccountInfoDouble(ACCOUNT_EQUITY);
-   double dayEq=GlobalVariableGet(g_gvDayEq);
-   if(InpDailyLossPct>0.0 && dayEq>0.0 && (dayEq-eq)/dayEq*100.0>=InpDailyLossPct)
-     { why="Daily loss limit reached"; return(false); }
+   if(Halted())
+     { why="max drawdown reached"; return(false); }
    long mode=SymbolInfoInteger(_Symbol,SYMBOL_TRADE_MODE);
    if(mode!=SYMBOL_TRADE_MODE_FULL && !(mode==SYMBOL_TRADE_MODE_LONGONLY && g_sig.dir>0) && !(mode==SYMBOL_TRADE_MODE_SHORTONLY && g_sig.dir<0))
      { why="the broker does not allow this trade on this symbol"; return(false); }
@@ -399,13 +465,16 @@ void TrailStops()
          double steps=MathFloor(moved/InpTrailStep+0.0000001);
          if(g_trailDir==(buy ? 1 : -1))
             sl=NormPrice(g_trailSL);
-         else
-            if(steps>=1.0)
+         if(steps>=1.0)
+           {
+            double lock=(steps-1.0)*InpTrailStep;
+            double stepSL=NormPrice(buy ? open+lock : open-lock);
+            if(sl<=0.0 || (buy ? stepSL>=sl : stepSL<=sl))      // the better one of the two
               {
-               double lock=(steps-1.0)*InpTrailStep;
-               sl=NormPrice(buy ? open+lock : open-lock);
+               sl=stepSL;
                how=(lock>0.0 ? string("+")+DoubleToString(lock,_Digits) : string("breakeven"));
               }
+           }
         }
       // the SL is still on the loss side: breakeven at 1 x the SL distance of the entry
       if(half && PositionGetDouble(POSITION_TP)<=0.0 && old>0.0 && (buy ? old<open-_Point/2.0 : old>open+_Point/2.0) && moved>=MathAbs(open-old)-_Point/2.0
@@ -1236,17 +1305,9 @@ void TryEnter()
    double bal=MathMin(AccountInfoDouble(ACCOUNT_BALANCE),AccountInfoDouble(ACCOUNT_EQUITY));
    if(lots<=0.0 || loss<=0.0 || bal<=0.0)
      { Reject("could not calculate the risk"); return; }
-   // legs of this trade that are already open are counted in riskOpen
-   double room=bal*InpMaxRiskPct/100.0-riskOpen;
-   int    legs=InpLegs;                     // InpMaxRiskPct = 0: no risk cap
-   if(InpMaxRiskPct>0.0)
-      legs=g_sig.sent+(int)MathMin((double)(InpLegs-g_sig.sent),MathFloor(MathMax(room,0.0)/loss+0.0000001));
-   if(legs<1)
-     { Reject(StringFormat("one leg risks %.2f%%, open trades %.2f%%, limit is %.2f%%",loss/bal*100.0,riskOpen/bal*100.0,InpMaxRiskPct)); return; }
+   int    legs=InpLegs;
    if(legs<=g_sig.sent)
      { g_sig.active=false; return; }
-   if(legs<InpLegs && g_sig.sent==0)
-      PrintFormat("Legs cut from %d to %d by the max risk limit",InpLegs,legs);
 
    // a netting account keeps one position per symbol, so all legs go in one order
    bool   netting=(AccountInfoInteger(ACCOUNT_MARGIN_MODE)!=ACCOUNT_MARGIN_MODE_RETAIL_HEDGING);
@@ -1366,6 +1427,7 @@ void DrawPanel()
    PanelLine(0,"SwingZone | Market: "+g_market+" | "+g_trend);
    PanelLine(1,StringFormat("Open trades %d of %d, risk at SL %.2f | Today %d trades",trades,InpMaxTrades,risk,(int)GlobalVariableGet(g_gvCount)));
    PanelLine(2,g_status);
-   PanelLine(3,"SL trail: "+(InpTrailStep<=0.0 ? string("off") : g_trailDir>0 ? string("BUY behind H1 HL") : g_trailDir<0 ? string("SELL behind H1 LH") : string("steps of ")+DoubleToString(InpTrailStep,2)));
+   PanelLine(3,"SL trail: "+(InpTrailStep<=0.0 ? string("off") : string("steps of ")+DoubleToString(InpTrailStep,_Digits)+(g_trailDir>0 ? string(", BUY also behind H1 HL") : g_trailDir<0 ? string(", SELL also behind H1 LH") : string("")))+" | Fixed SL: "+(InpFixedSL<=0.0 ? string("from the setup") : DoubleToString(InpFixedSL,_Digits)));
+   PanelLine(4,InpMaxDDPct<=0.0 ? string("Max drawdown: off") : StringFormat("Drawdown %.1f%% of max %.1f%%",Drawdown(),InpMaxDDPct));
   }
 //+------------------------------------------------------------------+

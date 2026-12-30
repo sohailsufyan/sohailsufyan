@@ -1,6 +1,13 @@
-# SwingZonePullbackEA v2.08 – Guide (price action + sideways filter)
+# SwingZonePullbackEA v2.09 – Guide (price action + sideways filter)
 
 **Pehle yeh padhein:** EA sideways market me nayi trade nahi leta. M5 par aam din Gold me 12 aur BTC me 14 trades aati hain (filter se pehle 26 aur 40), M15 par kam. **v2.08 me naya: M15 par 3 aur setup (VWAP retest, EMA zone, RSI 2 dip), koi naya input nahi.** Sideways market me yeh bhi trade nahi lete. M5, M30 aur H1 me kuch nahi badla. Pehle demo par chalayein.
+
+**v2.09 me naya**
+
+- Loss ki sirf ek hadd: **Max drawdown %**. Purani "max risk %" aur "daily loss %" hata di gayi.
+- **Trail step ab hamesha kaam karta hai.** v2.03 se v2.08 tak H1 ka trend trade ki taraf ho to step ruk jaata tha, isliye number badalne par bhi farq nahi dikhta tha.
+- Gold aur BTC ki set files me SL aur trail unke price ke hisaab se alag hain.
+
 
 ## Sideways filter (hamesha ON, koi input nahi)
 BUY ke liye dono cheezein chahiye, SELL iska ulta:
@@ -31,7 +38,6 @@ Khuli trades par iska asar nahi: unka SL, trail aur exit chalta rehta hai.
 - **Legs 1:** poori trade chalti hai, koi TP nahi. Win rate kam, winners bade.
 - **Legs 2 ya zyada (hedging account):** har doosri leg ka TP 1 x SL par. Gold SL $15 ho to +$15 par aadhi legs profit me band. Wahin baki legs ka SL entry par (breakeven) aa jaata hai, aur woh trail ke saath chalti hain. Legs 3 me 1 leg aur 5 me 2 legs book hoti hain.
 - Yeh breakeven fixed SL aur $50 step se pehle bhi lag sakta hai.
-- Risk ki hadd se trade 1 hi leg ki rah jaye to TP nahi lagta, sirf breakeven lagta hai.
 - Netting account par saari legs ek position ban jaati hain, isliye wahan half booking nahi hoti.
 
 | EA ke trail ke saath, purane / naye saal | Legs 1: win rate | PF | Legs 2: win rate | PF |
@@ -46,8 +52,8 @@ Khuli trades par iska asar nahi: unka SL, trail aur exit chalta rehta hai.
 - **Win rate badhta hai, par Gold me kul fayda 34-46% kam ho jaata hai** (naye saal, barabar risk par), kyunki bade winners aadhe reh jaate hain. Zyada win rate = zyada profit nahi.
 - Strict entry (RSI 55, sirf breakout, H4 EMA, 3 me se 3 trend) se nateeja har symbol par behtar nahi hua, isliye nahi dali.
 
-## BTC aur $50 trail
-BTC me $50 bahut chhoti chaal hai. BTC M15 ke usi test me trail ke saath PF 0.98 / 1.07 raha, bina trail 1.28 / 1.68. Set file me aapka 50 hi rakha hai; BTC M15 par `InpTrailStep = 0` demo me zaroor aazmayein.
+## BTC aur trail
+BTC me $50 bahut chhoti chaal hai. BTC M15 ke usi test me $50 trail ke saath PF 0.98 / 1.07 raha, bina trail 1.28 / 1.68. Isliye BTC ki set files me ab trail **$500** hai.
 
 ## v2.05 ke purane numbers
 Yahan se neeche ke saare test **sideways filter se pehle** ke hain. Trend rule 0:
@@ -137,30 +143,49 @@ TradingView, 2019 - Dec 2026, M15, trend rule 0, EA ke trail ke saath:
 ## Exit
 - SL hamesha broker ke paas rehta hai.
 - **Fixed SL (InpFixedSL):** entry se kitne $ peeche SL lage. Gold 15 = BUY 4000 par SL 3985. Har setup aur re-entry par yahi lagta hai. 0 = SL setup ke hisaab se (upar likha hua).
-- Fixed SL tab tak nahi hilti jab tak price ek trail step ($50) aapke haq me na chale. Bilkul na hile, iske liye `InpTrailStep = 0`.
+- Fixed SL tab tak nahi hilti jab tak price ek trail step aapke haq me na chale, ya H1 ka naya HL / LH na bane (woh bhi ek step ke baad). Bilkul na hile, iske liye `InpTrailStep = 0`.
 - Legs 1 me TP nahi (Legs 2+ upar dekhein). Pichhli 40 candles (H1 entry par 20) ke low ke neeche candle close ho to saari khuli BUY trades band.
 - 10 din ki candles poori hone par trade band.
 
-## SL trail (InpTrailStep)
-EA khud chunta hai ki kaunsa trail lagega. Panel par "SL trail" line me likha hota hai.
+## SL trail (Trail step $)
+Do trail saath chalte hain, aur EA wahi SL rakhta hai jo **aapke liye behtar** ho.
 
-**1. Market achha ho:** H1 trade ki taraf structure bana raha ho.
+**1. Step trail, hamesha.** Gold me step 30 aur BTC me 500 par:
 
-- BUY: H1 me HH + HL ho to SL aakhri HL ke thoda neeche.
-- SELL: H1 me LH + LL ho to SL aakhri LH ke thoda upar.
-- Naya HL ya LH bante hi SL aage badhti hai. Is waqt $50 wale steps ruk jaate hain, isliye $50 par breakeven bhi nahi hota.
+| Gold: price kitna chala | BTC: price kitna chala | SL kahan |
+|---|---|---|
+| $30 | $500 | Entry par (breakeven) |
+| $60 | $1,000 | Entry se 1 step profit par |
+| $90 | $1,500 | 2 step profit par, aage bhi aise hi |
 
-**2. Baki waqt:** step trail. `InpTrailStep = 50` par:
+**2. H1 ka HL / LH.** H1 me HH + HL ho to BUY ka SL aakhri HL ke thoda neeche, LH + LL ho to SELL ka SL aakhri LH ke thoda upar. Yeh tabhi lagta hai jab step wale SL se behtar ho.
 
-| Price kitna chala | SL kahan |
-|---|---|
-| $50 | Entry par (breakeven) |
-| $100 | Entry se $50 profit par |
-| $150 | $100 profit par, aage bhi har $50 par |
+- $ ka matlab **price ki chaal** hai, account ka profit nahi.
+- Panel par "SL trail: steps of 30.00" likha aata hai. Input badalte hi yeh number badalna chahiye. Na badle to nayi file chart par nahi lagi.
+- Step chhota karte hi khuli trades ki SL agle ticks me aage aati hai. Step bada karne par jo SL aage aa chuki hai woh wahin rehti hai: SL kabhi peeche nahi jaati.
+- 0 = dono trail band. 40 candle wala exit phir bhi chalta hai; jo pehle aaye.
 
-- $50 ka matlab **price ki chaal** hai, account ka profit nahi.
-- SL kabhi peeche nahi jaati. `InpTrailStep = 0` dono trail band karta hai.
-- 40 candle wala exit bhi chalta rehta hai; jo pehle aaye.
+Step ka asar (nakli MT5, Oct - Dec 2026, M5, 0.01 lot, fixed SL Gold $15 / BTC $300):
+
+| Gold step | Trades | Win | PF | Total | BTC step | Trades | Win | PF | Total |
+|---|---|---|---|---|---|---|---|---|---|
+| 5 | 671 | 38% | 1.09 | +$205 | 50 | 908 | 53% | 1.74 | +$342 |
+| 10 | 671 | 30% | 1.22 | +$747 | 200 | 900 | 36% | 1.58 | +$538 |
+| **30** | 601 | 29% | 1.86 | +$3,814 | 300 | 883 | 35% | 1.97 | +$1,029 |
+| 50 | 582 | 31% | 1.97 | +$4,285 | **500** | 844 | 31% | 2.24 | +$1,580 |
+
+Chhota step = zyada jeet par chhote profit. Bade winners kat jaate hain. Bahut chhote step (Gold 2 ya kam) ka nateeja is test se nahi bataya ja sakta, kyunki candle ke andar ke ticks andaza hain.
+
+## Max drawdown (Max drawdown %)
+Yeh EA ki **akeli loss ki hadd** hai. Default 20.
+
+- **Naap:** EA lagne ke baad ka sabse bada balance, aur abhi ki equity (khuli trades ka loss mila kar). Farq 20% ho jaye to hadd poori.
+- **Tab kya hota hai:** EA apni saari khuli trades band karti hai aur nayi trade nahi leti. Panel par "STOPPED: max drawdown" likha aata hai.
+- **Phir kaise chalu ho:** EA ko chart se hata kar dobara lagayein (ginti naye sire se), ya % badha dein. MT5 restart ya input badalne se ginti nahi mitti.
+- Poore **account** ki equity dekhi jaati hai. Gold aur BTC dono chart par EA ho, ya aap haath se trade karein, to sab ka loss ginti me aata hai. Band sirf EA apni trades karti hai.
+- Paisa daalna ya nikaalna loss nahi gina jaata.
+- Hadd par trades market price par band hoti hain, isliye gap ya tez market me loss 20% se thoda zyada ho sakta hai. Market band ho to khulne par hi trades band hongi.
+- 0 = off. Tab loss par sirf har trade ki SL hai.
 
 ## Re-entry (tight SL)
 InpFixedSL = 0 par tight SL lagta hai. Fixed SL ho to re-entry par bhi wahi fixed SL lagega. Ek hi leg me doosra pullback aaye aur confirm candle bane to EA dobara entry leta hai. Pehli entry ka SL poori leg ke neeche hota hai, **re-entry ka SL sirf us naye pullback ke low ke neeche**. Order comment me "SZ Re-entry" likha aata hai.
@@ -195,7 +220,7 @@ Pehla pullback, breakout, ICT aur CRT pehle jaise hain. Har test alag kiya gaya 
 - UTC time PC ki ghadi se nikalta hai, isliye PC ka time sahi rakhein. **Strategy Tester ko UTC ka pata nahi hota:** wahan 7-20 broker ke server time me gina jaata hai.
 
 ## Trail aur re-entry ka test
-Yeh table trend rule 0, max 10 trades aur setup wale SL (InpFixedSL = 0) ki hai.
+**Yeh table purane v2.03 ke trail ki hai** (H1 trend me step ruk jaata tha), trend rule 0, max 10 trades aur setup wale SL (InpFixedSL = 0) ki hai.
 
 60 din (Oct - Dec 2026, Yahoo data), total $ price me, 1 unit:
 
@@ -212,7 +237,7 @@ Yeh table trend rule 0, max 10 trades aur setup wale SL (InpFixedSL = 0) ki hai.
 - Baki 7 symbols par bina trail ke tight re-entry se M5 thoda kharab hua (PF 1.02 se 0.96), M15 barabar raha. Yaani fayda pakka nahi hai.
 - Sirf 60 din hain, aur candle ke andar price ka raasta andaza hai.
 
-## 10 inputs
+## 9 inputs
 | Input | Default | Kaam |
 |---|---|---|
 | InpMagic | 281328 | EA ki pehchan, har chart ka alag |
@@ -221,26 +246,27 @@ Yeh table trend rule 0, max 10 trades aur setup wale SL (InpFixedSL = 0) ki hai.
 | InpMaxTrades | 20 | Ek saath kitni trades khuli reh sakti hain (1-20). 0 = nayi trade band, khuli trades chalti rahengi |
 | **InpLots** | 0.01 | Har leg ka lot |
 | **InpLegs** | 1 | Har trade me kitni legs. 2 ya zyada = aadhi legs 1 x SL par profit me band |
-| InpMaxRiskPct | 2.0 | **Saari khuli trades** ka milakar SL par max loss, balance ka % (0 se 100). 0 = limit band |
-| InpDailyLossPct | 3 | Din ke shuru ki equity se itna % loss = us din nayi trade nahi. Khuli trades band nahi hoti. 0 = off |
+| **InpMaxDDPct** | 20 | Max drawdown %: itna girne par EA ki sab trades band aur nayi trade nahi. 0 = off |
 | **InpFixedSL** | 0 | Entry se kitne $ peeche SL. 0 = setup ka SL |
-| InpTrailStep | 50 | Step trail, price me $. 0 = dono trail band |
+| InpTrailStep | 50 | Trail step, price me $. Set file: Gold 30, BTC 500. 0 = dono trail band |
 
 ## Set files
 `Presets/SwingZonePullback/` me 4 files hain:
 
-| File | Magic | Fixed SL | Trend rule | Max trades | Kab |
-|---|---|---|---|---|---|
-| XAUUSD_M5.set | 281329 | $15 | 2 | 20 | Zyada trades |
-| XAUUSD_M15.set | 281328 | $20 | 0 | 10 | Behtar test nateeja |
-| BTCUSD_M5.set | 281339 | $300 | 2 | 20 | Zyada trades |
-| BTCUSD_M15.set | 281338 | $500 | 0 | 10 | Behtar test nateeja |
+| File | Magic | Fixed SL | Trail step | Trend rule | Max trades | Kab |
+|---|---|---|---|---|---|---|
+| XAUUSD_M5.set | 281329 | $15 | $30 | 2 | 20 | Zyada trades |
+| XAUUSD_M15.set | 281328 | $20 | $30 | 0 | 10 | Behtar test nateeja |
+| BTCUSD_M5.set | 281339 | $300 | $500 | 2 | 20 | Zyada trades |
+| BTCUSD_M15.set | 281338 | $500 | $500 | 0 | 10 | Behtar test nateeja |
 
 - Ek symbol par M5 **ya** M15 lagayein, dono nahi. Dono saath lagane se risk double hoga.
-- v2.05 se v2.07 tak ki set files v2.08 me bhi chalti hain, inputs wahi 10 hain. v1.00 ki set files mat load karein.
+- Sab me lot 0.01, legs 1, max drawdown 20%. Price ke hisaab se: Gold lagbhag $3,565 par SL 0.4-0.6% aur trail 0.8%; BTC lagbhag $48,200 par SL 0.6-1% aur trail 1% (29 Dec 2026 ke price).
+- Price bahut badal jaye (jaise Gold $5,000) to SL aur trail bhi usi hisaab se badhayein.
+- Purani set files mat load karein: unme max drawdown nahi hai aur trail 50 hai.
 
 ## Risk aur balance
-Fixed SL par hisaab seedha hai: 0.01 lot Gold, SL $15 = **$15 loss**. 0.01 lot BTC, SL $300 = **$3 loss**. 20 trades saath khuli hon to Gold me 20 x $15 = $300; 2% ki hadd par iske liye $15,000 balance chahiye, warna trades kam aayengi.
+Fixed SL par hisaab seedha hai: 0.01 lot Gold, SL $15 = **$15 loss**. 0.01 lot BTC, SL $300 = **$3 loss**. 20 trades saath khuli hon to Gold me 20 x $15 = $300; $1,500 balance ka yeh 20% hai. Ek hi palat me EA ruk sakti hai, isliye Gold M5 par 20 trades ke liye **$3,000 ya zyada** rakhein, ya max trades ghatayein. BTC M5 me 20 x $3 = $60.
 
 InpFixedSL = 0 par, Oct - Dec 2026 ke data me 0.01 lot ka SL loss:
 
@@ -251,10 +277,18 @@ InpFixedSL = 0 par, Oct - Dec 2026 ke data me 0.01 lot ka SL loss:
 | BTC M5 (1 lot = 1 BTC) | $1 | $3 | $35 |
 | BTC M15 | $1 | $5 | $37 |
 
-- Yeh sab trades alag-alag SL ke saath khulti hain, par ek hi direction me. Trend palte to **saari ek saath** loss me ja sakti hain. `InpMaxRiskPct` isi kul loss ki hadd hai.
-- Balance chhota ho to yeh hadd trades kaat deti hai. Usi data me v2.00 (rule 0) ke saath Gold M5: $1,000 par din ki 1.4 trades, $5,000 par 6, $20,000 par 7.2. BTC M5: $1,000 par 6.5, $5,000 par 10.4.
+- Yeh sab trades alag-alag SL ke saath khulti hain, par ek hi direction me. Trend palte to **saari ek saath** loss me ja sakti hain. Ab koi risk % trades ko nahi kaatta: 20 trades = 20 SL ka loss. Bachav sirf max drawdown hai.
+- Set files ka test alag balance par (nakli MT5, Gold 18 Oct se, BTC 31 Oct se, 29 Dec 2026 tak, 0.01 lot, max drawdown 20%):
+
+| Shuru ka balance | Gold M5 | Gold M15 | BTC M5 | BTC M15 |
+|---|---|---|---|---|
+| $1,000 | **20 Oct ko ruk gayi, $790** | **18 Nov ko ruk gayi, $1,118** | $2,580 | $1,470 |
+| $3,000 | $6,814 | $4,387 | $4,580 | $3,470 |
+| $10,000 | $13,814 | $11,387 | $11,580 | $10,470 |
+
+- **Gold ka yeh profit pehle 5 hafton ka hai.** Doosre aadhe hisse (23 Nov ke baad) me Gold loss me rahi: M5 PF 0.35, M15 PF 0.42. 4 December se $3,000 par chalane par Gold M5 20% hadd se takra kar ruk gayi ($2,399). BTC dono hisson me profit me rahi (M5 3.14 / 1.60).
 - Rule 0 me 10 ya zyada trades wale din: Gold M5 par 51 me se 16, BTC M5 par 60 me se 31 ($20,000 balance).
-- Test me sabse badi girawat bahut lambi thi: Gold M15 par 362R. Aaj ke median SL ($18.5) se 0.01 lot par yeh **lagbhag $6,700** banta hai (andaza). EA me kul drawdown ki hadd **nahi** hai: har naye din trade phir shuru hoti hai. Isliye lot chhota rakhein aur daily loss ki hadd band na karein.
+- Test me sabse badi girawat bahut lambi thi: Gold M15 par 362R. Aaj ke median SL ($18.5) se 0.01 lot par yeh **lagbhag $6,700** banta hai (andaza). v2.09 me max drawdown ki hadd isse pehle EA ko rok degi. Isliye lot chhota rakhein.
 - SL ke paar gap aaye to loss socha hua se zyada ho sakta hai.
 
 ## Test ka sach
@@ -274,7 +308,7 @@ TradingView Strategy Tester, OANDA XAUUSD aur Bitstamp BTCUSD. Trend rule 0, max
 - SELL har jagah kamzor raha.
 - **Yeh lamba test SL trail aur tight re-entry ke bina hai.**
 - Setups aur settings 60 din ke data (Oct - Dec 2026) aur pehle ke tests dekhkar chune gaye. M15 ko behtar maine lambe test ke baad kaha, isliye asli saboot aapka demo hoga.
-- Yeh test har trade par barabar risk maanta hai, aur risk % ya daily loss ki hadd nahi lagata. EA ka nateeja alag hoga.
+- Yeh test har trade par barabar risk maanta hai, aur max drawdown ki hadd nahi lagata. EA ka nateeja alag hoga.
 - M5 par spread ka asar bada hai. Broker ka spread zyada ho to M5 loss me ja sakta hai.
 
 ## Trade na le to
@@ -290,10 +324,9 @@ Chart ke panel me D1, H4, H1 ka trend aur wajah likhi hoti hai:
 | Not enough H1 history for EMA 200 | H1 ka chart ek baar kholein, history load hogi |
 | No clear trend, no trade | Structure mila-jula hai |
 | Only BUY, waiting for a setup | Trend UP hai, setup ka intezaar |
-| one leg risks ... limit is | Balance ke hisaab se risk zyada, trade skip |
 | max open trades reached | Itni trades pehle se khuli hain |
 | spread is high | Spread SL ke 15% se zyada hai |
-| Daily loss limit reached | Agle din tak ruka hai |
+| STOPPED: max drawdown ... reached | Hadd poori hui. EA hata kar dobara lagayein ya % badhayein |
 
 ## Install
 1. File ko `MQL5/Experts/` me copy karein, MetaEditor me kholkar **F7** dabayein.
@@ -302,13 +335,15 @@ Chart ke panel me D1, H4, H1 ka trend aur wajah likhi hoti hai:
 4. Phir 2-3 mahine demo.
 
 ## Bug check
-v2.00 asli MT5 par compile hokar demo me trades le chuka hai. **v2.08 abhi asli MT5 me compile nahi hua** (MetaEditor me F7 dabayein); yeh paanch checks nakli MT5 (C++) aur TradingView par hue:
+v2.00 asli MT5 par compile hokar demo me trades le chuka hai. **v2.09 abhi asli MT5 me compile nahi hua** (MetaEditor me F7 dabayein). Yeh paanch checks nakli MT5 (C++) par hue:
 
-1. **M5 ka milaan:** 60 din, Gold aur BTC, rule 2. EA ki entries v2.07 jitni hi rahi (540 aur 885), yaani M5 me kuch nahi badla.
-2. **M15 ka milaan:** naye setup Python me alag se likhe gaye. Rule 2 par Python ki saari 647 entries EA me mili (fixed SL), aur setup wale SL par saari 609. Rule 0 par BTC ki 230 me se 33 EA ne nahi li, kyunki 10 khuli trades ki hadd poori thi.
-3. **Sideways ka test:** M15 ki 1,456 EA entries me se ek bhi us waqt nahi thi jab Python ke hisaab se market sideways tha.
-4. **Fault tests (32):** 16 M5 par aur 16 M15 par. Har candle par restart, order fail, adhoori legs, close fail, SL change fail, data late, EA band rehna, netting, withdrawal, chhoti H1 history, chhota balance, sab ek saath. Crash, double trade, hedge ya risk ki hadd todna nahi mila.
-5. **13 runs:** 9 symbols (Gold, BTC, ETH, EURUSD, GBPUSD, USDJPY, NQ, silver, crude oil) aur M5, M15, M30, H1 entry. Koi error nahi. Indicator Gold M15 par TradingView me chala: 1,323 signals, jinme 135 VWAP, 69 EMA zone aur 218 RSI 2 ke.
+1. **Trail:** Gold step 30 aur 2, BTC step 500 par v2.08 aur v2.09 ki saari trades mila kar dekhi. v2.08 me step ka asar aadha hi tha (Gold step 50 se 2 karne par 42% trades wahi rahi), v2.09 me 9%.
+2. **Max drawdown (7 runs):** hadd par sab trades band aur uske baad ek bhi nayi trade nahi, har candle par restart, order band na hona, EA dobara lagana, 40% paisa nikaalna. Doosri EA aur haath ki trades ko haath nahi lagaya.
+3. **Deposit:** der se dikhne wale deposit ko do baar ginne ki galti mili aur theek ki gayi.
+4. **Fault tests (9):** restart, order fail, adhoori legs, data late, EA band rehna, netting, chhoti H1 history, setup wala SL, sab ek saath. Crash, double trade ya hedge nahi mila.
+5. **6 symbols:** Gold, BTC, ETH, EURUSD, USDJPY, NQ. Koi error nahi. Aur 4 set files 3 balance par.
+
+Setups aur entries ke niyam v2.08 wale hi hain; unke test `Backtest/RESULTS.md` me hain.
 
 - Netting account par ek symbol par ek hi position hoti hai, isliye wahan ek time par ek hi trade chalegi. Hedging account behtar hai.
 

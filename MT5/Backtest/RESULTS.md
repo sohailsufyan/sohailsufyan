@@ -53,6 +53,19 @@ Hard stop 15% vs 65%: identical result – the hard stop never triggered in thes
 
 Rejected: Fib 0.5 pullback limit entry. Good on the first 60% (gold PF 1.27), losing on the unseen 40% (gold PF 0.80, BTC 0.87).
 
+# SwingZonePullbackEA v2.09 (mock of MT5 in C++, not the MT5 Strategy Tester)
+
+Yahoo data, gold from 18 Oct, BTC from 31 Oct, to 29 Dec 2026, 0.01 lot, spread 0.21 / 17 deducted, no slippage, commission or swap, max drawdown off. SL and trail were chosen on this same period. Halves split on 23 Nov.
+
+| | Trades | Win | PF (halves) | Total | Max DD |
+|---|---|---|---|---|---|
+| Gold M5, SL 15, trail 30, max 20 | 601 | 29% | 1.86 (2.88 / **0.35**) | +$3,814 | $1,397 |
+| Gold M15, SL 20, trail 30, max 10 | 130 | 23% | 1.94 (3.18 / **0.42**) | +$1,387 | $515 |
+| BTC M5, SL 300, trail 500, max 20 | 844 | 31% | 2.24 (3.14 / 1.60) | +$1,580 | $141 |
+| BTC M15, SL 500, trail 500, max 10 | 235 | 33% | 1.98 (1.77 / 2.36) | +$470 | $100 |
+
+The gold profit comes from the first half only. With $1,000 and a 20% max drawdown both gold sets were stopped. No multi-year test of the new trail exists yet.
+
 # SwingZoneScalperEA v1.01 – M1 (mock of MT5 in C++, not the MT5 Strategy Tester)
 
 Yahoo M1 data, 1-29 Dec 2026, 0.01 lot, spread deducted, no slippage or commission, no risk or daily limit. SL and trail sizes were chosen on this same month.
