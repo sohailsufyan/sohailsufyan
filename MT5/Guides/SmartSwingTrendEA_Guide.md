@@ -1,13 +1,15 @@
-# SwingZonePullbackEA v2.09 – Guide (price action + sideways filter)
+# SmartSwingTrendEA v1.00 – Guide (price action + sideways filter)
 
 **Pehle yeh padhein:** EA sideways market me nayi trade nahi leta. M5 par aam din Gold me 12 aur BTC me 14 trades aati hain (filter se pehle 26 aur 40), M15 par kam. **v2.08 me naya: M15 par 3 aur setup (VWAP retest, EMA zone, RSI 2 dip), koi naya input nahi.** Sideways market me yeh bhi trade nahi lete. M5, M30 aur H1 me kuch nahi badla. Pehle demo par chalayein.
 
-**v2.09 me naya**
+**Yeh EA kahan se aayi:** SwingZonePullbackEA v2.09 ka agla version, naye naam aur naye magic number ke saath. Guide me "v2.0x" wali baatein usi purani EA ke test hain. Purani EA ki khuli trades ko yeh nahi sambhalti; unhe purani EA se hi band hone dein. Dono ko ek symbol par saath na chalayein, risk double hoga.
 
-- Loss ki sirf ek hadd: **Max drawdown %**. Purani "max risk %" aur "daily loss %" hata di gayi.
-- **Trail step ab hamesha kaam karta hai.** v2.03 se v2.08 tak H1 ka trend trade ki taraf ho to step ruk jaata tha, isliye number badalne par bhi farq nahi dikhta tha.
-- Gold aur BTC ki set files me SL aur trail unke price ke hisaab se alag hain.
+**Is EA me naya**
 
+- **Tez palatna:** H1 par saaf ulti chaal bane to EMA 200 ka intezaar kiye bina nayi taraf trade.
+- **BUY aur SELL ek saath:** palatne ke baad nayi taraf ki trade, purani taraf ki khuli trades ke rehte bhi aa sakti hai (sirf hedging account).
+- **Tight trail palatne par:** trend trade ke khilaf jaane lage to trail step aadha ho jaata hai, taaki profit jaldi book ho.
+- Koi naya input nahi. Sideways ka rule, SL aur Max drawdown waise hi hain.
 
 ## Sideways filter (hamesha ON, koi input nahi)
 BUY ke liye dono cheezein chahiye, SELL iska ulta:
@@ -16,6 +18,19 @@ BUY ke liye dono cheezein chahiye, SELL iska ulta:
 2. **Confirmation:** entry timeframe par EMA 20 > EMA 50, aur setup ki candle EMA 50 ke upar close ho.
 
 Khuli trades par iska asar nahi: unka SL, trail aur exit chalta rehta hai.
+
+**Tez palatna.** Trend ki taakat = H1 ki 24 candles me price seedha kitna chala ÷ kul kitna ghooma. 1 = seedhi chaal, 0 = sideways.
+
+- Taakat 0.5 ya zyada, H1 me HH + HL, EMA 20 > EMA 50 aur close EMA 20 ke upar: BUY turant allow. SELL iska ulta.
+- 0.5 se kam ho to upar wale do niyam hi chalte hain, yaani sideways me no trade.
+- Panel par "FAST TURN UP" ya "FAST TURN DOWN" likha aata hai.
+
+| 2 saal, 9 markets, H1 entry (nakli MT5) | Bina tez palatna | Tez palatna |
+|---|---|---|
+| Setup ka SL, trail nahi: PF, total | 1.25, +807R | 1.27, +952R |
+| **Fixed SL + trail (set file jaisa): PF, total** | **1.22, +689R** | **1.19, +666R** |
+
+Yaani set files ke tareeke me yeh trades badhata hai (5,170 se 5,642), par kul profit nahi badhata. 0.5 isi data se chuna gaya. 0.3 par nateeja saaf kharab tha.
 
 **EMA kyun chuni?** Saare indicators ek hi trades par test kiye (TradingView, profit factor: purane saal / naye saal):
 
@@ -160,6 +175,14 @@ Do trail saath chalte hain, aur EA wahi SL rakhta hai jo **aapke liye behtar** h
 
 **2. H1 ka HL / LH.** H1 me HH + HL ho to BUY ka SL aakhri HL ke thoda neeche, LH + LL ho to SELL ka SL aakhri LH ke thoda upar. Yeh tabhi lagta hai jab step wale SL se behtar ho.
 
+**3. Palatne par tight.** Taakat trade ke khilaf 0.25 ya zyada ho, ya EA ab ulti taraf trade le rahi ho, to step **aadha** (Gold 30 se 15, BTC 500 se 250). Trend theek rahe to poora step, yaani dheela trail.
+
+- Isse bhi zyada dheela trail (1.5x aur 2x) test kiya: M5 aur M15 me profit 4-9% kam hua, isliye nahi dala.
+- Tight trail ka asar chhota hai: M5 me kul +805R se +825R, 2 saal ke test me lagbhag barabar.
+- Loss wali trade ko profit ke intezaar me nahi rokte: uski SL aur Max drawdown hamesha chalte hain.
+
+$ ka hisaab:
+
 - $ ka matlab **price ki chaal** hai, account ka profit nahi.
 - Panel par "SL trail: steps of 30.00" likha aata hai. Input badalte hi yeh number badalna chahiye. Na badle to nayi file chart par nahi lagi.
 - Step chhota karte hi khuli trades ki SL agle ticks me aage aati hai. Step bada karne par jo SL aage aa chuki hai woh wahin rehti hai: SL kabhi peeche nahi jaati.
@@ -240,7 +263,7 @@ Pehla pullback, breakout, ICT aur CRT pehle jaise hain. Har test alag kiya gaya 
 ## 9 inputs
 | Input | Default | Kaam |
 |---|---|---|
-| InpMagic | 281328 | EA ki pehchan, har chart ka alag |
+| InpMagic | 281428 | EA ki pehchan, har chart ka alag |
 | InpEntryTF | 5 | Entry timeframe: 5, 15, 30 ya 60 minute |
 | InpTrendRule | 2 | 0 = 3 me se 2, 1 = teeno, 2 = 3 me se 2 aur mila-jula ho to pichhla trend |
 | InpMaxTrades | 20 | Ek saath kitni trades khuli reh sakti hain (1-20). 0 = nayi trade band, khuli trades chalti rahengi |
@@ -251,14 +274,14 @@ Pehla pullback, breakout, ICT aur CRT pehle jaise hain. Har test alag kiya gaya 
 | InpTrailStep | 50 | Trail step, price me $. Set file: Gold 30, BTC 500. 0 = dono trail band |
 
 ## Set files
-`Presets/SwingZonePullback/` me 4 files hain:
+`Presets/SmartSwingTrend/` me 4 files hain:
 
 | File | Magic | Fixed SL | Trail step | Trend rule | Max trades | Kab |
 |---|---|---|---|---|---|---|
-| XAUUSD_M5.set | 281329 | $15 | $30 | 2 | 20 | Zyada trades |
-| XAUUSD_M15.set | 281328 | $20 | $30 | 0 | 10 | Behtar test nateeja |
-| BTCUSD_M5.set | 281339 | $300 | $500 | 2 | 20 | Zyada trades |
-| BTCUSD_M15.set | 281338 | $500 | $500 | 0 | 10 | Behtar test nateeja |
+| SST_XAUUSD_M5.set | 281429 | $15 | $30 | 2 | 20 | Zyada trades |
+| SST_XAUUSD_M15.set | 281428 | $20 | $30 | 0 | 10 | Behtar test nateeja |
+| SST_BTCUSD_M5.set | 281439 | $300 | $500 | 2 | 20 | Zyada trades |
+| SST_BTCUSD_M15.set | 281438 | $500 | $500 | 0 | 10 | Behtar test nateeja |
 
 - Ek symbol par M5 **ya** M15 lagayein, dono nahi. Dono saath lagane se risk double hoga.
 - Sab me lot 0.01, legs 1, max drawdown 20%. Price ke hisaab se: Gold lagbhag $3,565 par SL 0.4-0.6% aur trail 0.8%; BTC lagbhag $48,200 par SL 0.6-1% aur trail 1% (29 Dec 2026 ke price).
@@ -277,16 +300,15 @@ InpFixedSL = 0 par, Oct - Dec 2026 ke data me 0.01 lot ka SL loss:
 | BTC M5 (1 lot = 1 BTC) | $1 | $3 | $35 |
 | BTC M15 | $1 | $5 | $37 |
 
-- Yeh sab trades alag-alag SL ke saath khulti hain, par ek hi direction me. Trend palte to **saari ek saath** loss me ja sakti hain. Ab koi risk % trades ko nahi kaatta: 20 trades = 20 SL ka loss. Bachav sirf max drawdown hai.
+- Yeh sab trades alag-alag SL ke saath khulti hain, zyadatar ek hi direction me. Trend palte to **saari ek saath** loss me ja sakti hain. Ab koi risk % trades ko nahi kaatta: 20 trades = 20 SL ka loss. Bachav sirf max drawdown hai.
 - Set files ka test alag balance par (nakli MT5, Gold 18 Oct se, BTC 31 Oct se, 29 Dec 2026 tak, 0.01 lot, max drawdown 20%):
 
 | Shuru ka balance | Gold M5 | Gold M15 | BTC M5 | BTC M15 |
 |---|---|---|---|---|
-| $1,000 | **20 Oct ko ruk gayi, $790** | **18 Nov ko ruk gayi, $1,118** | $2,580 | $1,470 |
-| $3,000 | $6,814 | $4,387 | $4,580 | $3,470 |
-| $10,000 | $13,814 | $11,387 | $11,580 | $10,470 |
+| $1,000 | **20 Oct ko ruk gayi, $790** | **2 Nov ko ruk gayi, $798** | $2,574 | $1,442 |
+| $3,000 | $7,507 | $4,428 | $4,574 | $3,442 |
 
-- **Gold ka yeh profit pehle 5 hafton ka hai.** Doosre aadhe hisse (23 Nov ke baad) me Gold loss me rahi: M5 PF 0.35, M15 PF 0.42. 4 December se $3,000 par chalane par Gold M5 20% hadd se takra kar ruk gayi ($2,399). BTC dono hisson me profit me rahi (M5 3.14 / 1.60).
+- **Gold ka yeh profit pehle 5 hafton ka hai.** 23 Nov ke baad Gold loss me rahi: M5 PF 0.40, M15 PF 0.41. 4 December se $3,000 par chalane par Gold M5 20% hadd se ruk gayi ($2,399). BTC dono hisson me profit me rahi (M5 3.20 / 1.53).
 - Rule 0 me 10 ya zyada trades wale din: Gold M5 par 51 me se 16, BTC M5 par 60 me se 31 ($20,000 balance).
 - Test me sabse badi girawat bahut lambi thi: Gold M15 par 362R. Aaj ke median SL ($18.5) se 0.01 lot par yeh **lagbhag $6,700** banta hai (andaza). v2.09 me max drawdown ki hadd isse pehle EA ko rok degi. Isliye lot chhota rakhein.
 - SL ke paar gap aaye to loss socha hua se zyada ho sakta hai.
@@ -316,6 +338,9 @@ Chart ke panel me D1, H4, H1 ka trend aur wajah likhi hoti hai:
 
 | Panel par | Matlab |
 |---|---|
+| FAST TURN UP / DOWN | Tez palatna: saaf ulti chaal mili |
+| BUY tight / SELL tight | Us taraf ki trades ka trail step aadha |
+| Open profit: BUY, SELL, total | Dono taraf ka mila hua khula profit. Trend strength: 0 = sideways, 1 = tez UP, -1 = tez DOWN |
 | Market: SIDEWAYS / Sideways market, no trade | H1 EMA 20/50/200 line me nahi hain |
 | H1 EMAs are against the trend, no trade | EMA aur structure ulti taraf hain |
 | ... without EMA confirmation | Setup bana, par entry timeframe ki EMA saath nahi |
@@ -335,15 +360,13 @@ Chart ke panel me D1, H4, H1 ka trend aur wajah likhi hoti hai:
 4. Phir 2-3 mahine demo.
 
 ## Bug check
-v2.00 asli MT5 par compile hokar demo me trades le chuka hai. **v2.09 abhi asli MT5 me compile nahi hua** (MetaEditor me F7 dabayein). Yeh paanch checks nakli MT5 (C++) par hue:
+Purani EA ka v2.00 asli MT5 par compile hokar demo me trades le chuka hai. **SmartSwingTrendEA v1.00 abhi asli MT5 me compile nahi hui** (MetaEditor me F7 dabayein). Yeh paanch checks nakli MT5 (C++) par hue:
 
-1. **Trail:** Gold step 30 aur 2, BTC step 500 par v2.08 aur v2.09 ki saari trades mila kar dekhi. v2.08 me step ka asar aadha hi tha (Gold step 50 se 2 karne par 42% trades wahi rahi), v2.09 me 9%.
-2. **Max drawdown (7 runs):** hadd par sab trades band aur uske baad ek bhi nayi trade nahi, har candle par restart, order band na hona, EA dobara lagana, 40% paisa nikaalna. Doosri EA aur haath ki trades ko haath nahi lagaya.
-3. **Deposit:** der se dikhne wale deposit ko do baar ginne ki galti mili aur theek ki gayi.
-4. **Fault tests (9):** restart, order fail, adhoori legs, data late, EA band rehna, netting, chhoti H1 history, setup wala SL, sab ek saath. Crash, double trade ya hedge nahi mila.
-5. **6 symbols:** Gold, BTC, ETH, EURUSD, USDJPY, NQ. Koi error nahi. Aur 4 set files 3 balance par.
-
-Setups aur entries ke niyam v2.08 wale hi hain; unke test `Backtest/RESULTS.md` me hain.
+1. **Entries ka hisaab:** 6 runs ki 3,168 entries ko Python me alag se jaancha: 3,104 purane rule se, 64 tez palatne se, **0 galat**.
+2. **BUY + SELL saath (12 runs):** aam data me dono saath khuli hi nahi, isliye har 6 ghante par zabardasti palat kar jaancha. Ek taraf ka exit doosri taraf ki trade band nahi karta. Netting account me ulti trade nahi khulti.
+3. **Max drawdown (7 runs):** hadd par sab band aur nayi trade nahi; restart, close fail, dobara lagana, paisa daalna / nikaalna. Doosri EA aur haath ki trades ko haath nahi lagaya.
+4. **Fault tests (10) aur 6 symbols:** restart, order fail, adhoori legs, data late, EA band rehna, netting, chhoti history, sab ek saath. Crash, double trade ya peeche jaati SL nahi mili.
+5. **Purani galti theek:** candles na milne par exit ki jaanch agli candle tak ruk jaati thi, ab agle tick par dobara hoti hai.
 
 - Netting account par ek symbol par ek hi position hoti hai, isliye wahan ek time par ek hi trade chalegi. Hedging account behtar hai.
 

@@ -53,6 +53,28 @@ Hard stop 15% vs 65%: identical result – the hard stop never triggered in thes
 
 Rejected: Fib 0.5 pullback limit entry. Good on the first 60% (gold PF 1.27), losing on the unseen 40% (gold PF 0.80, BTC 0.87).
 
+# SmartSwingTrendEA v1.00 (mock of MT5 in C++, not the MT5 Strategy Tester)
+
+Successor of SwingZonePullbackEA v2.09. Same data and costs as the v2.09 table below, max drawdown off.
+
+| | Trades | Win | PF (halves) | Total | Max DD |
+|---|---|---|---|---|---|
+| Gold M5, SL 15, trail 30, max 20 | 619 | 31% | 2.02 (3.03 / **0.40**) | +$4,507 | $1,246 |
+| Gold M15, SL 20, trail 30, max 10 | 151 | 25% | 1.83 (2.78 / **0.41**) | +$1,428 | $535 |
+| BTC M5, SL 300, trail 500, max 20 | 856 | 31% | 2.21 (3.20 / 1.53) | +$1,574 | $160 |
+| BTC M15, SL 500, trail 500, max 10 | 241 | 32% | 1.87 (1.75 / 2.05) | +$442 | $100 |
+
+Two years, nine markets, H1 entries, SL 1.1 and trail 1.8 x the average H1 range of each market:
+
+| | Trades | PF | Total | Max DD |
+|---|---|---|---|---|
+| Without the fast turn | 5,170 | 1.22 | +689R | 165R |
+| Fast turn at 0.5 | 5,642 | 1.19 | +666R | 183R |
+| Fast turn + half step after a turn (v1.00) | 5,642 | 1.19 | +669R | 183R |
+| The same + 2 x step in a strong trend (rejected) | 5,642 | 1.19 | +689R | 177R |
+
+With the SL from the setup and no trail, the fast turn gave PF 1.27 against 1.25 and +952R against +807R. It adds trades but no clear edge in the style of the presets. BUY and SELL trades were never open together in these runs. The wider trail lowered the M5 and M15 preset totals by 4 to 9%. Rejected too: breakeven at 1 x SL (gold H1, SL 15: +314R to +213R).
+
 # SwingZonePullbackEA v2.09 (mock of MT5 in C++, not the MT5 Strategy Tester)
 
 Yahoo data, gold from 18 Oct, BTC from 31 Oct, to 29 Dec 2026, 0.01 lot, spread 0.21 / 17 deducted, no slippage, commission or swap, max drawdown off. SL and trail were chosen on this same period. Halves split on 23 Nov.

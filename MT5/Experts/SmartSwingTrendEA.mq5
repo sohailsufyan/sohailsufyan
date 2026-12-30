@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| SwingZonePullbackEA.mq5                                          |
+//| SmartSwingTrendEA.mq5                                            |
 //| Price action: D1 + H4 + H1 structure, entries on M5 - H1.        |
 //| EMAs only to skip a sideways market. Any symbol, any chart TF.   |
 //|                                                                  |
@@ -14,6 +14,9 @@
 //|     SIDEWAYS FILTER (always on, no input), for a BUY:            |
 //|     - market: on H1, EMA 20 > EMA 50 > EMA 200. Anything else    |
 //|       is sideways or against the trade = no new trade.           |
+//|       FAST TURN: net move / path of the last 24 H1 candles >= 0.5|
+//|       with H1 HH + HL and EMA 20 > EMA 50 allows a BUY before D1,|
+//|       H4 and EMA 200 have turned. Below 0.5 the rules above count|
 //|     - confirmation: on the entry timeframe, EMA 20 > EMA 50 and  |
 //|       the candle closed above EMA 50.                            |
 //|  2. Four setups on the entry timeframe, three more on M15:       |
@@ -55,13 +58,16 @@
 //|     The steps always count. When H1 makes HH + HL for a BUY      |
 //|     (LH + LL for a SELL), the SL goes behind the last H1 HL (LH) |
 //|     if that is better than the step.                             |
+//|     Once the trend turns against a trade (ratio 0.25 the other   |
+//|     way), its step is halved, to book the profit early.          |
 //|     Checked on every tick; the SL never moves back.              |
 //|     InpLegs >= 2 (hedging account): every second leg has a TP at |
 //|     1 x SL distance. There the SL of the other legs goes to the  |
 //|     entry, and they run on with the trail. More winning trades,  |
 //|     smaller winners. InpLegs = 1: no TP, the whole trade runs.   |
-//|  4. Several trades may be open, all in ONE direction. A trade =  |
-//|     InpLegs orders of InpLots.                                   |
+//|  4. Several trades may be open. After a turn, new trades of the  |
+//|     other side may start while the old ones are trailed out      |
+//|     (hedging account only). A trade = InpLegs orders of InpLots. |
 //|  5. MAX DRAWDOWN, the only loss limit (InpMaxDDPct, 0 = off):    |
 //|     the account equity is that many % below the highest balance  |
 //|     since the EA was attached. All trades of this EA are closed  |
@@ -70,11 +76,13 @@
 //|     withdrawals do not count.                                    |
 //|                                                                  |
 //| NEVER: averaging without a setup, bigger lots after a loss,      |
-//| grid, hedge, or touching other trades.                           |
-//| Tests, including the years it lost: SwingZonePullbackEA_Guide.md |
+//| grid, a hedge to rescue a loss, or touching other trades.        |
+//| Successor of SwingZonePullbackEA v2.09, with its own magic       |
+//| numbers. It does not manage the trades of the old EA.            |
+//| Tests, including the years it lost: SmartSwingTrendEA_Guide.md   |
 //+------------------------------------------------------------------+
-#property copyright "SwingZonePullbackEA"
-#property version   "2.09"
+#property copyright "SmartSwingTrendEA"
+#property version   "1.00"
 #property description "Price action: D1/H4/H1 structure, no trades in a sideways market (H1 EMA 20/50/200). Test on demo first."
 
 #include <Trade/Trade.mqh>
@@ -94,7 +102,7 @@ enum ENUM_SZ_TREND
   };
 
 input group "=== General ==="
-input long          InpMagic        = 281328;    // Magic number
+input long          InpMagic        = 281428;    // Magic number
 input ENUM_SZ_TF    InpEntryTF      = SZ_M5;     // Entry timeframe
 input ENUM_SZ_TREND InpTrendRule    = SZ_HOLD;   // Trend rule
 input int           InpMaxTrades    = 20;        // Max open trades (0-20)
@@ -137,6 +145,10 @@ const int    EMA_FAST          = 20;
 const int    EMA_MID           = 50;
 const int    EMA_SLOW          = 200;
 const int    EMA_WINDOW        = 1500;    // H1 candles read, so that EMA 200 has settled
+const int    FAST_BARS         = 24;      // H1 candles of the efficiency ratio
+const double FAST_MIN          = 0.5;     // net move / path of these candles: from here on the trend is strong
+const double TURN_MIN          = 0.25;    // the same ratio against a trade: the trend turns, narrow trail
+const double TRAIL_TIGHT       = 0.5;     // x trail step then
 const int    EMA_MIN_BARS      = 400;     // fewer H1 candles than this = no trade
 
 enum ENUM_SZ_SETUP { SETUP_BREAKOUT=1, SETUP_PULLBACK=2, SETUP_ICT=3, SETUP_CRT_H1=4, SETUP_CRT_H4=5, SETUP_REENTRY=6, SETUP_VWAP=7, SETUP_EMAZONE=8, SETUP_RSI2=9 };
@@ -184,8 +196,12 @@ bool     g_dataOk=true;
 bool     g_draw=false;
 string   g_status="Waiting for a setup";
 string   g_trend="";
+int      g_allow=0;           // direction of new trades now: 1 BUY, -1 SELL, 0 none
+double   g_strength=0.0;      // -1 to 1, net move / path on H1
+string   g_exitSide="";       // reason, while the legs of one side are being closed
+int      g_exitDir=0;         // that side
 string   g_market="";       // TREND UP, TREND DOWN or SIDEWAYS
-string   g_prefix="SZP_";
+string   g_prefix="SST_";
 string   g_gvPeak="";         // highest balance since the EA was attached
 string   g_gvHalt="";         // the max drawdown % that was reached, 0 = not reached
 datetime g_ddSince=0;
@@ -225,7 +241,7 @@ int OnInit()
    trade.SetExpertMagicNumber(InpMagic);
    trade.SetTypeFillingBySymbol(_Symbol);
 
-   string id="SZP_"+IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))+"_"+_Symbol+"_"+IntegerToString(InpMagic);
+   string id="SST_"+IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))+"_"+_Symbol+"_"+IntegerToString(InpMagic);
    g_gvPeak=id+"_maxbal";
    g_gvHalt=id+"_halt";
    g_gvDay=id+"_day";
@@ -242,6 +258,10 @@ int OnInit()
    g_ddSince=0;
    g_balSeen=0.0;
    g_exitWhy="";
+   g_exitSide="";
+   g_exitDir=0;
+   g_allow=0;
+   g_strength=0.0;
    // no drawing in a non-visual test, it only slows it down
    g_draw=(!MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_VISUAL_MODE));
    // shows the inputs that are really in use, at once and not only at the next tick
@@ -272,17 +292,27 @@ void OnTick()
          g_lastBar=bar;
       DrawPanel();
      }
+   else
+      if(!g_dataOk)
+         CheckExit();                  // candles were missing, try again
    CheckDrawdown();
    if(g_lastBar!=0 && g_exitWhy=="")
       TrailStops();
    if(g_exitWhy!="")
      {
-      if(CountLegs()>0)
-         CloseLegs(g_exitWhy);
-      if(CountLegs()==0)
+      if(CountLegs(0)>0)
+         CloseLegs(g_exitWhy,0);
+      if(CountLegs(0)==0)
          g_exitWhy="";
      }
-   if(g_sig.active && g_exitWhy=="")
+   if(g_exitWhy=="" && g_exitSide!="")
+     {
+      if(CountLegs(g_exitDir)>0)
+         CloseLegs(g_exitSide,g_exitDir);
+      if(CountLegs(g_exitDir)==0)
+         g_exitSide="";
+     }
+   if(g_sig.active && g_exitWhy=="" && g_exitSide=="")
       TryEnter();
   }
 //+------------------------------------------------------------------+
@@ -380,7 +410,7 @@ void CheckDrawdown()
       PrintFormat("Max drawdown %.1f%% reached: closing all trades of this EA, no new trades",InpMaxDDPct);
      }
    g_sig.active=false;
-   if(CountLegs()>0)
+   if(CountLegs(0)>0)
       g_exitWhy="max drawdown";
    string text=StringFormat("STOPPED: max drawdown %.1f%% reached. Attach the EA again to go on",InpMaxDDPct);
    if(g_status!=text)
@@ -400,15 +430,16 @@ bool TradingAllowed(string &why)
    return(true);
   }
 //+------------------------------------------------------------------+
-//| Open legs of this EA on this symbol                              |
+//| Open legs of this EA on this symbol, dir 0 = both sides          |
 //+------------------------------------------------------------------+
-int CountLegs()
+int CountLegs(const int dir)
   {
    int n=0;
    for(int i=PositionsTotal()-1; i>=0; i--)
      {
       ulong t=PositionGetTicket(i);
-      if(t>0 && PositionGetString(POSITION_SYMBOL)==_Symbol && PositionGetInteger(POSITION_MAGIC)==InpMagic)
+      if(t>0 && PositionGetString(POSITION_SYMBOL)==_Symbol && PositionGetInteger(POSITION_MAGIC)==InpMagic
+         && (dir==0 || dir==(PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY ? 1 : -1)))
          n++;
      }
    return(n);
@@ -435,6 +466,31 @@ double EntryRisk(const bool buy,const double open)
    return(buy ? open-sl : sl-open);
   }
 //+------------------------------------------------------------------+
+//| Step of the trail: InpTrailStep, and half of it after the trend  |
+//| has turned against the trade, so that its profit is booked early |
+//+------------------------------------------------------------------+
+double TrailStep(const int dir)
+  {
+   if(g_allow==-dir || g_strength*dir<=-TURN_MIN)
+      return(InpTrailStep*TRAIL_TIGHT);
+   return(InpTrailStep);
+  }
+//+------------------------------------------------------------------+
+//| Open profit of one side in account money, swap included          |
+//+------------------------------------------------------------------+
+double OpenProfit(const int dir)
+  {
+   double sum=0.0;
+   for(int i=PositionsTotal()-1; i>=0; i--)
+     {
+      ulong t=PositionGetTicket(i);
+      if(t>0 && PositionGetString(POSITION_SYMBOL)==_Symbol && PositionGetInteger(POSITION_MAGIC)==InpMagic
+         && dir==(PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY ? 1 : -1))
+         sum+=PositionGetDouble(POSITION_PROFIT)+PositionGetDouble(POSITION_SWAP);
+     }
+   return(sum);
+  }
+//+------------------------------------------------------------------+
 //| H1 trends with the trade: SL behind the last H1 swing.           |
 //| Else step trail: +1 step = SL to entry, +2 steps = SL to +1 step |
 //| Half booking: at 1 x SL distance the SL goes to the entry        |
@@ -459,15 +515,16 @@ void TrailStops()
       double moved=(buy ? tk.bid-open : open-tk.ask);
       double sl=0.0;
       string how="H1 swing";
+      double step=TrailStep(buy ? 1 : -1);
       // a fixed SL stays until the first step
-      if(InpTrailStep>0.0 && (InpFixedSL<=0.0 || moved>=InpTrailStep-_Point/2.0))
+      if(InpTrailStep>0.0 && (InpFixedSL<=0.0 || moved>=step-_Point/2.0))
         {
-         double steps=MathFloor(moved/InpTrailStep+0.0000001);
+         double steps=MathFloor(moved/step+0.0000001);
          if(g_trailDir==(buy ? 1 : -1))
             sl=NormPrice(g_trailSL);
          if(steps>=1.0)
            {
-            double lock=(steps-1.0)*InpTrailStep;
+            double lock=(steps-1.0)*step;
             double stepSL=NormPrice(buy ? open+lock : open-lock);
             if(sl<=0.0 || (buy ? stepSL>=sl : stepSL<=sl))      // the better one of the two
               {
@@ -542,7 +599,7 @@ void ReadOpen(int &legs,int &trades,int &dir,double &riskMoney,int &legsInBar,co
      }
   }
 //+------------------------------------------------------------------+
-void CloseLegs(const string why)
+void CloseLegs(const string why,const int dir)
   {
    if(TimeCurrent()-g_lastClose<5)
       return;
@@ -550,6 +607,8 @@ void CloseLegs(const string why)
      {
       ulong t=PositionGetTicket(i);
       if(t==0 || PositionGetString(POSITION_SYMBOL)!=_Symbol || PositionGetInteger(POSITION_MAGIC)!=InpMagic)
+         continue;
+      if(dir!=0 && dir!=(PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY ? 1 : -1))
          continue;
       g_lastClose=TimeCurrent();
       if(trade.PositionClose(t) && trade.ResultRetcode()==TRADE_RETCODE_DONE)
@@ -565,43 +624,65 @@ void CloseLegs(const string why)
 void CheckExit()
   {
    g_dataOk=true;
-   datetime opened=0;
-   int      dir=0;
    for(int i=PositionsTotal()-1; i>=0; i--)
      {
       ulong t=PositionGetTicket(i);
       if(t==0 || PositionGetString(POSITION_SYMBOL)!=_Symbol || PositionGetInteger(POSITION_MAGIC)!=InpMagic)
          continue;
-      datetime when=(datetime)PositionGetInteger(POSITION_TIME);
-      if(iBarShift(_Symbol,TF,when,false)>g_maxHold)
-        {
+      if(iBarShift(_Symbol,TF,(datetime)PositionGetInteger(POSITION_TIME),false)>g_maxHold)
          if(trade.PositionClose(t) && trade.ResultRetcode()==TRADE_RETCODE_DONE)
-           { Print("Leg closed: max holding time"); continue; }
+            Print("Leg closed: max holding time");
+     }
+   // BUY and SELL trades can be open together, so each side has its own channel exit
+   for(int dir=1; dir>=-1; dir-=2)
+      if(ChannelBroken(dir))
+        {
+         if(g_exitSide=="")
+           { g_exitSide="channel exit"; g_exitDir=dir; }
+         else
+            if(g_exitDir!=dir)
+               g_exitWhy="channel exit";         // both sides at once
         }
+  }
+//+------------------------------------------------------------------+
+//| A closed candle since the first open trade of this side is       |
+//| beyond the last g_exitBars candles                               |
+//+------------------------------------------------------------------+
+bool ChannelBroken(const int dir)
+  {
+   datetime opened=0;
+   for(int i=PositionsTotal()-1; i>=0; i--)
+     {
+      ulong t=PositionGetTicket(i);
+      if(t==0 || PositionGetString(POSITION_SYMBOL)!=_Symbol || PositionGetInteger(POSITION_MAGIC)!=InpMagic)
+         continue;
+      if(dir!=(PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY ? 1 : -1))
+         continue;
+      datetime when=(datetime)PositionGetInteger(POSITION_TIME);
       if(opened==0 || when<opened)
          opened=when;
-      dir=(PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY ? 1 : -1);
      }
-   if(dir==0)
-     { g_exitWhy=""; return; }
+   if(opened==0)
+      return(false);
    int held=iBarShift(_Symbol,TF,opened,false);    // 0 = the entry candle is still open
    if(held<0)
-     { g_dataOk=false; return; }
+     { g_dataOk=false; return(false); }
    if(held==0)
-      return;
+      return(false);
    MqlRates r[];
    ArraySetAsSeries(r,true);
    int need=held+g_exitBars;
    if(CopyRates(_Symbol,TF,1,need,r)!=need)
-     { g_dataOk=false; return; }                   // retried on the next tick
+     { g_dataOk=false; return(false); }
    for(int i=0; i<held; i++)
      {
       double ext=(dir>0 ? r[i+1].low : r[i+1].high);
       for(int q=i+2; q<=i+g_exitBars; q++)
          ext=(dir>0 ? MathMin(ext,r[q].low) : MathMax(ext,r[q].high));
       if((dir>0 && r[i].close<ext) || (dir<0 && r[i].close>ext))
-        { g_exitWhy="channel exit"; return; }
+         return(true);
      }
+   return(false);
   }
 //+------------------------------------------------------------------+
 //| HH + HL = 1, LH + LL = -1, mixed = 0, for every closed candle    |
@@ -727,6 +808,39 @@ bool MarketState(const datetime at,int &state)
    if(fast<mid && mid<slow)
       state=-1;
    return(true);
+  }
+//+------------------------------------------------------------------+
+//| Strong H1 move: net move / path of the last FAST_BARS candles is |
+//| FAST_MIN or more, H1 structure and EMA 20/50 agree. Returns 1,   |
+//| -1 or 0. strength is the signed ratio, near 0 = sideways.        |
+//+------------------------------------------------------------------+
+int StrongMove(const datetime at,double &strength)
+  {
+   strength=0.0;
+   MqlRates r[];
+   ArraySetAsSeries(r,false);
+   int n=CopyRates(_Symbol,PERIOD_H1,0,EMA_WINDOW,r);
+   while(n>0 && r[n-1].time+PeriodSeconds(PERIOD_H1)>at)
+      n--;
+   if(n<EMA_MIN_BARS)
+      return(0);
+   double fast=r[0].close,mid=r[0].close,path=0.0;
+   for(int i=1; i<n; i++)
+     {
+      fast=NextEMA(fast,r[i].close,EMA_FAST);
+      mid=NextEMA(mid,r[i].close,EMA_MID);
+      if(i>=n-FAST_BARS)
+         path+=MathAbs(r[i].close-r[i-1].close);
+     }
+   if(path<=0.0)
+      return(0);
+   strength=(r[n-1].close-r[n-1-FAST_BARS].close)/path;
+   int h1=StructureAt(g_h1,at);
+   if(h1>0 && fast>mid && r[n-1].close>fast && strength>=FAST_MIN)
+      return(1);
+   if(h1<0 && fast<mid && r[n-1].close<fast && strength<=-FAST_MIN)
+      return(-1);
+   return(0);
   }
 //+------------------------------------------------------------------+
 //| Entry timeframe, in BUY view: EMA 20 > EMA 50, close > EMA 50    |
@@ -889,6 +1003,17 @@ bool DetectSignal(const datetime bar)
    bool known=MarketState(at,market);
    g_market=(!known ? string("H1 history is short") : market>0 ? string("TREND UP") : market<0 ? string("TREND DOWN") : string("SIDEWAYS"));
    int dir=TrendAt(at);
+   // fast turn: a strong H1 move counts before D1, H4 and EMA 200 have followed
+   double strength=0.0;
+   int    strong=(known ? StrongMove(at,strength) : 0);
+   if(strong!=0 && (market==0 || dir!=market))
+     {
+      dir=strong;
+      market=strong;
+      g_market=(strong>0 ? string("FAST TURN UP") : string("FAST TURN DOWN"));
+     }
+   g_strength=strength;
+   g_allow=(known && dir==market ? market : 0);
    if(!known)
      { g_status="Not enough H1 history for EMA 200, no trade"; return(true); }
    if(market==0)
@@ -1264,8 +1389,6 @@ void TryEnter()
       // this signal was already traded before a restart or an input change
       if(GlobalVariableCheck(g_gvEntry) && GlobalVariableGet(g_gvEntry)==(double)(long)g_sig.barTime)
         { Reject("already traded"); return; }
-      if(dirOpen!=0 && dirOpen!=g_sig.dir)
-        { Reject("trades in the other direction are still open"); return; }
       if(tradesOpen>=InpMaxTrades)
         { Reject(InpMaxTrades==0 ? string("new trades are off (max trades = 0)") : string("max open trades reached")); return; }
       if(NettingConflict())
@@ -1325,7 +1448,7 @@ void TryEnter()
 
    g_lastTry=TimeCurrent();
    trade.SetDeviationInPoints((ulong)MathMax(10.0,MathRound(0.05*risk/_Point)));   // slippage up to 5% of the SL distance
-   string note="SZ "+SetupName(g_sig.setup);
+   string note="SST "+SetupName(g_sig.setup);
    int    before=g_sig.sent;
    bool   half=HalfBooking();
    double target=NormPrice(buy ? price+risk : price-risk);
@@ -1424,10 +1547,20 @@ void DrawPanel()
    int    legs=0,trades=0,dir=0,inBar=0;
    double risk=0.0;
    ReadOpen(legs,trades,dir,risk,inBar,0);
-   PanelLine(0,"SwingZone | Market: "+g_market+" | "+g_trend);
+   PanelLine(0,"SmartSwing | Market: "+g_market+" | "+g_trend);
    PanelLine(1,StringFormat("Open trades %d of %d, risk at SL %.2f | Today %d trades",trades,InpMaxTrades,risk,(int)GlobalVariableGet(g_gvCount)));
    PanelLine(2,g_status);
-   PanelLine(3,"SL trail: "+(InpTrailStep<=0.0 ? string("off") : string("steps of ")+DoubleToString(InpTrailStep,_Digits)+(g_trailDir>0 ? string(", BUY also behind H1 HL") : g_trailDir<0 ? string(", SELL also behind H1 LH") : string("")))+" | Fixed SL: "+(InpFixedSL<=0.0 ? string("from the setup") : DoubleToString(InpFixedSL,_Digits)));
+   string trail="off";
+   if(InpTrailStep>0.0)
+     {
+      trail="steps of "+DoubleToString(InpTrailStep,_Digits);
+      if(TrailStep(1)<InpTrailStep && CountLegs(1)>0)
+         trail+=", BUY tight "+DoubleToString(TrailStep(1),_Digits);
+      if(TrailStep(-1)<InpTrailStep && CountLegs(-1)>0)
+         trail+=", SELL tight "+DoubleToString(TrailStep(-1),_Digits);
+     }
+   PanelLine(3,"SL trail: "+trail+" | Fixed SL: "+(InpFixedSL<=0.0 ? string("from the setup") : DoubleToString(InpFixedSL,_Digits)));
    PanelLine(4,InpMaxDDPct<=0.0 ? string("Max drawdown: off") : StringFormat("Drawdown %.1f%% of max %.1f%%",Drawdown(),InpMaxDDPct));
+   PanelLine(5,StringFormat("Open profit: BUY %.2f, SELL %.2f, total %.2f | Trend strength %.2f",OpenProfit(1),OpenProfit(-1),OpenProfit(1)+OpenProfit(-1),g_strength));
   }
 //+------------------------------------------------------------------+

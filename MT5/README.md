@@ -438,15 +438,16 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 
 ---
 
-# SwingZonePullbackEA v2.09 (`Experts/SwingZonePullbackEA.mq5`) – D1/H4/H1 structure, M5 – H1 entry
+# SmartSwingTrendEA v1.00 (`Experts/SmartSwingTrendEA.mq5`) – D1/H4/H1 structure, M5 – H1 entry
+- **SwingZonePullbackEA v2.09 ka agla version**, naye naam aur magic ke saath (purani EA git history me hai). Naya: tez palatna (H1 ki saaf ulti chaal), palatne ke baad BUY aur SELL saath (hedging), trend khilaf ho to trail step aadha. Naya input nahi. Test me trades badhi, kul profit lagbhag barabar
 - Price action: HH-HL par sirf BUY, LH-LL par sirf SELL
 - **Sideways filter (hamesha ON, input nahi):** H1 EMA 20/50/200 line me na hon to nayi trade nahi; entry timeframe ki EMA 20/50 ka confirmation bhi chahiye
 - 4 setups: breakout (BOS), pullback (Fibonacci, FVG, order block, breaker block), ICT (sweep + MSS + FVG), CRT (H1/H4 candle range)
 - **v2.09:** loss ki sirf ek hadd, Max drawdown % (hadd par EA apni sab trades band karke ruk jaati hai); trail step ab hamesha kaam karta hai (pehle H1 trend me ruk jaata tha); Gold (SL 15/20, trail 30) aur BTC (SL 300/500, trail 500) ki set files alag. Test me 23 Nov ke baad Gold loss me raha
 - **v2.08:** M15 par 3 aur setup: VWAP retest, EMA 20-50 zone (ADX > 25), RSI 2 dip (input nahi, sideways me trade nahi). Test me M15 ki trades lagbhag 50% badhi, PF lagbhag wahi: Gold 1.45 / 1.55, BTC 1.07 / 1.15; drawdown bhi badha
 - **v2.07:** M15 par re-entry sirf Fib 0.382-0.79 zone me aur 7-20 UTC me (input nahi). M5, M30, H1 me kuch nahi badla
-- Ek direction me kai trades saath (default 20), max drawdown % ki hadd (risk % aur daily loss ki hadd nahi), SL trail (steps, aur H1 HL / LH jab woh behtar ho), tight SL wali re-entry, fixed SL input (entry se $ peeche), Lots aur Legs alag inputs (Legs 2+ = aadhi legs 1 x SL par profit me band, baki breakeven par: win rate zyada, kul fayda kam), 9 inputs, DCA/hedge nahi
+- Kai trades saath (default 20), max drawdown % ki hadd (risk % aur daily loss ki hadd nahi), SL trail (steps, aur H1 HL / LH jab woh behtar ho), tight SL wali re-entry, fixed SL input (entry se $ peeche), Lots aur Legs alag inputs (Legs 2+ = aadhi legs 1 x SL par profit me band, baki breakeven par: win rate zyada, kul fayda kam), 9 inputs, DCA/hedge nahi
 - **M5 par aam din Gold 12, BTC 14 trades (filter se pehle 26 aur 40). Lambe test me PF, trail ke bina: Gold M15 1.29 / 1.61, BTC M15 1.29 / 1.49, Gold M5 1.03 / 1.44, BTC M5 1.08 / 1.24 (purane / naye saal). Sirf demo par shuru karein.**
-- Presets: `Presets/SwingZonePullback/` (Gold M5 281329, M15 281328; BTC M5 281339, M15 281338)
-- TradingView indicator: `../TradingView/SwingZonePullback.pine` (chart par sirf BUY / SELL / EXIT, upar right me bias, entry, SL, TP1-3 ka panel; ek time par ek trade)
-- Guide: `Guides/SwingZonePullbackEA_Guide.md`, book: `Guides/SwingZonePullback_Book_Hinglish.pdf`
+- Presets: `Presets/SmartSwingTrend/` (Gold M5 281429, M15 281428; BTC M5 281439, M15 281438)
+- TradingView indicator: `../TradingView/SmartSwingTrend.pine` (chart par sirf BUY / SELL / EXIT, upar right me bias, entry, SL, TP1-3 ka panel; ek time par ek trade)
+- Guide: `Guides/SmartSwingTrendEA_Guide.md`, book: `Guides/SmartSwingTrend_Book_Hinglish.pdf`

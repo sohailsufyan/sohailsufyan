@@ -1,5 +1,5 @@
-; SwingZonePullbackEA v2.09 - XAUUSD, D1/H4/H1 structure, M15 entry
-InpMagic=281328
+; SmartSwingTrendEA v1.00 - XAUUSD, D1/H4/H1 structure, M15 entry
+InpMagic=281428
 InpEntryTF=15
 InpTrendRule=0
 InpMaxTrades=10
