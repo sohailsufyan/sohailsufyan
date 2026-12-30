@@ -149,6 +149,12 @@
 //|           of a longer line (ACC DD LOCK, Status, Room, macro) was |
 //|           cut; it is drawn in a second label now. Another symbol  |
 //|           on the same chart starts with its own learning counts.  |
+//|   v18.55: Max DD % now stops EVERY engine: no new scalp / swing    |
+//|           trade, signal add, HP leg, pyramid, hand-over or DCA     |
+//|           while the account loss is at Max DD % (before, only FAST  |
+//|           stopped). Open baskets keep hedge, lock, unwind, trail.   |
+//|           Martingale input now also limits Lot Increment: a DCA leg |
+//|           is never above base lot x this. HP lot default 5 -> 0.01. |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
 //|   2. Exact Math-Based Hedge Sizing (No Blind Martingale)         |
 //|   3. Anti-Whipsaw Structure Hedge + Choppy Zone Auto-Expansion   |
@@ -166,7 +172,7 @@
 //+------------------------------------------------------------------+
 #property copyright "AI Quant Team"
 #property link      "https://www.mql5.com"
-#property version   "1.10"
+#property version   "1.11"
 #property description "V.1.1 Dual Quant (scalp + swing) - XAUUSD / BTCUSD"
 
 #include <Trade\Trade.mqh>
@@ -286,15 +292,15 @@ const int                InpSwingStepPts         = 450   ; // Swing MIN Recovery
 const double             InpDcaMultiplier        = 1.25  ; // DCA Multiplier (used when Smart Martingale is OFF)
 const bool               InpUseSmartMarti        = true  ; // Smart Martingale: DCA lot multiplier from setup strength
 const double             InpMartiMinMult         = 1.10  ; // Smart Martingale: multiplier on a weak setup
-input double             InpMartiMaxMult         = 1.80  ; // Smart Martingale: multiplier on a strong setup
+input double             InpMartiMaxMult         = 1.80  ; // Martingale limit: max DCA leg = base lot x this (Lot Increment 0: multiplier on a strong setup)
 input double             InpDcaStepUsd           = 0.0   ; // DCA Step ($): price move to the next DCA leg (e.g. BTC 200, Gold 5; 0 = auto ATR)
-input double             InpLotIncrement         = 0.0   ; // Lot Increment: lots added per DCA leg, 1st DCA = base lot (0 = auto multiplier)
+input double             InpLotIncrement         = 0.0   ; // Lot Increment: lots added per DCA leg, 1st DCA = base lot, up to the martingale limit (0 = auto multiplier)
 const int                InpMartiSlowAfterLegs   = 4     ; // Smart Martingale: halve the extra size from this leg on
 const double             InpMartiMaxLegX         = 0.0   ; // FIXED (hidden): Smart Martingale: max one DCA leg = base lot x this (0 = no cap)
 const int                InpMaxDcaCount          = 0     ; // Max legs per basket (0 = unlimited)
 const bool               InpUseFreezeLock        = true  ; // Emergency 1:1 Freeze Lock + Unwind
 input int                InpFreezeTriggerLegs    = 4     ; // Trigger 1:1 Freeze at N Open Legs
-input double             InpMaxDDPct             = 25.0  ; // Max DD %: account loss at this % of balance -> a losing basket locks 1:1, no more DCA (0 = off)
+input double             InpMaxDDPct             = 25.0  ; // Max DD %: account loss at this % of balance -> no new trades or DCA, a losing basket locks 1:1 (0 = off)
 
 const double             InpMaxDailyDDPct        = 0.0   ; // FIXED (hidden): Daily drawdown halt % (0 = off)
 const double             InpMaxPeakDDPct         = 0.0   ; // FIXED (hidden): Peak-equity drawdown halt % (0 = off)
@@ -477,7 +483,7 @@ const int    InpNewsContWinMin    = 90;    // NEWS_CONT window after the release
 const double InpNewsSpikeAtr      = 1.5;   // News spike: first 15 min move >= this x ATR(M15)
 
 const int    InpHighProbMinSetups  = 3;    // High probability = this many setups agree on one direction
-input double InpHighProbLot        = 5.0;  // High probability: fixed lot of an HP trade (0 = HP off)
+input double InpHighProbLot        = 0.01; // High probability: fixed lot of an HP trade (0 = HP off)
 input int    InpHighProbLegs       = 5;    // High probability: extra legs added while the trade runs in profit (0 = off)
 const double HP_ADD_LOT_FRAC       = 0.50; // v18.45: each extra leg = half the high-probability lot
 const double HP_ADD_STEP_ATR       = 0.50; // next leg only after a fresh 0.5 ATR extension (scalp ATR M5, swing ATR M15)
@@ -1684,6 +1690,9 @@ double AccDDPct()
    double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
    return (bal > 0.0 && eq < bal) ? ((bal - eq) / bal * 100.0) : 0.0;
 }
+
+// v18.55: account loss at Max DD % -> no new risk in any engine (hedges, locks and exits go on)
+bool MaxDDStop() { return (InpMaxDDPct > 0.0 && AccDDPct() >= InpMaxDDPct); }
 
 double GetEAOpenLots()
 {
@@ -4554,6 +4563,7 @@ void TryOpenCompanionSwing(int dir, string tag)
    if(!SwingOn() || !InpScalpPlusSwingDual || gTradingPaused || gDayProfitLocked || !IsTradeExecutionAllowed()) return;
    if(MxBlocksEntry(dir) || FriEntryBlock()) return; // v18.28 / v18.30, v18.44
    if(!BiasAllows(dir) || !H1H4Ok(dir) || !SideAllowed(dir)) return; // v18.43
+   if(MaxDDStop()) return; // v18.55
    BasketInfo sw;
    GetBasketInfo(gSwing.magic, sw);
    if(sw.totalCount > 0) return;
@@ -4596,7 +4606,7 @@ bool TryPromoHandover(BasketState &st, const BasketInfo &b)
    double lots = (dir > 0) ? b.buyLots : b.sellLots;
    bool promoHp = gScHp; // v18.45: an HP scalp handed to swing keeps the HP exit
    bool promoRcv = gScRcv || gScWasLock; // v18.46: and its recovery history (HP record)
-   if(!SideAllowed(dir) || MxBlocksEntry(dir)) return false;
+   if(!SideAllowed(dir) || MxBlocksEntry(dir) || MaxDDStop()) return false; // v18.55 Max DD
    if(b.netPL < 2.0 * SlipCushionUsd(lots)) return false; // v18.47: market based (was a $ minimum too)
    BasketInfo sw;
    GetBasketInfo(gSwing.magic, sw);
@@ -4801,7 +4811,7 @@ void HpPbRun(BasketState &st)
    bool hit  = (gPbDir[i] > 0) ? (ask <= gPbPx[i]) : (bid >= gPbPx[i]);
    bool late = (TimeCurrent() >= gPbExp[i]);
    if(!hit && !late) return;
-   if((TimeCurrent() - gLastOrderFailTime) < 10 || gTradingPaused || !IsTradeExecutionAllowed()) return;
+   if((TimeCurrent() - gLastOrderFailTime) < 10 || gTradingPaused || !IsTradeExecutionAllowed() || MaxDDStop()) return; // v18.55 Max DD
    double lot = gPbLot[i];
    ENUM_ORDER_TYPE t = (gPbDir[i] > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    if(!HasEnoughMargin(t, MathMin(lot, MaxOrdLot())) || !CanAddExposure(st.magic, lot)) { NoteBlock("HP REST LEG: MARGIN"); HpPbClear(i); return; }
@@ -5074,7 +5084,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
                        (stAtr > 0.0 && stRef > 0.0 &&
                         ((domDir > 0 && stPx >= stRef + InpPyrStepAtr * stAtr) ||
                          (domDir < 0 && stPx <= stRef - InpPyrStepAtr * stAtr)));
-      if(strongDir && pyrStepOk && BolPyrOk(1, domDir) && BiasAllows(domDir) && SideAllowed(domDir) && !RoomBlocksEntry(domDir) && !gTradingPaused && !gDayProfitLocked && !FriEntryBlock() && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
+      if(strongDir && pyrStepOk && !MaxDDStop() && BolPyrOk(1, domDir) && BiasAllows(domDir) && SideAllowed(domDir) && !RoomBlocksEntry(domDir) && !gTradingPaused && !gDayProfitLocked && !FriEntryBlock() && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
       {
          double pyrLot = NormalizeLot(CalcBaseLot(st.isScalp) * 0.50, false);
          ENUM_ORDER_TYPE oType = (domDir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
@@ -5103,7 +5113,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
       bool stepOk = (atrP > 0.0 && b.lastOpenPrice > 0.0 &&
                      ((pd > 0 && pPx >= b.lastOpenPrice + SW_PYR_STEP_ATR * atrP) ||
                       (pd < 0 && pPx <= b.lastOpenPrice - SW_PYR_STEP_ATR * atrP)));
-      if(stepOk && StrongTrendDir() == pd && BolPyrOk(1, pd) && !MxBlocksEntry(pd) && BiasAllows(pd) && SideAllowed(pd) && !RoomBlocksEntry(pd)) // v18.43, v18.50 Bollinger
+      if(stepOk && !MaxDDStop() && StrongTrendDir() == pd && BolPyrOk(1, pd) && !MxBlocksEntry(pd) && BiasAllows(pd) && SideAllowed(pd) && !RoomBlocksEntry(pd)) // v18.43, v18.50 Bollinger
       {
          double pyrLot  = NormalizeLot(CalcBaseLot(false) * SW_PYR_LOT_FRAC, false);
          double curLots = (pd > 0) ? b.buyLots : b.sellLots;
@@ -5146,7 +5156,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
       double hRef   = (hd > 0) ? b.lastBuyPx : b.lastSellPx;
       bool   hStep  = (hAtr > 0.0 && hRef > 0.0 &&
                        ((hd > 0 && hPx >= hRef + HP_ADD_STEP_ATR * hAtr) || (hd < 0 && hPx <= hRef - HP_ADD_STEP_ATR * hAtr)));
-      if(adds < InpHighProbLegs && addLot > 0.0 && hStep && SideAllowed(hd))
+      if(adds < InpHighProbLegs && addLot > 0.0 && hStep && SideAllowed(hd) && !MaxDDStop())
       {
          ENUM_ORDER_TYPE hType = (hd > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
          if(HasEnoughMargin(hType, MathMin(addLot, MaxOrdLot())) && CanAddExposure(st.magic, addLot))
@@ -5682,6 +5692,7 @@ void ManageSmartRecovery(BasketState &st)
    int nwDir = NewsLiveDir();
    if(!isHedge && gMxBlock && !(nwDir != 0 && wantDir == nwDir)) { st.statusText = "DCA PAUSED: NEWS"; return; } // v18.28: hedges/locks still allowed
    if(!isHedge && IsFridayGuardWindow()) { st.statusText = "DCA PAUSED: FRIDAY"; return; } // v18.30
+   if(!isHedge && MaxDDStop()) { st.statusText = "DCA OFF: MAX DD"; return; } // v18.55
    if(!isHedge)
    {
       // v18.32: wait for exhaustion unless price is already 2 x step past the last leg
@@ -5753,7 +5764,9 @@ void ManageSmartRecovery(BasketState &st)
       // v18.49 Lot Increment input: fixed lots per DCA leg (1st DCA = base lot, then + increment each leg)
       double lpx  = 0.0;
       int    nDca = TagLegCount(st.magic, "_DCA_" + (wantDir > 0 ? "B" : "S"), lpx);
-      nextLot  = NormalizeLot(CalcBaseLot(st.isScalp) + nDca * InpLotIncrement, false);
+      double base = CalcBaseLot(st.isScalp);
+      // v18.55: never above base lot x martingale limit (0.01 base + 0.1 increment gave 0.11, 0.21 ...)
+      nextLot  = NormalizeLot(MathMin(base + nDca * InpLotIncrement, base * MathMax(1.0, InpMartiMaxMult)), false);
       martiTag = " +" + DoubleToString(InpLotIncrement, 2) + "L/leg";
    }
    else
@@ -8061,6 +8074,7 @@ void ExecuteScalpEntry()
       if(dir < 0 && gOfBidWallPx > 0.0 && bid - gOfBidWallPx < atrOf * 0.30) { NoteBlock("SCALP BOOK WALL"); return; } // big buy wall just below
    }
 
+   if(MaxDDStop()) { if(!addMode) gScalp.statusText = "NO NEW TRADE: DD " + DoubleToString(AccDDPct(), 0) + "% >= MAX " + DoubleToString(InpMaxDDPct, 0) + "%"; NoteBlock("SCALP MAX DD"); return; } // v18.55
    if(addMode) // v18.43 signal add: same side only, base lot (no 5x)
    {
       bool oneSd = (b.buyLots <= 0.0 || b.sellLots <= 0.0);
@@ -8225,6 +8239,7 @@ void ExecuteSwingEntry()
    if(RoomBlocksEntry(dir)) { gSwing.statusText = "ADR " + DoubleToString(gAdrUsedPct, 0) + "% NO CHASE"; NoteBlock("ADR USED / NO CHASE"); return; }
    if(MxBlocksEntry(dir)) { gSwing.statusText = "NEWS/MACRO BLOCK"; NoteBlock("NEWS/MACRO"); return; } // v18.28
 
+   if(MaxDDStop()) { if(!addMode) gSwing.statusText = "NO NEW TRADE: DD " + DoubleToString(AccDDPct(), 0) + "% >= MAX " + DoubleToString(InpMaxDDPct, 0) + "%"; NoteBlock("SWING MAX DD"); return; } // v18.55
    if(addMode) // v18.43 signal add: same side only, base lot (no 5x)
    {
       bool oneSd = (b.buyLots <= 0.0 || b.sellLots <= 0.0);
@@ -10639,7 +10654,7 @@ void FastRecoveryEntry()
    bool sc = !SwingOn(); // swing engine (looser trail); scalp only when swing is off
    if(sc && !ScalpOn()) return;
    if((TimeCurrent() - gLastOrderFailTime) < 10 || (TimeCurrent() - gFrcTryT) < 30) return;
-   if(InpMaxDDPct > 0.0 && AccDDPct() >= InpMaxDDPct) return; // DD guard: no new risk at Max DD
+   if(MaxDDStop()) return; // DD guard: no new risk at Max DD
    if(gMxBlock || IsFridayGuardWindow()) return;              // DD guard: not into news / the weekend
    if(!AnyBasketLocked() || FrcOpen()) return;
    if(!IsTradeExecutionAllowed() || !IsSpreadAcceptable()) return;

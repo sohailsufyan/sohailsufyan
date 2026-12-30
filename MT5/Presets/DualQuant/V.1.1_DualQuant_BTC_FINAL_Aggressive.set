@@ -1,15 +1,15 @@
 ; V.1.1 Dual Quant (DualQuant_V1_1.mq5) - BTCUSD - FINAL Aggressive: the 13 main inputs only, everything else is built in
-; Load on a BTCUSD chart. Base lot 10, FAST fixed lot 10 (max 20 FAST trades open, locked ones not counted; FAST Max DD 15%), high probability fixed lot 5 (+ up to 5 extra legs); new trades never stop (hedged/locked baskets are parked) - watch manually
+; Load on a BTCUSD chart, demo first. All lots 0.01 and Lot Increment 0.01. For bigger lots raise all five lot values together. At Max DD % no engine opens new trades
 InpTradeMode=0
-InpScalpBaseLot=10.0
-InpSwingBaseLot=10.0
-InpFastLot=10.0
+InpScalpBaseLot=0.01
+InpSwingBaseLot=0.01
+InpFastLot=0.01
 InpFastMaxDDPct=15.0
 InpProfitRetracePct=35.0
 InpMartiMaxMult=2.0
 InpDcaStepUsd=200.0
-InpLotIncrement=0.1
+InpLotIncrement=0.01
 InpFreezeTriggerLegs=6
 InpMaxDDPct=25.0
-InpHighProbLot=5.0
+InpHighProbLot=0.01
 InpHighProbLegs=5
