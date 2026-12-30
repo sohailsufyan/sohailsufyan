@@ -1,6 +1,7 @@
-; V.1.1 Dual Quant (DualQuant_V1_1.mq5) - BTCUSD - FINAL Safe: the 19 main inputs only, everything else is built in
+; V.1.1 Dual Quant (DualQuant_V1_1.mq5) - BTCUSD - FINAL Safe: the 23 main inputs only, everything else is built in
 ; Load on a BTCUSD chart, demo first. All lots 0.01 and Lot Increment 0.01. For bigger lots raise all five lot values together. At Max DD % no engine opens new trades
-; Fixed SL / TP / Breakeven / Trail Start are price distances, 0 = off (works as before). Values to try on demo: SL 500, TP 1000, breakeven 250, trail start 150
+; Fixed SL / TP / Breakeven / Trail Start are price distances, 0 = off (works as before). No value was proven better in the long test: gold SL 15 / TP 30 raised the drawdown
+; InpFastMode 0 = FAST off, 1 = FAST without re-entry, 2 = FAST with re-entry. InpRiskPct 0 = the fixed lots, above 0 = lot from risk %. Max Total Risk and Daily Loss are % of the account, 0 = off
 InpTradeMode=0
 InpScalpBaseLot=0.01
 InpSwingBaseLot=0.01
@@ -18,5 +19,9 @@ InpDcaStepUsd=200.0
 InpLotIncrement=0.01
 InpFreezeTriggerLegs=3
 InpMaxDDPct=25.0
+InpMaxDailyDDPct=3.0
+InpMaxTotalRiskPct=4.0
+InpRiskPct=0.0
+InpFastMode=0
 InpHighProbLot=0.01
 InpHighProbLegs=5

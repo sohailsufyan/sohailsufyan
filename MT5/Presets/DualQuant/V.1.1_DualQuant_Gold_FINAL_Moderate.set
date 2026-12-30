@@ -1,6 +1,7 @@
-; V.1.1 Dual Quant (DualQuant_V1_1.mq5) - XAUUSD - FINAL Moderate: the 19 main inputs only, everything else is built in
+; V.1.1 Dual Quant (DualQuant_V1_1.mq5) - XAUUSD - FINAL Moderate: the 23 main inputs only, everything else is built in
 ; Load on a XAUUSD chart, demo first. All lots 0.01 and Lot Increment 0.01. For bigger lots raise all five lot values together. At Max DD % no engine opens new trades
-; Fixed SL / TP / Breakeven / Trail Start are price distances, 0 = off (works as before). Values to try on demo: SL 15, TP 30, breakeven 8, trail start 5
+; Fixed SL / TP / Breakeven / Trail Start are price distances, 0 = off (works as before). No value was proven better in the long test: gold SL 15 / TP 30 raised the drawdown
+; InpFastMode 0 = FAST off, 1 = FAST without re-entry, 2 = FAST with re-entry. InpRiskPct 0 = the fixed lots, above 0 = lot from risk %. Max Total Risk and Daily Loss are % of the account, 0 = off
 InpTradeMode=0
 InpScalpBaseLot=0.01
 InpSwingBaseLot=0.01
@@ -18,5 +19,9 @@ InpDcaStepUsd=5.0
 InpLotIncrement=0.01
 InpFreezeTriggerLegs=4
 InpMaxDDPct=25.0
+InpMaxDailyDDPct=4.0
+InpMaxTotalRiskPct=6.0
+InpRiskPct=0.0
+InpFastMode=0
 InpHighProbLot=0.01
 InpHighProbLegs=5
