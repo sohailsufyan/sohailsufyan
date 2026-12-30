@@ -46,7 +46,8 @@
 //|     below the highest balance since the EA was attached = all    |
 //|     trades of this EA are closed and no new one is opened. Take  |
 //|     the EA off the chart and attach it again (or raise the %) to |
-//|     go on. Deposits and withdrawals do not count.                |
+//|     go on. Deposits and withdrawals do not count. A broker's     |
+//|     credit counts as balance.                                    |
 //|                                                                  |
 //| NEVER: bigger lots after a loss, grid, hedge, or touching other  |
 //| trades. RISK: with DCA all entries share one SL, so the full     |
@@ -54,7 +55,7 @@
 //| Tests, including the years it lost: PureSwingEA_Guide.md         |
 //+------------------------------------------------------------------+
 #property copyright "PureSwingEA"
-#property version   "1.00"
+#property version   "1.01"
 #property description "Swing trades: D1/H4 bias, M15 entries at SMC / ICT / CRT zones, DCA and pyramid in one trade. Test on demo first."
 
 #include <Trade/Trade.mqh>
@@ -93,6 +94,7 @@ const double FIB_FAR           = 0.79;
 const int    COOLDOWN          = 16;     // candles between two signals of the same zone
 const double MAX_SPREAD_PCT_SL = 15.0;   // max spread as % of the SL distance
 const double NONE              = 1.0e100;
+const int    LABEL_CHARS       = 60;     // MT5 shows at most 63 characters of a chart label
 
 // One timeframe in BUY view: for a SELL all prices are negative.
 // Element i holds what is known at the close of candle i.
@@ -128,6 +130,7 @@ datetime g_lastBar=0;
 datetime g_lastTry=0;
 datetime g_lastClose=0;
 datetime g_lastModify=0;     // last failed SL change
+datetime g_lastDraw=0;
 int      g_bias=0;           // 1 BUY only, -1 SELL only, 0 no trade
 string   g_biasText="";
 double   g_h1Range=0.0;      // average H1 candle
@@ -203,6 +206,7 @@ int OnInit()
    g_lastTry=0;
    g_lastClose=0;
    g_lastModify=0;
+   g_lastDraw=0;
    g_bias=0;
    g_wait=false;
    g_add=false;
@@ -212,8 +216,10 @@ int OnInit()
    g_balSeen=0.0;
    // no drawing in a non-visual test, it only slows it down
    g_draw=(!MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_VISUAL_MODE));
+   if(LegLots()<InpLots-0.00000001)
+      PrintFormat("Lot size %g is rounded down to %g, the step of this symbol",InpLots,LegLots());
    PrintFormat("Inputs in use: lots %g x %d legs, max entries %d, SL %s, TP %s, breakeven %s, trailing start %s, max drawdown %.1f%%",
-               InpLots,InpLegs,InpMaxEntry,DoubleToString(InpSL,_Digits),DoubleToString(InpTP,_Digits),DoubleToString(InpBreakeven,_Digits),DoubleToString(InpTrailStart,_Digits),InpMaxDDPct);
+               LegLots(),InpLegs,InpMaxEntry,DoubleToString(InpSL,_Digits),DoubleToString(InpTP,_Digits),DoubleToString(InpBreakeven,_Digits),DoubleToString(InpTrailStart,_Digits),InpMaxDDPct);
    ReadTrade();
    DrawPanel();
    ChartRedraw(0);
@@ -267,7 +273,7 @@ void OnTick()
                FirstEntry();
            }
         }
-   if(newBar)
+   if(newBar || TimeCurrent()-g_lastDraw>=2)
       DrawPanel();
   }
 //+------------------------------------------------------------------+
@@ -306,11 +312,12 @@ double NewCashFlow()
    return(sum);
   }
 //+------------------------------------------------------------------+
-//| Highest balance since the EA was attached, kept on restart       |
+//| Highest balance since the EA was attached, kept on restart. The  |
+//| broker's credit is part of the equity, so it is counted here too |
 //+------------------------------------------------------------------+
 void UpdateEquityMarks()
   {
-   double bal=AccountInfoDouble(ACCOUNT_BALANCE);
+   double bal=AccountInfoDouble(ACCOUNT_BALANCE)+AccountInfoDouble(ACCOUNT_CREDIT);
    if(bal<=0.0)
       return;
    double flow=NewCashFlow();
@@ -424,9 +431,12 @@ void ReadTrade()
      }
    if(g_legs==0)
      {
-      // a new position can appear in the list a moment after its order was filled
-      if(GlobalVariableCheck(g_gvN) && TimeCurrent()-g_lastTry>=10)
+      // a new position can appear in the list a moment after its order was filled,
+      // and the list is empty while the terminal starts and is not connected yet
+      if(GlobalVariableCheck(g_gvN) && TimeCurrent()-g_lastTry>=10 && g_lastBar!=0 && TerminalInfoInteger(TERMINAL_CONNECTED))
         {
+         if(!g_wait)
+            g_status="Trade closed. Waiting for a setup";
          GlobalVariableDel(g_gvN);
          GlobalVariableDel(g_gvLast);
          GlobalVariableDel(g_gvRisk);
@@ -557,6 +567,7 @@ void CloseLegs(const string why)
   {
    if(TimeCurrent()-g_lastClose<5)
       return;
+   trade.SetDeviationInPoints((ulong)MathMax(50.0,MathRound(0.25*g_h1Range/_Point)));   // closing matters more than the price
    for(int i=PositionsTotal()-1; i>=0; i--)
      {
       ulong t=PositionGetTicket(i);
@@ -660,6 +671,14 @@ int OpenCandle(const Frame &f,const datetime at,const int from)
    return(k);
   }
 //+------------------------------------------------------------------+
+//| True while MT5 still loads this timeframe: its open candle does  |
+//| not reach to the time `at` yet                                   |
+//+------------------------------------------------------------------+
+bool Outdated(const Frame &f,const ENUM_TIMEFRAMES tf,const datetime at)
+  {
+   return(f.t[ArraySize(f.t)-1]+PeriodSeconds(tf)<=at);
+  }
+//+------------------------------------------------------------------+
 //| 1 = the frames (in BUY view) allow this side, 0 = they do not    |
 //+------------------------------------------------------------------+
 int BiasAt(const int d,const int q)
@@ -760,6 +779,8 @@ bool Analyse(const datetime bar)
    g_add=false;
    g_bias=0;
    if(!LoadFrames(1))
+     { g_status="Loading history"; return(false); }
+   if(Outdated(g_h1,PERIOD_H1,bar) || Outdated(g_h4,PERIOD_H4,bar) || Outdated(g_d1,PERIOD_D1,bar))
      { g_status="Loading history"; return(false); }
    int h=OpenCandle(g_h1,bar,0)-1;
    int q=OpenCandle(g_h4,bar,0)-1;
@@ -1160,7 +1181,7 @@ void AddToTrade()
          g_left=0;
       else
         {
-         if(Blocked(g_dir)!="")
+         if(Blocked(g_dir)!="" || tk.ask-tk.bid>GlobalVariableGet(g_gvRisk)*MAX_SPREAD_PCT_SL/100.0)
             return;
          int more=SendLegs(g_dir,g_left,g_sl,price,g_leftName);
          g_left-=more;
@@ -1229,23 +1250,34 @@ double LossAtSL()
 void DrawLevel(const string name,const double price,const string text,const color clr,const ENUM_LINE_STYLE style)
   {
    string id=g_prefix+name;
-   ObjectDelete(0,id);
-   ObjectDelete(0,id+"_t");
    if(price<=0.0)
+     {
+      ObjectDelete(0,id);
+      ObjectDelete(0,id+"_t");
       return;
+     }
    datetime t1=iTime(_Symbol,PERIOD_M15,0)-20*PeriodSeconds(PERIOD_M15);
    datetime t2=t1+40*PeriodSeconds(PERIOD_M15);
-   ObjectCreate(0,id,OBJ_TREND,0,t1,price,t2,price);
-   ObjectSetInteger(0,id,OBJPROP_COLOR,clr);
-   ObjectSetInteger(0,id,OBJPROP_STYLE,style);
-   ObjectSetInteger(0,id,OBJPROP_RAY_RIGHT,false);
-   ObjectSetInteger(0,id,OBJPROP_SELECTABLE,false);
-   ObjectSetInteger(0,id,OBJPROP_BACK,true);
-   ObjectCreate(0,id+"_t",OBJ_TEXT,0,t2,price);
+   if(ObjectFind(0,id)<0)
+     {
+      ObjectCreate(0,id,OBJ_TREND,0,t1,price,t2,price);
+      ObjectSetInteger(0,id,OBJPROP_COLOR,clr);
+      ObjectSetInteger(0,id,OBJPROP_STYLE,style);
+      ObjectSetInteger(0,id,OBJPROP_RAY_RIGHT,false);
+      ObjectSetInteger(0,id,OBJPROP_SELECTABLE,false);
+      ObjectSetInteger(0,id,OBJPROP_BACK,true);
+     }
+   if(ObjectFind(0,id+"_t")<0)
+     {
+      ObjectCreate(0,id+"_t",OBJ_TEXT,0,t2,price);
+      ObjectSetInteger(0,id+"_t",OBJPROP_COLOR,clr);
+      ObjectSetInteger(0,id+"_t",OBJPROP_FONTSIZE,8);
+      ObjectSetInteger(0,id+"_t",OBJPROP_SELECTABLE,false);
+     }
+   ObjectMove(0,id,0,t1,price);
+   ObjectMove(0,id,1,t2,price);
+   ObjectMove(0,id+"_t",0,t2,price);
    ObjectSetString(0,id+"_t",OBJPROP_TEXT,text+"  "+DoubleToString(price,_Digits));
-   ObjectSetInteger(0,id+"_t",OBJPROP_COLOR,clr);
-   ObjectSetInteger(0,id+"_t",OBJPROP_FONTSIZE,8);
-   ObjectSetInteger(0,id+"_t",OBJPROP_SELECTABLE,false);
   }
 //+------------------------------------------------------------------+
 void PanelLine(const int line,const string text)
@@ -1261,7 +1293,7 @@ void PanelLine(const int line,const string text)
       ObjectSetInteger(0,id,OBJPROP_COLOR,clrGoldenrod);
       ObjectSetInteger(0,id,OBJPROP_SELECTABLE,false);
      }
-   ObjectSetString(0,id,OBJPROP_TEXT,text);
+   ObjectSetString(0,id,OBJPROP_TEXT,text=="" ? string(" ") : text);   // an empty text would show the word "Label"
   }
 //+------------------------------------------------------------------+
 string Distance(const double value,const string zero)
@@ -1273,14 +1305,33 @@ void DrawPanel()
   {
    if(!g_draw)
       return;
-   PanelLine(0,"PureSwing | Bias: "+(g_bias>0 ? string("BUY only") : g_bias<0 ? string("SELL only") : string("none, no trade"))+" | "+g_biasText);
+   g_lastDraw=TimeCurrent();
+   bool allowed=(TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED));
+   PanelLine(0,"PureSwing | "+(!allowed ? string("ALGO TRADING IS OFF, no orders") : g_bias>0 ? string("Bias: BUY only") : g_bias<0 ? string("Bias: SELL only") : string("Bias: none, no new trade")));
+   PanelLine(1,g_biasText);
    if(g_legs>0)
-      PanelLine(1,(g_dir>0 ? string("BUY ") : string("SELL "))+StringFormat("entry %d of %d, %d legs, average %s, SL %s, loss there %.2f, profit now %.2f",Entries(),InpMaxEntry,g_legs,DoubleToString(g_avg,_Digits),DoubleToString(g_sl,_Digits),LossAtSL(),g_profit));
+     {
+      PanelLine(2,(g_dir>0 ? string("BUY ") : string("SELL "))+StringFormat("entry %d of %d, %d legs, %.2f lots, average %s",Entries(),InpMaxEntry,g_legs,g_lots,DoubleToString(g_avg,_Digits)));
+      PanelLine(3,StringFormat("SL %s, loss there %.2f, profit now %.2f",DoubleToString(g_sl,_Digits),LossAtSL(),g_profit));
+     }
    else
-      PanelLine(1,"No open trade");
-   PanelLine(2,g_status);
-   PanelLine(3,"SL: "+Distance(InpSL,"behind the swing")+" | TP: "+Distance(InpTP,"trail only")+" | Breakeven: "+Distance(InpBreakeven,"1 x SL")+" | Trail start: "+Distance(InpTrailStart,"after breakeven"));
-   PanelLine(4,InpMaxDDPct<=0.0 ? string("Max drawdown: off") : StringFormat("Drawdown %.1f%% of max %.1f%%",Drawdown(),InpMaxDDPct));
+     {
+      PanelLine(2,"No open trade");
+      PanelLine(3,"");
+     }
+   // a long status goes on in the next line
+   int cut=StringLen(g_status);
+   if(cut>LABEL_CHARS)
+     {
+      cut=LABEL_CHARS;
+      while(cut>1 && StringGetCharacter(g_status,cut)!=' ')
+         cut--;
+     }
+   PanelLine(4,StringSubstr(g_status,0,cut));
+   PanelLine(5,StringSubstr(g_status,cut));
+   PanelLine(6,"SL: "+Distance(InpSL,"behind the swing")+" | TP: "+Distance(InpTP,"trail only"));
+   PanelLine(7,"Breakeven: "+Distance(InpBreakeven,"1 x SL")+" | Trail start: "+Distance(InpTrailStart,"after breakeven"));
+   PanelLine(8,InpMaxDDPct<=0.0 ? string("Max drawdown: off") : StringFormat("Drawdown %.1f%% of max %.1f%%",Drawdown(),InpMaxDDPct));
    DrawLevel("WAIT",g_wait && g_legs==0 ? g_waitPrice : 0.0,"Entry "+g_waitName,clrDodgerBlue,STYLE_DOT);
    DrawLevel("AVG",g_legs>0 ? g_avg : 0.0,"Average price",clrGoldenrod,STYLE_DOT);
   }

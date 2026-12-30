@@ -53,7 +53,7 @@ Hard stop 15% vs 65%: identical result – the hard stop never triggered in thes
 
 Rejected: Fib 0.5 pullback limit entry. Good on the first 60% (gold PF 1.27), losing on the unseen 40% (gold PF 0.80, BTC 0.87).
 
-# PureSwingEA v1.00 (TradingView Deep Backtesting, virtual trades in Pine)
+# PureSwingEA v1.01 (TradingView Deep Backtesting, virtual trades in Pine)
 
 M15 candles, 1 Jan 2018 to 24 Dec 2026, split at 1 Jul 2022. OANDA:XAUUSD, BITSTAMP:BTCUSD. Cost 0.01% (gold) and 0.03% (BTC) of the price per round trip, no swap. Profit and drawdown (closed trades) in % of the price of one order, not of an account. Entries are filled at the touch of the limit price, adds at the close of the candle. Inside a candle the SL is checked first.
 
@@ -84,6 +84,8 @@ M15 candles, 1 Jan 2018 to 24 Dec 2026, split at 1 Jul 2022. OANDA:XAUUSD, BITST
 Without the D1 HH + HL rule (D1 and H4 break only, entry at once): gold 0.85 / 1.55, BTC 1.40 / 1.17.
 
 **Code check:** the MQL5 file runs in a C++ mock of MT5, not in MetaEditor or the Strategy Tester. Against a separate Python version of the same rules, on M15 candles made from two years of real H1 candles, 262 of 271 first entries were the same, all with the same setup name. The rest are SL and entry inside one candle, or a value right at a limit.
+
+**v1.01** changes no trading rule. In the mock the same runs give the same trades as v1.00 (24 stress cases x 2 symbols), except where a fix is meant to act: drawdown stop with broker credit, H1/H4/D1 candles that load late, terminal start before the connection is up.
 
 # SmartSwingTrendEA v1.00 (mock of MT5 in C++, not the MT5 Strategy Tester)
 
