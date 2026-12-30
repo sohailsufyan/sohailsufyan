@@ -85,7 +85,7 @@ function render(){
     const t=c.stats,b=c.baseline,h=c.health,td=(...k)=>el("td","",...k);
     const a=el("a","",c.name);a.href="https://t.me/"+c.username;a.target="_blank";a.rel="noopener noreferrer";
     return el("tr","",td(a),td(t.closed?`${t.win_rate}% (${t.wins}/${t.closed})`:"Abhi 0 trades"),td(t.pf==null?"–":String(t.pf)),td(t.closed?rr(t.total_r):"–"),
-      td(b?`${b.win_rate}%, PF ${b.pf}, ${b.trades} trades (${b.source})`:"–"),td(!h?"Check ho raha hai":h.ok?"Aakhri post "+ago(h.last_post):"Dikkat: "+h.error))}));
+      td(b?`${b.win_rate}%, PF ${b.pf}, ${b.trades} trades (${b.source})`:"–"),td(c.warning?el("span","down","Savdhaan: "+c.warning):!h?"Check ho raha hai":h.ok?"Aakhri post "+ago(h.last_post):"Dikkat: "+h.error))}));
   const old=sig.filter(s=>!LIVE.includes(s.status));
   $("old").replaceChildren(...(old.length?old.map(s=>el("tr","",...[new Date(s.ts*1000).toLocaleString([], {day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}),link(s),el("span",s.side==="BUY"?"up":"down",s.side+" "+s.symbol.replace("/","")),entry(s),num(s.sl,s.symbol),num(s.tps[0],s.symbol),el("span",s.status==="win"?"up":s.status==="loss"?"down":"dim",WORD[s.status]+(flags(s)?" ("+flags(s)+")":"")),rr(s.r)].map(x=>el("td","",x)))):[el("tr","",Object.assign(el("td","dim","Abhi kuch nahi."),{colSpan:8}))]));
   document.querySelectorAll("table").forEach(t=>{const h=[...t.tHead.rows[0].cells].map(c=>c.textContent);[...t.tBodies[0].rows].forEach(r=>{if(r.cells.length===h.length)[...r.cells].forEach((c,i)=>c.dataset.k=h[i])})});

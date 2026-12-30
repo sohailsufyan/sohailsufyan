@@ -46,6 +46,13 @@ class Parse(unittest.TestCase):
         self.assertEqual([(x["id"], x["text"]) for x in p], [("ch/5", "GOLD BUY\n3616 & go")])
 
 
+class Warned(unittest.TestCase):
+    def test_warning_never_good(self):
+        base = {"win_rate": 70, "pf": 2, "trades": 300}
+        self.assertTrue(channel_stats({"username": "a", "baseline": base}, [])["good"])
+        self.assertFalse(channel_stats({"username": "a", "baseline": base, "warning": "x"}, [])["good"])
+
+
 class Engine(unittest.TestCase):
     def setUp(self):
         self.b = Board([{"username": "ch", "name": "Ch"}], ":memory:")

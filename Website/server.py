@@ -185,6 +185,7 @@ def channel_stats(ch, signals):
         good = live["win_rate"] >= GOOD_WR and gain >= GOOD_PF * lost
     else:
         good = bool(base and base["win_rate"] >= GOOD_WR and base["pf"] >= GOOD_PF and base["trades"] >= GOOD_BASE_TRADES)
+    good = good and not ch.get("warning")
     return {**live, "good": good, "basis": "live" if n >= GOOD_LIVE_TRADES else "baseline"}
 
 

@@ -30,6 +30,12 @@ ya VPN par use karein; internet par kholne ke liye aage HTTPS lagana zaroori hai
 **"Achha" channel:** win rate 60%+ aur profit factor 1.1+. Pehle 20 trades tak `channels.json` ka purana record chalta hai
 (kam se kam 100 trades ka), uske baad sirf humara naapa hua.
 
+Jis channel me `"warning"` likha ho wo kabhi "achha" nahi mana jata (jaise paise double karne wale offer).
+
+## Bina install wala version
+`claude-page/index.html` claude.ai par private page ki tarah chalta hai aur viewer ke "Parallel Search" connector se data leta hai.
+Wo sirf khule rehne par naapta hai; 24x5 tracking ke liye `server.py` hi sahi hai.
+
 ## Channel jodna
 `channels.json` me line add karein aur server restart karein. Channel **public** hona chahiye (`https://t.me/s/<username>` khulna chahiye).
 VIP/private channels nahi padhe ja sakte.
