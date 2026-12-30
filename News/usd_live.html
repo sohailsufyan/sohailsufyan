@@ -108,17 +108,19 @@ const status=()=>{for(const n in EMPTY)if(jobs[n].err&&!jobs[n].ok)for(const i o
  $('msg').textContent=[...bad].filter(n=>NAMES[n]).map(n=>NAMES[n]+' update nahi hua: '+(WHY[jobs[n].err]||'source se jawab nahi aaya')+(jobs[n].ok?'. Neeche '+hm(jobs[n].ok)+' ka data hai':'')+'.').join(' ')};
 
 // ---- prices
-const Y='https://query1.finance.yahoo.com/v8/finance/chart/',SY=[['DXY','DX-Y.NYB','Dollar Index'],['GOLD','GC=F','Gold futures'],['BTC','BTC-USD','Bitcoin']];
+const Y='https://query1.finance.yahoo.com/v8/finance/chart/',SY=[['DXY','DX-Y.NYB','Dollar Index'],['GOLD','GC=F','Gold futures'],['BTC','BTC-USD','Bitcoin']],BK=['GOLD','XAUT-USD','Digital gold (XAUT token)'];// BK: used when Yahoo has no futures bars
 const series=txt=>{const r=JSON.parse(txt).chart.result[0],q=r.indicators.quote[0].close,b=r.timestamp.map((t,i)=>[t*1e3,q[i]]).filter(x=>x[1]!=null);
  const [lt,last]=b.at(-1),ch=ms=>{const o=b.filter(x=>x[0]<=lt-ms).at(-1);return o?(last/o[1]-1)*100:null};return{b,lt,last,h1:ch(HR),h24:ch(24*HR)}};
 job('price',6e4,async()=>{const t=await grab(SY.map(s=>Y+s[1]+'?interval=5m&range=5d'));let ok=0;
- SY.forEach((s,i)=>{try{ps[s[0]]=series(t[i]);ok++}catch{}});if(ok)drawPrice();if(ok<SY.length)throw Error('partial')});
+ let goldUp=false;SY.forEach((s,i)=>{try{ps[s[0]]=series(t[i]);ok++;if(s[0]==='GOLD')goldUp=true}catch{}});
+ if(!goldUp)try{ps.GOLD={...series((await grab([Y+BK[1]+'?interval=5m&range=5d']))[0]),alt:BK};ok++}catch{}
+ if(ok)drawPrice();if(ok<SY.length)throw Error('partial')});
 const drawPrice=()=>{const d=ps.DXY;if(d){
   const shut=Date.now()-d.lt>HR,a=d.h1,b=d.h24,now=a!=null&&Math.abs(a)>=.1,v=now?a:b,s=v==null?'':now||Math.abs(v)>=.2?(v>0?'strong':'weak'):'flat';
   $('verdict').textContent=shut?'Market band hai: USD '+(s||'data kam')+' par band hua':s?(now?'USD abhi '+s+' hai':'USD 24 ghante me '+s+' hai'):'USD: data kam hai';
   $('hero').className='band '+(s==='strong'||s==='weak'?s:'');
   $('why').textContent='Dollar Index 1 ghante me '+pct(a)+', 24 ghante me '+pct(b)+'.'+(shut?' Aakhri price '+dt(d.lt)+' ka hai.':'')}
- $('figs').replaceChildren(...SY.filter(s=>ps[s[0]]).map(s=>{const p=ps[s[0]];return el('div','fig '+s[0],el('p','dim',s[2]+(Date.now()-p.lt>HR?' (band, '+dt(p.lt)+')':'')),el('p','big',num(p.last)),el('small','',el('span','','1 ghanta '+pct(p.h1)),' · ',el('span','','24 ghante '+pct(p.h24))),el('div','',link('Yahoo par check karo','https://finance.yahoo.com/quote/'+encodeURIComponent(s[1])+'/')))}));draw()};
+ $('figs').replaceChildren(...SY.filter(s=>ps[s[0]]).map(s0=>{const p=ps[s0[0]],s=p.alt||s0;return el('div','fig '+s[0],el('p','dim',s[2]+(Date.now()-p.lt>HR?' (band, '+dt(p.lt)+')':'')),el('p','big',num(p.last)),el('small','',el('span','','1 ghanta '+pct(p.h1)),' · ',el('span','','24 ghante '+pct(p.h24))),p.alt?el('p','dim','Futures ka data band hai, isliye backup'):'',el('div','',link('Yahoo par check karo','https://finance.yahoo.com/quote/'+encodeURIComponent(s[1])+'/')))}));draw()};
 const draw=()=>{const d=ps.DXY,s=$('chart');if(!d||!s.clientWidth)return;const w=s.clientWidth,h=s.clientHeight,b=d.b.filter(x=>x[0]>=d.lt-24*HR),v=b.map(x=>x[1]),lo=Math.min(...v),hi=Math.max(...v),R=54;
  const X=t=>(t-b[0][0])/(d.lt-b[0][0]||1)*(w-R),Yy=p=>h-30-(p-lo)/(hi-lo||1)*(h-50);
  const mk=(n,a,t)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',n);for(const k in a)e.setAttribute(k,a[k]);if(t)e.textContent=t;return e};

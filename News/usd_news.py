@@ -26,18 +26,48 @@ def ist(t):
     return t.astimezone(IST).strftime("%d %b %H:%M")
 
 
-def price(name, symbol):
+def load(symbol):
     r = json.loads(get(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=5m&range=2d"))["chart"]["result"][0]
-    bars = [(t, c) for t, c in zip(r["timestamp"], r["indicators"]["quote"][0]["close"]) if c]
+    bars = [(t, c) for t, c in zip(r.get("timestamp") or [], r["indicators"]["quote"][0].get("close") or []) if c]
+    if not bars:
+        raise RuntimeError("no price bars from Yahoo")
+    return bars
+
+
+def change(bars, sec):
+    last_t, last = bars[-1]
+    old = [c for t, c in bars if t <= last_t - sec]
+    return f"{(last / old[-1] - 1) * 100:+.2f}%" if old else "n/a"
+
+
+def price(name, symbol):
+    bars = load(symbol)
     last_t, last = bars[-1]
     age = NOW.timestamp() - last_t
     if age > 3600:
         print(f"{name}: {last:.2f} (market closed, last {ist(datetime.fromtimestamp(last_t, timezone.utc))} IST)")
         return
-    def change(sec):
-        old = [c for t, c in bars if t <= last_t - sec]
-        return f"{(last / old[-1] - 1) * 100:+.2f}%" if old else "n/a"
-    print(f"{name}: {last:.2f}  1h {change(3600)}  24h {change(86400)}")
+    print(f"{name}: {last:.2f}  1h {change(bars, 3600)}  24h {change(bars, 86400)}")
+
+
+def gold():
+    """Futures first. If Yahoo has no futures bars: Swissquote spot, with the move of the XAUT gold token."""
+    try:
+        return price("GOLD futures", "GC=F")
+    except Exception as e:
+        print(f"(futures source down: {e}; backup used)")
+    q = json.loads(get("https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD"))[0]
+    p, t = q["spreadProfilePrices"][0], q["ts"] / 1000
+    spot = (p["bid"] + p["ask"]) / 2
+    if NOW.timestamp() - t > 3600:
+        print(f"GOLD spot: {spot:.2f} (market closed, last {ist(datetime.fromtimestamp(t, timezone.utc))} IST)")
+        return
+    try:
+        bars = load("XAUT-USD")
+        move = f"1h {change(bars, 3600)}  24h {change(bars, 86400)} (approx, from XAUT gold token)"
+    except Exception as e:
+        move = f"1h n/a  24h n/a ({e})"
+    print(f"GOLD spot: {spot:.2f}  {move}")
 
 
 def calendar():
@@ -96,7 +126,7 @@ if __name__ == "__main__":
     h = ap.parse_args().hours
     print(f"now {ist(NOW)} IST, news window {h} h")
     section("LIVE PRICE dollar index", price, "DXY", "DX-Y.NYB")
-    section("LIVE PRICE gold futures", price, "GOLD", "GC=F")
+    section("LIVE PRICE gold", gold)
     section("LIVE PRICE bitcoin", price, "BTC", "BTC-USD")
     section("USD HIGH IMPACT CALENDAR", calendar)
     section("TRUMP POSTS", feed, "https://www.trumpstruth.org/feed", h)
