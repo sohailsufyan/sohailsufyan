@@ -55,7 +55,7 @@
 //| Tests, including the years it lost: PureSwingEA_Guide.md         |
 //+------------------------------------------------------------------+
 #property copyright "PureSwingEA"
-#property version   "1.01"
+#property version   "1.02"
 #property description "Swing trades: D1/H4 bias, M15 entries at SMC / ICT / CRT zones, DCA and pyramid in one trade. Test on demo first."
 
 #include <Trade/Trade.mqh>
@@ -131,6 +131,7 @@ datetime g_lastTry=0;
 datetime g_lastClose=0;
 datetime g_lastModify=0;     // last failed SL change
 datetime g_lastDraw=0;
+datetime g_lastMark=0;       // candle of the last balance check
 int      g_bias=0;           // 1 BUY only, -1 SELL only, 0 no trade
 string   g_biasText="";
 double   g_h1Range=0.0;      // average H1 candle
@@ -201,12 +202,15 @@ int OnInit()
    g_gvRisk=id+"_risk";
    g_gvTrail=id+"_trail";
    g_gvUsed=id+"_used";
+   if(MQLInfoInteger(MQL_TESTER))     // every test starts without notes of an earlier one
+      GlobalVariablesDeleteAll(id+"_");
 
    g_lastBar=0;
    g_lastTry=0;
    g_lastClose=0;
    g_lastModify=0;
    g_lastDraw=0;
+   g_lastMark=0;
    g_bias=0;
    g_wait=false;
    g_add=false;
@@ -242,7 +246,11 @@ void OnTick()
    bool     newBar=(bar!=0 && bar!=g_lastBar);
    if(newBar)
      {
-      UpdateEquityMarks();
+      if(bar!=g_lastMark)             // once per candle, also while the history is loading
+        {
+         g_lastMark=bar;
+         UpdateEquityMarks();
+        }
       if(Analyse(bar))
          g_lastBar=bar;
      }
@@ -312,6 +320,13 @@ double NewCashFlow()
    return(sum);
   }
 //+------------------------------------------------------------------+
+void ApplyCashFlow()
+  {
+   double flow=NewCashFlow();
+   if(flow!=0.0 && GlobalVariableCheck(g_gvPeak))
+      GlobalVariableSet(g_gvPeak,GlobalVariableGet(g_gvPeak)+flow);
+  }
+//+------------------------------------------------------------------+
 //| Highest balance since the EA was attached, kept on restart. The  |
 //| broker's credit is part of the equity, so it is counted here too |
 //+------------------------------------------------------------------+
@@ -320,9 +335,7 @@ void UpdateEquityMarks()
    double bal=AccountInfoDouble(ACCOUNT_BALANCE)+AccountInfoDouble(ACCOUNT_CREDIT);
    if(bal<=0.0)
       return;
-   double flow=NewCashFlow();
-   if(flow!=0.0 && GlobalVariableCheck(g_gvPeak))
-      GlobalVariableSet(g_gvPeak,GlobalVariableGet(g_gvPeak)+flow);
+   ApplyCashFlow();
    // the lower of two checks: a deposit can be in the balance before it is in the history,
    // and must not be counted twice
    double seen=(GlobalVariableCheck(g_gvPeak) ? MathMin(bal,g_balSeen) : bal);
@@ -353,7 +366,7 @@ void CheckDrawdown()
      {
       if(Drawdown()<InpMaxDDPct)
         { g_ddSince=0; return; }
-      UpdateEquityMarks();                   // was it a withdrawal?
+      ApplyCashFlow();                       // was it a withdrawal?
       if(Drawdown()<InpMaxDDPct)
         { g_ddSince=0; return; }
       if(g_ddSince==0)
@@ -367,7 +380,7 @@ void CheckDrawdown()
    g_add=false;
    g_left=0;
    g_exitWhy="max drawdown";
-   string text=StringFormat("STOPPED: max drawdown %.1f%% reached. Attach the EA again to go on",InpMaxDDPct);
+   string text=StringFormat("STOPPED: max drawdown %.1f%% reached. To go on, remove the EA from the chart and attach it again",InpMaxDDPct);
    if(g_status!=text)
      {
       g_status=text;
@@ -1098,7 +1111,8 @@ int SendLegs(const int dir,const int count,const double sl,const double price,co
       uint rc=trade.ResultRetcode();
       if(!ok || (rc!=TRADE_RETCODE_DONE && rc!=TRADE_RETCODE_DONE_PARTIAL && rc!=TRADE_RETCODE_PLACED))
         {
-         PrintFormat("Order failed: %u %s",rc,trade.ResultRetcodeDescription());   // the rest is retried after 10 seconds
+         g_status=StringFormat("Order failed: %u %s",rc,trade.ResultRetcodeDescription());   // the rest is retried after 10 seconds
+         Print(g_status);
          break;
         }
       sent++;
@@ -1311,7 +1325,7 @@ void DrawPanel()
    PanelLine(1,g_biasText);
    if(g_legs>0)
      {
-      PanelLine(2,(g_dir>0 ? string("BUY ") : string("SELL "))+StringFormat("entry %d of %d, %d legs, %.2f lots, average %s",Entries(),InpMaxEntry,g_legs,g_lots,DoubleToString(g_avg,_Digits)));
+      PanelLine(2,(g_dir>0 ? string("BUY ") : string("SELL "))+StringFormat("entry %d of %d, %d legs, %g lots, average %s",Entries(),InpMaxEntry,g_legs,NormalizeDouble(g_lots,8),DoubleToString(g_avg,_Digits)));
       PanelLine(3,StringFormat("SL %s, loss there %.2f, profit now %.2f",DoubleToString(g_sl,_Digits),LossAtSL(),g_profit));
      }
    else
