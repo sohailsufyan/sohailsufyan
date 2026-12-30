@@ -1,0 +1,12 @@
+{
+  "_help": "username = t.me/<username>. baseline = kisi aur site ka naapa hua record, humara nahi. Naya channel jodne ke liye ek line add karke server restart karein.",
+  "channels": [
+    {"username": "REXTradingSignal", "name": "REX Trading Signal", "baseline": {"win_rate": 61.4, "pf": 1.92, "trades": 267, "source": "TTMT, 30 Dec 2026"}},
+    {"username": "goldtradersunny", "name": "Gold Trader Sunny", "baseline": {"win_rate": 70.6, "pf": 1.22, "trades": 374, "source": "TTMT, 30 Dec 2026"}},
+    {"username": "TurboVIPRoom", "name": "Turbo VIP Room", "baseline": {"win_rate": 64.6, "pf": 1.66, "trades": 195, "source": "TTMT, 30 Dec 2026"}},
+    {"username": "DEN_GOLD_MASTER", "name": "DEN GOLD MASTER", "baseline": {"win_rate": 67.8, "pf": 1.13, "trades": 146, "source": "TTMT, 30 Dec 2026"}},
+    {"username": "GiltStone_Traders_FreeChannel", "name": "GiltStone Traders (Free)", "baseline": {"win_rate": 62.1, "pf": 0.90, "trades": 491, "source": "TTMT, 30 Dec 2026"}},
+    {"username": "unitedkings1", "name": "United Kings", "baseline": {"win_rate": 69, "pf": 1.02, "trades": 13, "source": "Pipstrust, 30 Dec 2026"}},
+    {"username": "tfxc_free", "name": "TFXC Signals", "baseline": {"win_rate": 54, "pf": 1.54, "trades": 13, "source": "Pipstrust, 30 Dec 2026"}}
+  ]
+}
