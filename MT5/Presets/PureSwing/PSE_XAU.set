@@ -1,0 +1,10 @@
+; PureSwingEA v1.00 - XAUUSD, D1/H4 bias, M15 entry (any chart timeframe)
+; 0 = automatic: SL behind the swing, no TP, breakeven at 1 x SL, trail after breakeven
+InpLots=0.01
+InpLegs=1
+InpMaxEntry=4
+InpSL=0.0
+InpTP=0.0
+InpBreakeven=0.0
+InpTrailStart=0.0
+InpMaxDDPct=20.0

@@ -53,6 +53,38 @@ Hard stop 15% vs 65%: identical result – the hard stop never triggered in thes
 
 Rejected: Fib 0.5 pullback limit entry. Good on the first 60% (gold PF 1.27), losing on the unseen 40% (gold PF 0.80, BTC 0.87).
 
+# PureSwingEA v1.00 (TradingView Deep Backtesting, virtual trades in Pine)
+
+M15 candles, 1 Jan 2018 to 24 Dec 2026, split at 1 Jul 2022. OANDA:XAUUSD, BITSTAMP:BTCUSD. Cost 0.01% (gold) and 0.03% (BTC) of the price per round trip, no swap. Profit and drawdown (closed trades) in % of the price of one order, not of an account. Entries are filled at the touch of the limit price, adds at the close of the candle. Inside a candle the SL is checked first.
+
+| | Trades | Win | PF | Profit | Max DD | Entries per trade |
+|---|---|---|---|---|---|---|
+| Gold, old half | 181 | 33% | 1.29 | 19% | 14% | 1.4 |
+| Gold, new half | 184 | 35% | 1.37 | 28% | 11% | 1.4 |
+| BTC, old half | 243 | 35% | 1.52 | 215% | 78% | 1.4 |
+| BTC, new half | 289 | 23% | 1.50 | 126% | 40% | 1.4 |
+
+- t of the mean trade in units of the first SL: 1.74 on both symbols, so the edge is **not** proven. About 65 variants were looked at before this one.
+- Longest losing streak 10 (gold) and 23 (BTC). Worst trade -5.9% and -57.2% of the price of one order (several entries).
+- Trades with 1 / 2 / 3 / 4 entries: gold 258 / 71 / 21 / 15, BTC 396 / 86 / 31 / 19.
+- BUY only: gold 2.10 / 1.77, BTC 1.90 / 1.23. SELL only: gold **0.56 / 0.75**, BTC 1.18 / 2.08.
+
+| PF old / new | Gold | BTC |
+|---|---|---|
+| Max 1 entry | 1.29 / 1.71 | 1.27 / 1.18 |
+| Max 2 entries | 1.25 / 1.45 | 1.32 / 1.42 |
+| Max 8 entries | 1.39 / 1.35 | 1.64 / 1.54 |
+| SL 0.5% / 1% of the price | 1.53 / 1.09, 1.19 / 1.04 | 1.16 / 1.64, 1.37 / 1.54 |
+| SL 1.5% / 2% | 1.33 / 1.31, 1.33 / 1.25 | 1.37 / 1.33, 1.20 / 1.30 |
+| SL 3% / 5% | 1.11 / 1.34, 1.15 / 1.84 | 1.19 / 1.09, 1.67 / 1.14 |
+| Breakeven at 0.5 / 1.5 / 2 x SL | 1.37 / 1.33, 1.19 / 1.21, 1.32 / 1.02 | 1.33 / 1.49, 1.71 / 1.47, 1.64 / 1.37 |
+| TP 3 / 5 x SL | 1.10 / 1.30, 1.29 / 1.36 | 1.26 / 1.11, 1.34 / 1.27 |
+| Trail from 2 x SL | 1.32 / 1.25 | 1.46 / 1.45 |
+
+Without the D1 HH + HL rule (D1 and H4 break only, entry at once): gold 0.85 / 1.55, BTC 1.40 / 1.17.
+
+**Code check:** the MQL5 file runs in a C++ mock of MT5, not in MetaEditor or the Strategy Tester. Against a separate Python version of the same rules, on M15 candles made from two years of real H1 candles, 262 of 271 first entries were the same, all with the same setup name. The rest are SL and entry inside one candle, or a value right at a limit.
+
 # SmartSwingTrendEA v1.00 (mock of MT5 in C++, not the MT5 Strategy Tester)
 
 Successor of SwingZonePullbackEA v2.09. Same data and costs as the v2.09 table below, max drawdown off.
