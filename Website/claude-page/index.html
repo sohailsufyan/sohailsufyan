@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="hi-Latn">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live signal board</title>
+<meta name="claude:search" content="A live board of gold and forex trade signals from public Telegram channels with a good past win rate. It reads new posts and the spot price through the viewer's connector, marks each signal as waiting, running, win or loss, and keeps a measured win rate. Sky blue header with the gold price, signal cards, channel table and history. Text is in Hinglish.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Outfit:wght@600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0b1726);--ink:light-dark(#10223a,#e8f1f8);--dim:light-dark(#4b5d73,#a3b6c9);--line:light-dark(#d5e0e9,#26384c);--band:light-dark(#4fb3e8,#123a57);--card:light-dark(#eef7fc,#122337);--hot:light-dark(#b84f00,#ff9a4d);--up:light-dark(#0a6b45,#5fd3a0);--down:light-dark(#b3261e,#ff9b92)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+header{background:var(--band)}
+header>div,main{max-width:1100px;margin:auto;padding:24px 16px}
+h1,h2,.price{font-family:Outfit,system-ui,sans-serif;font-weight:600;line-height:1.1;margin:0}
+h1{font-size:24px}h2{font-size:24px;margin:32px 0 12px}
+.price{font-size:clamp(44px,12vw,72px);font-variant-numeric:tabular-nums;margin:10px 0 4px}
+p{margin:0 0 8px;max-width:68ch}
+button{font:inherit;font-weight:600;min-height:44px;padding:8px 16px;border:2px solid var(--ink);border-radius:8px;background:transparent;color:inherit;cursor:pointer;margin:10px 8px 0 0}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,310px),1fr));gap:14px}
+.card{background:var(--card);border-radius:12px;padding:16px}
+.top{display:flex;justify-content:space-between;gap:12px;font:600 20px/1.2 Outfit,system-ui,sans-serif}
+dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0 8px;font-variant-numeric:tabular-nums}
+dt,.dim{color:var(--dim);font-size:14px}dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+.up{color:var(--up)}.down{color:var(--down)}.hot{color:var(--hot);font-weight:600}
+summary{cursor:pointer;min-height:44px;padding-top:10px}pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;font:14px/1.5 inherit;font-family:inherit}
+.row{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) auto;gap:4px 14px;padding:12px 0;border-bottom:1px solid var(--line);align-items:center}
+.row b{font-weight:600}.bar{height:12px;border-radius:6px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%;background:var(--ink)}
+.row .wide{grid-column:1/-1}
+.empty{background:var(--card);border-radius:12px;padding:20px}
+a{color:inherit}footer{color:var(--dim);font-size:14px;margin-top:32px}
+</style>
+</head>
+<body>
+<header><div>
+<h1>Live signal board</h1>
+<div class="price" id="price">Gold …</div>
+<p id="status" role="status">Connect ho raha hai…</p>
+<button id="start" hidden>Dobara connect karein</button><button id="bell" aria-pressed="false">Naye signal par awaaz</button>
+</div></header>
+<main>
+<h2 style="margin-top:0">Abhi live</h2><div class="grid" id="live"></div>
+<h2>Channels aur win rate</h2><div id="ch"></div>
+<h2>Purane signals</h2><div id="old"></div>
+<footer>
+<p>Win ka matlab: SL se pehle TP1 laga, poora trade TP1 par band, spread shamil. 1R = SL tak ka risk. Post 4 minute se purani ho to use live nahi maana jata aur win rate me nahi gina jata.</p>
+<p>Ye page tabhi naapta hai jab khula ho. Beech me 5 minute se zyada band raha to us trade ka result "pakka nahi" likha jata hai. Ye jaankari hai, trade ki salah nahi.</p>
+<p>Turbo VIP Room ko 30 Dec 2026 ko hataya gaya: usne "$200 lagao, 24 ghante me $1,950 pao" jaisa offer post kiya, jo scam ka aam tareeka hai.</p>
+</footer>
+</main>
+<script>
+{
+// ENGINE START
+const CHANNELS=[
+ {u:"REXTradingSignal",name:"REX Trading Signal",wr:61.4,pf:1.92,n:267},
+ {u:"goldtradersunny",name:"Gold Trader Sunny",wr:70.6,pf:1.22,n:374},
+ {u:"DEN_GOLD_MASTER",name:"DEN GOLD MASTER",wr:67.8,pf:1.13,n:146}];
+const LATE=240,GAP=300,EXPIRY=86400,MAXHOLD=5*86400,REPOST=4*3600,STALE=120,LIVE=["pending","open"];
+const CCY="EUR|GBP|USD|JPY|CHF|CAD|AUD|NZD",NUM="\\d+(?:\\.\\d+)?",SEP="[\\s:@=._\\-–—>|()\\[\\]]*";
+const TP_RE=new RegExp(`\\b(?:TAKE\\s*PROFITS?|TARGETS?|TP)(?:\\s*[1-9]\\d?(?!\\d|\\.\\d))?${SEP}(${NUM}(?:\\s*[-–/,|]\\s*${NUM})*)(?!\\s*PIPS)`,"g");
+const SL_RE=new RegExp(`\\b(?:STOP\\s*LOSS|STOPLOSS|SL|(?<!BUY )(?<!SELL )STOP(?=\\s*:))${SEP}(${NUM})(?!\\s*PIPS)`);
+const DONE_RE=new RegExp(`(?:TP\\s*\\d?|SL|TARGET\\s*\\d?|SIGNAL)[^\\n]{0,20}\\b(?:HIT|SMASHED|DONE|REACHED|SUCCESS\\w*|CLOSED)\\b|TP\\s*\\d?[\\s:@]*${NUM}[^\\n]{0,12}✅`);
+const SCAM_RE=/\binvest\s*\$?\d+[^\n]{0,40}\b(?:earn|get|receive|profit)|\$[\d,]+[^\n]{0,30}within\s*\d+\s*(?:hrs?|hours)|payment methods?/i;
+const findSymbol=t=>{if(/XAU|\bGOLD\b/.test(t))return"XAU/USD";if(/XAG|\bSILVER\b/.test(t))return"XAG/USD";if(/\bBTC|\bBITCOIN\b/.test(t))return"BTC/USD";
+  const m=t.match(new RegExp(`\\b(${CCY})\\s*/?\\s*(${CCY})\\b`));return m&&m[1]!==m[2]?m[1]+"/"+m[2]:null};
+function parseSignal(text){
+  const t=text.normalize("NFKC").toUpperCase().replace(/(?<=\d),(?=\d{3}(?:\D|$))/g,"");
+  if(DONE_RE.test(t))return null;
+  const symbol=findSymbol(t),side=t.match(/\b(BUY|SELL|LONG|SHORT)\b/),sl=t.match(SL_RE),tp=[...t.matchAll(TP_RE)];
+  if(!symbol||!side||!sl||!tp.length)return null;
+  const buy=side[1]==="BUY"||side[1]==="LONG",s=+sl[1],sign=buy?1:-1;if(!(s>0))return null;
+  const near=(v,p)=>Math.abs(v-s)/s<=p,head=t.slice(0,Math.min(sl.index,tp[0].index));
+  let entry=[];
+  for(const m of head.matchAll(new RegExp(`(?<![\\d.])(${NUM})(?:\\s*[-–/]\\s*(${NUM}))?(?![\\d.]*\\s*PIPS)`,"g"))){
+    if(!near(+m[1],.05))continue;
+    entry=[+m[1]];
+    if(m[2]){let b=m[2];if(b.length<m[1].length&&!(m[1]+b).includes("."))b=m[1].slice(0,m[1].length-b.length)+b;if(near(+b,.05))entry.push(+b)}
+    break}
+  if(entry.length&&((buy?Math.min(...entry):Math.max(...entry))-s)*sign<=0)return null;
+  const far=entry.length?(buy?Math.max(...entry):Math.min(...entry)):s;
+  const tps=[...new Set(tp.flatMap(m=>m[1].match(new RegExp(NUM,"g")).map(Number)))].filter(v=>near(v,.2)&&(v-far)*sign>0).sort((a,b)=>(a-b)*sign);
+  if(!tps.length)return null;
+  const kind=/\b(BUY|SELL)\s*STOP\b(?!\s*LOSS)/.test(t)?"stop":!entry.length||/\b(NOW|MARKET|INSTANT)\b/.test(t)?"market":"limit";
+  return{symbol,side:buy?"BUY":"SELL",entry:entry.sort((a,b)=>a-b),sl:s,tps,kind}}
+
+// Connector page ko markdown me deta hai: har post "[HH:MM](https://t.me/channel/id)" par khatam hoti hai.
+function parsePage(md,ch){
+  const out=[],end=new RegExp(`(?:[\\d.]+[KM]? views\\s*)?(?:edited\\s*)?\\[(\\d\\d:\\d\\d)\\]\\(https://t\\.me/${ch}/(\\d+)\\)`,"gi");
+  let from=0;
+  for(const m of md.matchAll(end)){
+    let b=md.slice(from,m.index);from=m.index+m[0].length;
+    b=b.replace(/\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(https?:\/\/[^)\s]*\)/g,"");     // naam, reply-quote, media links
+    if(/\]\(https?:\/\/t\.me\/[^)]*\/\d+/.test(b))continue;                       // quote saaf na hate to post chhodo
+    b=b.replace(/Please open Telegram to view this post/g,"").trimEnd()
+       .replace(/(?:(?:^|\s)(?:\d+ )?_\*\*[^*\n]{1,12}\*\*_ [\d.]+K?)+$/,"")        // reactions
+       .replace(/\\([^\w\s])/g,"$1").replace(/\*\*|__/g,"").replace(/(^|[^A-Za-z0-9])_+|_+(?=[^A-Za-z0-9]|$)/g,"$1").replace(/[ \t]+\n/g,"\n").replace(/\n{3,}/g,"\n\n").trim();
+    out.push({id:+m[2],hm:m[1],text:b})}
+  return out}
+// "HH:MM" (UTC) ko sabse nazdeeki beete waqt me badlo. Sirf tab sahi jab pata ho ki post abhi aayi hai.
+function recentTs(hm,now){const[h,m]=hm.split(":").map(Number),d=new Date(now*1000);let t=Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate(),h,m)/1000;return t>now+90?t-86400:t}
+function embedTs(md,now){
+  const m=[...md.matchAll(/\[([A-Z][a-z]{2}) (\d{1,2})(?:, (\d{4}))? at (\d\d):(\d\d)\]/g)].pop();if(!m)return null;
+  const mon="JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(m[1])/3;if(mon<0)return null;
+  const y=new Date(now*1000).getUTCFullYear(),at=y=>Date.UTC(y,mon,+m[2],+m[4],+m[5])/1000;
+  return m[3]?at(+m[3]):at(y)>now+86400?at(y-1):at(y)}
+function parseQuote(txt){
+  const j=JSON.parse(txt.slice(txt.indexOf("["),txt.lastIndexOf("]")+1).replace(/\\([_\[\]])/g,"$1"));
+  const q=j.reduce((a,b)=>b.ts>a.ts?b:a),p=q.spreadProfilePrices.reduce((a,b)=>b.ask-b.bid<a.ask-a.bid?b:a);
+  if(!(p.bid>0&&p.ask>=p.bid))throw Error("quote");return{bid:p.bid,ask:p.ask,ts:q.ts/1000}}
+
+function finish(s,status,now,price){s.status=status;s.close_ts=now;s.close=price;s.r=price==null?null:Math.round((price-s.fill)*(s.side==="BUY"?1:-1)/Math.abs(s.fill-s.sl)*100)/100}
+function step(s,bid,ask,now){
+  const sign=s.side==="BUY"?1:-1,inp=sign>0?ask:bid,out=sign>0?bid:ask,tp=s.tps[0];
+  if(now-s.last_tick>GAP)return finish(s,"unsure",now,null);
+  s.last_tick=now;
+  if(s.status==="pending"){
+    if((out-tp)*sign>=0)return finish(s,"missed",now,null);
+    if((inp-s.sl)*sign<=0)return finish(s,"invalid",now,null);
+    if(now-s.seen>EXPIRY)return finish(s,"expired",now,null);
+    let ok=true;
+    if(s.entry.length){const w=sign>0?Math.max(...s.entry):Math.min(...s.entry),slack=s.kind==="market"?Math.abs(w-s.sl)*.25:0;
+      ok=s.kind==="stop"?(inp-w)*sign>=0:(inp-w)*sign<=slack}
+    if(ok){s.status="open";s.fill=inp;s.fill_ts=now}}
+  if(s.status==="open"){
+    s.r=Math.round((out-s.fill)*sign/Math.abs(s.fill-s.sl)*100)/100;
+    if((out-s.sl)*sign<=0)finish(s,"loss",now,out);
+    else if((out-tp)*sign>=0)finish(s,"win",now,tp);
+    else if(now-s.fill_ts>MAXHOLD)finish(s,s.r>0?"win":"loss",now,out)}}
+function stats(u,sigs){
+  const d=sigs.filter(s=>s.ch===u&&(s.status==="win"||s.status==="loss")),w=d.filter(s=>s.status==="win").length;
+  const gain=d.reduce((a,s)=>a+Math.max(0,s.r),0),lost=-d.reduce((a,s)=>a+Math.min(0,s.r),0);
+  return{n:d.length,w,wr:d.length?Math.round(1000*w/d.length)/10:null,r:Math.round((gain-lost)*100)/100,bad:d.length>=20&&(w/d.length<.6||gain<1.1*lost)}}
+const isRepost=(ch,sig,ts,sigs)=>sigs.some(s=>s.ch===ch&&Math.abs(ts-s.ts)<REPOST&&["symbol","side","entry","sl"].every(k=>JSON.stringify(s[k])===JSON.stringify(sig[k])));
+// ENGINE END
+
+const SERVER="Parallel Search",POSTS=45,PRICE=15,$=i=>document.getElementById(i),now=()=>Date.now()/1000;
+const el=(tag,cls,...kids)=>{const e=document.createElement(tag);if(cls)e.className=cls;e.append(...kids.filter(k=>k!=null));return e};
+const sigs=new Map(),health={},quotes={},session=crypto.randomUUID();
+let mcp=null,db=null,fail="",bell=false,audio=null,running=false;
+const WORD={pending:"Entry ka intezaar",open:"Trade chalu",win:"Win",loss:"Loss",late:"Aapke aane se pehle ka",missed:"Entry se pehle TP",invalid:"Entry se pehle SL",expired:"Entry nahi mili",unsure:"Pakka nahi (price nahi dekha)"};
+const ERR={needs_reauth:"Parallel Search connector ko claude.ai Settings, Connectors me dobara connect karein.",server_not_connected:"Parallel Search connector connected nahi hai. claude.ai Settings, Connectors me jodein.",selection_required:"Do Parallel Search connector hain, ek chunein.",not_in_manifest:"Is page ko Parallel Search ki ijazat nahi mili.",blocked_by_policy:"Parallel Search aapke account me band hai.",approval_required:"Parallel Search ko Allow karna zaroori hai.",rate_limited:"Limit lag gayi, thodi der me phir koshish hogi."};
+const HARD=["needs_reauth","server_not_connected","selection_required","not_in_manifest","blocked_by_policy","approval_required","not_granted","capability_disabled"];
+const num=(v,s)=>v==null?"–":v.toFixed(/XAU|XAG|BTC/.test(s)?2:/JPY/.test(s)?3:5);
+const ago=t=>{const s=Math.max(0,now()-t);return s<60?"abhi abhi":s<3600?Math.floor(s/60)+" min pehle":s<86400?Math.floor(s/3600)+" ghante pehle":Math.floor(s/86400)+" din pehle"};
+const chName=u=>(CHANNELS.find(c=>c.u===u)||{name:u}).name;
+const link=(href,t)=>{const a=el("a","",t);a.href=href;a.target="_blank";a.rel="noopener noreferrer";return a};
+const rr=r=>el("span",r>=0?"up":"down",(r>0?"+":"")+r.toFixed(2)+"R");
+const entry=s=>s.entry.length?s.entry.map(v=>num(v,s.symbol)).join(" – "):"Market";
+
+async function grab(urls){
+  const v=Date.now(),full=urls.map(u=>u+(u.includes("?")?"&":"?")+"v="+v);     // v= se purani copy nahi milti
+  const res=await mcp.callTool(SERVER,"web_fetch",{urls:full,full_content:true,session_id:session},{cache:false});
+  let p=res.payload;if(typeof p==="string")p=JSON.parse(p);
+  const got=new Map((p&&p.results||[]).map(r=>[r.url,r.full_content||""]));
+  return full.map(u=>got.get(u)||"")}
+async function save(s){s.saved=now();if(db)try{await db.doc("signals/"+s.ch+"-"+s.id).set({...s})}catch(e){}}
+function beep(){if(!audio)return;const o=audio.createOscillator(),g=audio.createGain();o.frequency.value=880;g.gain.value=.15;o.connect(g).connect(audio.destination);o.start();o.stop(audio.currentTime+.4)}
+
+function add(c,p,sig,ts){
+  const n=now();if(isRepost(c.u,sig,ts,[...sigs.values()]))return;
+  const s={ch:c.u,id:p.id,ts,seen:n,last_tick:n,text:p.text.slice(0,1200),...sig,status:n-ts>LATE?"late":"pending",edited:false,fill:null,fill_ts:null,close:null,close_ts:null,r:null};
+  sigs.set(c.u+"-"+p.id,s);save(s);if(s.status==="pending"&&bell)beep()}
+async function pollPosts(){
+  const pages=await grab(CHANNELS.map(c=>"https://t.me/s/"+c.u)),ask=[];
+  CHANNELS.forEach((c,i)=>{
+    const posts=parsePage(pages[i],c.u),h=health[c.u]||{max:0,at:0};
+    if(!posts.length){health[c.u]={...h,ok:false};return}
+    const joined=now()-h.at<180;                                                 // pichhla check abhi hua tha, to nayi id = abhi ki post
+    for(const p of posts){
+      const old=sigs.get(c.u+"-"+p.id);
+      if(old){if(!old.edited&&old.text!==p.text.slice(0,1200)){old.edited=true;save(old)}continue}
+      const sig=parseSignal(p.text);if(!sig)continue;
+      if(joined&&p.id>h.max)add(c,p,sig,recentTs(p.hm,now()));else ask.push([c,p,sig])}
+    health[c.u]={ok:true,at:now(),max:Math.max(...posts.map(p=>p.id),h.max),scam:posts.some(p=>SCAM_RE.test(p.text))}});
+  render();
+  for(let i=0;i<ask.length;i+=10){                                               // baaki posts ki asli date embed page se
+    const part=ask.slice(i,i+10),md=await grab(part.map(([c,p])=>`https://t.me/${c.u}/${p.id}?embed=1`));
+    part.map((a,k)=>[...a,embedTs(md[k],now())]).filter(a=>a[3]).sort((a,b)=>a[3]-b[3]).forEach(([c,p,sig,ts])=>add(c,p,sig,ts))}
+  render()}
+async function pollPrice(){
+  const syms=[...new Set(["XAU/USD",...[...sigs.values()].filter(s=>LIVE.includes(s.status)).map(s=>s.symbol)])];
+  const txt=await grab(syms.map(s=>"https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/"+s));
+  let bad=0;
+  syms.forEach((sym,i)=>{
+    let q;try{q=parseQuote(txt[i])}catch(e){bad++;for(const s of sigs.values())if(s.symbol===sym&&LIVE.includes(s.status)&&now()-s.last_tick>GAP){finish(s,"unsure",now(),null);save(s)}return}
+    const n=now(),fresh=n-q.ts<=STALE;quotes[sym]={...q,fresh};
+    for(const s of sigs.values())if(s.symbol===sym&&LIVE.includes(s.status)){
+      if(!fresh&&n-s.last_tick<=GAP){s.last_tick=n;continue}                      // market band
+      const was=s.status;step(s,q.bid,q.ask,n);if(s.status!==was||n-(s.saved||0)>60)save(s)}});
+  if(bad===syms.length)throw Error("price nahi mila");
+  render()}
+function loop(fn,sec){
+  let wait=sec;
+  const go=async()=>{
+    try{await fn();wait=sec;fail=""}
+    catch(e){fail=ERR[e.code]||"Data abhi nahi mila ("+(e.code||e.message)+"), phir koshish hogi.";
+      if(HARD.includes(e.code)){running=false;$("start").hidden=false}
+      wait=Math.min(300,wait*2)}
+    render();if(running)setTimeout(go,wait*1000)};
+  return go()}
+
+function card(s,open){
+  const kv=(k,v)=>el("div","",el("dt","",k),el("dd","",v)),d=el("details","",el("summary","","Asli post"),el("pre","",s.text));
+  d.dataset.id=s.ch+"-"+s.id;d.open=open.includes(d.dataset.id);
+  return el("article","card",el("div","top",el("span",s.side==="BUY"?"up":"down",s.side+" "+s.symbol.replace("/","")),s.status==="open"&&s.r!=null?rr(s.r):el("span","hot",WORD[s.status])),
+    el("div","dim",link(`https://t.me/${s.ch}/${s.id}`,chName(s.ch))," · "+ago(s.ts)+(s.edited?" · baad me edit hua":"")),
+    el("dl","",kv(s.fill?"Entry mili":"Entry",s.fill?num(s.fill,s.symbol):entry(s)),kv("SL",num(s.sl,s.symbol)),kv("TP1",num(s.tps[0],s.symbol))),
+    s.tps.length>1?el("div","dim","Aage ke TP: "+s.tps.slice(1).map(v=>num(v,s.symbol)).join(", ")):null,d)}
+function render(){
+  const all=[...sigs.values()].sort((a,b)=>b.ts-a.ts),live=all.filter(s=>LIVE.includes(s.status)),old=all.filter(s=>!LIVE.includes(s.status)).slice(0,60);
+  const open=[...document.querySelectorAll("#live details[open]")].map(d=>d.dataset.id),q=quotes["XAU/USD"];
+  $("price").textContent=q?"Gold "+q.bid.toFixed(2):"Gold …";
+  const ok=CHANNELS.filter(c=>health[c.u]&&health[c.u].ok).length,last=Math.max(0,...CHANNELS.map(c=>(health[c.u]||{}).at||0));
+  $("status").textContent=fail||(q||last?(q&&now()-q.ts<=STALE?"Live":"Price purana hai ya market band")+` · ${ok}/${CHANNELS.length} channels chalu`+(last?" · signals check: "+ago(last):""):"Connect ho raha hai…");
+  $("live").replaceChildren(...(live.length?live.map(s=>card(s,open)):[el("div","empty",el("p","",el("b","","Abhi koi live signal nahi.")),el("p","dim","Page khula rakhein. Naya signal lagbhag 1 minute ke andar yahan aa jayega."))]));
+  $("ch").replaceChildren(...CHANNELS.map(c=>{
+    const t=stats(c.u,all),h=health[c.u],bar=el("div","bar",el("i"));bar.firstChild.style.width=(t.n>=20?t.wr:c.wr)+"%";
+    return el("div","row",el("b","",link("https://t.me/"+c.u,c.name)),bar,el("b","",(t.n>=20?t.wr:c.wr)+"%"),
+      el("div","wide dim",`Pehle ka record: ${c.wr}%, profit factor ${c.pf}, ${c.n} trades (TTMT, 30 Dec 2026). Humne naapa: ${t.n?`${t.wr}% (${t.w}/${t.n}), ${t.r}R`:"abhi 0 trades"}.`),
+      h&&h.scam?el("div","wide down","Savdhaan: is channel ne paise lagwane wala offer post kiya hai."):null,
+      t.bad?el("div","wide down","Humare naap me ye channel ab achha nahi raha."):null,
+      h&&!h.ok?el("div","wide down","Is channel ke posts abhi nahi mil rahe."):null)}));
+  $("old").replaceChildren(...(old.length?old.map(s=>el("div","row",el("b",s.side==="BUY"?"up":"down",s.side+" "+s.symbol.replace("/","")),
+    el("span","",el("span",s.status==="win"?"up":s.status==="loss"?"down":"dim",WORD[s.status])),s.r==null?el("span","dim","–"):rr(s.r),
+    el("div","wide dim",link(`https://t.me/${s.ch}/${s.id}`,chName(s.ch)),` · ${new Date(s.ts*1000).toLocaleString([],{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})} · Entry ${entry(s)} · SL ${num(s.sl,s.symbol)} · TP1 ${num(s.tps[0],s.symbol)}${s.edited?" · baad me edit hua":""}`))):[el("p","dim","Abhi kuch nahi.")]))}
+
+async function start(){
+  if(running)return;$("start").hidden=true;fail="";
+  const use=n=>window.claude&&window.claude.use?window.claude.use(n).catch(()=>null):null;
+  if(!mcp)mcp=await use("mcp");
+  if(!mcp){fail="Ye page claude.ai me sign in karke kholein, tabhi live data aayega.";$("start").hidden=false;return render()}
+  if(!db){db=await use("db");
+    if(db)try{const snap=await Promise.race([db.collection("signals").orderBy("ts","desc").limit(300).get(),new Promise((_,j)=>setTimeout(()=>j(Error("db")),10000))]);
+      snap.docs.forEach(d=>{const s=d.data();if(s&&s.ch&&s.tps)sigs.set(s.ch+"-"+s.id,JSON.parse(JSON.stringify(s)))})}catch(e){}}
+  running=true;render();
+  await loop(pollPrice,PRICE);if(running)loop(pollPosts,POSTS)}                    // pehli call hi ijazat maangti hai
+$("start").onclick=start;
+$("bell").onclick=()=>{bell=!bell;$("bell").setAttribute("aria-pressed",bell);if(bell){audio=audio||new AudioContext();audio.resume();beep()}};
+render();start();
+}
+</script>
+</body>
+</html>

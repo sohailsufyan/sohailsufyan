@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="hi-Latn">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live Signal Board</title>
+<style>
+:root{--bg:#f4f3ef;--card:#fff;--ink:#1d2320;--dim:#646b66;--line:#dedcd4;--up:#0b7a4b;--down:#b3372b;--accent:#8a6400;--wash:#faf5e6}
+@media(prefers-color-scheme:dark){:root{--bg:#121513;--card:#1b1f1c;--ink:#e9ebe7;--dim:#9aa39d;--line:#2d332f;--up:#4fc48b;--down:#f0857a;--accent:#dcb355;--wash:#25231a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,"Segoe UI",sans-serif}
+main,header{max-width:1100px;margin:auto;padding:0 16px}
+header{padding-top:20px;display:flex;flex-wrap:wrap;gap:8px 24px;align-items:baseline}
+h1{font-size:22px;margin:0}h2{font-size:17px;margin:28px 0 10px}
+#price{font-size:22px;font-weight:650;font-variant-numeric:tabular-nums;margin-left:auto}
+#status{width:100%;color:var(--dim);font-size:14px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+button{font:inherit;min-height:40px;padding:6px 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{border-color:var(--accent);background:var(--wash);font-weight:600}
+button:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;min-width:0}
+.top{display:flex;justify-content:space-between;gap:10px;font-weight:650}
+.lv{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0;font-variant-numeric:tabular-nums}
+.lv span,.dim{color:var(--dim);font-size:13px}.lv b{display:block;font-weight:600;overflow-wrap:anywhere}
+.up{color:var(--up)}.down{color:var(--down)}
+.scroll{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+tr:last-child td{border-bottom:0}th{color:var(--dim);font-size:13px;font-weight:500}
+details{margin-top:8px;font-size:13px}summary{cursor:pointer;color:var(--dim)}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font:inherit}
+a{color:inherit}.empty{color:var(--dim);padding:16px;border:1px dashed var(--line);border-radius:10px}
+footer{margin:28px 0 40px;color:var(--dim);font-size:13px;max-width:75ch}
+@media(max-width:640px){thead{display:none}table,tbody,tr,td{display:block}tr{padding:10px 12px;border-bottom:1px solid var(--line)}tr:last-child{border-bottom:0}
+td{display:flex;justify-content:space-between;gap:16px;padding:2px 0;border:0;white-space:normal;text-align:right}td::before{content:attr(data-k);color:var(--dim);font-size:13px;text-align:left;flex:none}}
+</style>
+</head>
+<body>
+<header><h1>Live Signal Board</h1><div id="price">Gold …</div><div id="status" role="status">Connect ho raha hai…</div></header>
+<main>
+<div class="bar">
+ <button id="good" aria-pressed="true">Sirf achhe win rate wale</button>
+ <button id="all" aria-pressed="false">Sab channels</button>
+ <button id="bell" aria-pressed="false">Naye signal par awaaz</button>
+</div>
+<h2>Abhi live</h2><div class="grid" id="live"></div>
+<h2>Win rate</h2><div class="scroll"><table><thead><tr><th>Channel</th><th>Humne naapa</th><th>Profit factor</th><th>Total R</th><th>Pehle ka record</th><th>Haal</th></tr></thead><tbody id="ch"></tbody></table></div>
+<h2>Purane signals</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Channel</th><th>Signal</th><th>Entry</th><th>SL</th><th>TP1</th><th>Result</th><th>R</th></tr></thead><tbody id="old"></tbody></table></div>
+<footer>Win ka matlab: SL se pehle TP1 laga, poora trade TP1 par band, spread shamil. 1R = SL tak ka risk. "Achha" ka niyam: win rate 60%+ aur profit factor 1.1+. Jab tak kisi channel ke 20 trades humne khud nahi naape, tab tak "pehle ka record" dekha jata hai. Late, missed aur unfilled signals win rate me nahi ginte. Ye jaankari hai, trade ki salah nahi.</footer>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const el=(tag,cls,...kids)=>{const e=document.createElement(tag);if(cls)e.className=cls;e.append(...kids.filter(k=>k!=null));return e};
+let data=null,onlyGood=true,bell=false,seen=null,audio=null;
+const LIVE=["pending","open"];
+const WORD={pending:"Entry ka intezaar",open:"Trade chalu",win:"Win",loss:"Loss",late:"Purani post",missed:"Entry se pehle TP",invalid:"Entry se pehle SL",expired:"Entry nahi mili",unsure:"Price gap, pakka nahi"};
+const num=(v,s)=>v==null?"–":v.toFixed(/XAU|XAG|BTC/.test(s)?2:/JPY/.test(s)?3:5);
+const ago=t=>{const s=Math.max(0,data.time-t);return s<60?Math.floor(s)+" sec pehle":s<3600?Math.floor(s/60)+" min pehle":s<86400?Math.floor(s/3600)+" ghante pehle":Math.floor(s/86400)+" din pehle"};
+const rr=r=>el("span",r==null?"":r>=0?"up":"down",r==null?"–":(r>0?"+":"")+r.toFixed(2)+"R");
+const entry=s=>s.entry.length?s.entry.map(v=>num(v,s.symbol)).join(" – "):"Market";
+const link=s=>{const a=el("a","",name(s.channel));a.href="https://t.me/"+s.id;a.target="_blank";a.rel="noopener noreferrer";return a};
+const name=u=>(data.channels.find(c=>c.username===u)||{name:u}).name;
+const visible=u=>!onlyGood||data.channels.some(c=>c.username===u&&c.stats.good);
+const flags=s=>[s.edited&&"baad me edit hua",s.deleted&&"post delete ho gayi"].filter(Boolean).join(", ");
+
+function card(s){
+  const lv=(k,v)=>el("div","",el("span","",k),el("b","",v));
+  const pre=el("pre","",s.text);
+  return el("article","card",
+    el("div","top",el("span",s.side==="BUY"?"up":"down",s.side+" "+s.symbol.replace("/","")),s.status==="open"?rr(s.r):el("span","dim",WORD.pending)),
+    el("div","dim",link(s)," · "+ago(s.ts)+(flags(s)?" · "+flags(s):"")),
+    el("div","lv",lv(s.fill?"Entry mili":"Entry",s.fill?num(s.fill,s.symbol):entry(s)),lv("SL",num(s.sl,s.symbol)),lv("TP1",num(s.tps[0],s.symbol))),
+    s.tps.length>1?el("div","dim","Aage ke TP: "+s.tps.slice(1).map(v=>num(v,s.symbol)).join(", ")):null,
+    el("details","",el("summary","","Asli post"),pre));
+}
+function render(){
+  const open=[...document.querySelectorAll("#live details")].map((d,i)=>d.open?d.dataset.id:null);
+  const q=data.quotes["XAU/USD"];
+  $("price").textContent=q&&q.bid?"Gold "+q.bid.toFixed(2)+(q.fresh?"":" (purana)"):"Gold –";
+  const down=data.channels.filter(c=>c.health&&!c.health.ok).length,ok=data.channels.filter(c=>c.health&&c.health.ok).length;
+  $("status").textContent=(q&&q.fresh?"● Live":"○ Price live nahi (market band ya feed ruki)")+` · ${ok}/${data.channels.length} channels chalu`+(down?` · ${down} me dikkat`:"");
+  const sig=data.signals.filter(s=>visible(s.channel)),live=sig.filter(s=>LIVE.includes(s.status));
+  $("live").replaceChildren(...(live.length?live.map(s=>{const c=card(s),d=c.querySelector("details");d.dataset.id=s.id;d.open=open.includes(s.id);return c}):[el("div","empty","Abhi koi live signal nahi. Naya signal aate hi yahan apne aap dikhega.")]));
+  $("ch").replaceChildren(...data.channels.filter(c=>visible(c.username)).sort((a,b)=>b.stats.good-a.stats.good).map(c=>{
+    const t=c.stats,b=c.baseline,h=c.health,td=(...k)=>el("td","",...k);
+    const a=el("a","",c.name);a.href="https://t.me/"+c.username;a.target="_blank";a.rel="noopener noreferrer";
+    return el("tr","",td(a),td(t.closed?`${t.win_rate}% (${t.wins}/${t.closed})`:"Abhi 0 trades"),td(t.pf==null?"–":String(t.pf)),td(t.closed?rr(t.total_r):"–"),
+      td(b?`${b.win_rate}%, PF ${b.pf}, ${b.trades} trades (${b.source})`:"–"),td(c.warning?el("span","down","Savdhaan: "+c.warning):!h?"Check ho raha hai":h.ok?"Aakhri post "+ago(h.last_post):"Dikkat: "+h.error))}));
+  const old=sig.filter(s=>!LIVE.includes(s.status));
+  $("old").replaceChildren(...(old.length?old.map(s=>el("tr","",...[new Date(s.ts*1000).toLocaleString([], {day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}),link(s),el("span",s.side==="BUY"?"up":"down",s.side+" "+s.symbol.replace("/","")),entry(s),num(s.sl,s.symbol),num(s.tps[0],s.symbol),el("span",s.status==="win"?"up":s.status==="loss"?"down":"dim",WORD[s.status]+(flags(s)?" ("+flags(s)+")":"")),rr(s.r)].map(x=>el("td","",x)))):[el("tr","",Object.assign(el("td","dim","Abhi kuch nahi."),{colSpan:8}))]));
+  document.querySelectorAll("table").forEach(t=>{const h=[...t.tHead.rows[0].cells].map(c=>c.textContent);[...t.tBodies[0].rows].forEach(r=>{if(r.cells.length===h.length)[...r.cells].forEach((c,i)=>c.dataset.k=h[i])})});
+}
+function beep(){if(!audio)return;const o=audio.createOscillator(),g=audio.createGain();o.frequency.value=880;g.gain.value=.15;o.connect(g).connect(audio.destination);o.start();o.stop(audio.currentTime+.35)}
+async function load(){
+  try{
+    const r=await fetch("/api/state",{cache:"no-store"});if(!r.ok)throw 0;
+    data=await r.json();
+    const now=new Set(data.signals.filter(s=>LIVE.includes(s.status)&&visible(s.channel)).map(s=>s.id));
+    if(bell&&seen&&[...now].some(i=>!seen.has(i)))beep();
+    seen=now;render();
+  }catch(e){$("status").textContent="✕ OFFLINE: server se connection nahi. Neeche ka data purana hai."}
+  setTimeout(load,2000);
+}
+const mode=g=>{onlyGood=g;seen=null;$("good").setAttribute("aria-pressed",g);$("all").setAttribute("aria-pressed",!g);if(data)render()};
+$("good").onclick=()=>mode(true);$("all").onclick=()=>mode(false);
+$("bell").onclick=()=>{bell=!bell;$("bell").setAttribute("aria-pressed",bell);if(bell){audio=audio||new AudioContext();audio.resume();beep()}};
+load();
+</script>
+</body>
+</html>
