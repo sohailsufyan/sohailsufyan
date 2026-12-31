@@ -104,7 +104,7 @@ TradingView, M15 candles, 2018 se 24 Dec 2026. Gold OANDA ka, BTC Bitstamp ka. K
 - Edge statistics se pakka sabit nahi (t = 1.74, aam taur par 2 chahiye). 60 se zyada variant dekhkar yeh chune gaye, isliye asli result kamzor ho sakta hai.
 - Entry us price par bhari maani jahan pullback ka level chhua; asli me spread aur slippage se thoda farak aayega.
 - Aapke broker ki candles alag hongi, isliye trades bilkul same nahi aayengi.
-- EA MT5 ki nakal (C++ mock) me chalayi gayi hai, asli MetaEditor aur Strategy Tester me nahi.
+- v1.03 asli MetaEditor me compile hui hai: 0 errors, 0 warnings. Trades ki jaanch MT5 ki nakal (C++ mock) me hui hai, asli Strategy Tester ya live chart par nahi.
 
 ## Lagane ka tareeka
 

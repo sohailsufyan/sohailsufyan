@@ -83,7 +83,7 @@ M15 candles, 1 Jan 2018 to 24 Dec 2026, split at 1 Jul 2022. OANDA:XAUUSD, BITST
 
 Without the D1 HH + HL rule (D1 and H4 break only, entry at once): gold 0.85 / 1.55, BTC 1.40 / 1.17.
 
-**Code check:** the MQL5 file runs in a C++ mock of MT5, not in MetaEditor or the Strategy Tester. Against a separate Python version of the same rules, on M15 candles made from two years of real H1 candles, 262 of 271 first entries were the same, all with the same setup name. The rest are SL and entry inside one candle, or a value right at a limit.
+**Code check:** version 1.03 compiles in the real MetaEditor with 0 errors and 0 warnings. Its trading was run in a C++ mock of MT5, not in the Strategy Tester. Against a separate Python version of the same rules, on M15 candles made from two years of real H1 candles, 262 of 271 first entries were the same, all with the same setup name. The rest are SL and entry inside one candle, or a value right at a limit.
 
 **v1.01 to v1.03** change no trading rule. In the mock the same runs give the same trades as v1.00 (24 stress cases x 2 symbols), except where a fix is meant to act: drawdown stop with broker credit, H1/H4/D1 candles that load late, terminal start before the connection is up, a deposit while the history loads, notes of an earlier run in the Strategy Tester, an order that was filled although its answer was lost (v1.02 could send it twice). Random runs with manual changes (SL removed or moved, legs closed, other trades open, inputs changed, deposits) found no further error.
 
