@@ -454,11 +454,12 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 
 ---
 
-# PureSwingEA v1.03 (`Experts/PureSwingEA.mq5`) – D1/H4 bias, M15 entry, pure price action
+# PureSwingEA v1.04 (`Experts/PureSwingEA.mq5`) – D1/H4 bias, M15 entry, pure price action
 - D1 aur H4 ka aakhri BOS ek taraf ho aur D1 HH-HL (ya LH-LL) banaye: sirf usi taraf trade. Warna sideways = nayi trade nahi
 - 7 setup: OTE + FVG, flag break, H4 / D1 breakout retest, trendline + support, Asia sweep, CRT H4, CRT D1. Entry signal ke baad pullback par
 - Ek time par ek trade, usme 4 (max 8) tak entry: loss me DCA, breakeven ke baad pyramid. Lot kabhi nahi badhta
 - Ek common SL, breakeven, H1 HL / LH ke peeche trail, max drawdown %. 8 inputs, 0 = automatic
+- Chart par dashboard box: haal, bias, khuli trade, profit, drawdown, EA kiska intezaar kar rahi hai
 - **Test (TradingView, 2018-2026, purane / naye saal): Gold PF 1.29 / 1.37, BTC 1.52 / 1.50, win rate 23-35%, hafte me lagbhag 1 trade. Gold ki SELL trades loss me rahi (0.56 / 0.75). Swap nahi gina. Pehle demo.**
 - Magic 281500, presets: `Presets/PureSwing/`
 - Guide: `Guides/PureSwingEA_Guide.md`, book: `Guides/PureSwing_Book_Hinglish.pdf`

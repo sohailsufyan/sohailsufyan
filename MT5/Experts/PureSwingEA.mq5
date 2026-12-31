@@ -55,7 +55,7 @@
 //| Tests, including the years it lost: PureSwingEA_Guide.md         |
 //+------------------------------------------------------------------+
 #property copyright "PureSwingEA"
-#property version   "1.03"
+#property version   "1.04"
 #property description "Swing trades: D1/H4 bias, M15 entries at SMC / ICT / CRT zones, DCA and pyramid in one trade. Test on demo first."
 
 #include <Trade/Trade.mqh>
@@ -94,7 +94,9 @@ const double FIB_FAR           = 0.79;
 const int    COOLDOWN          = 16;     // candles between two signals of the same zone
 const double MAX_SPREAD_PCT_SL = 15.0;   // max spread as % of the SL distance
 const double NONE              = 1.0e100;
-const int    LABEL_CHARS       = 60;     // MT5 shows at most 63 characters of a chart label
+const int    NOTE_CHARS        = 46;     // characters in one line at the bottom of the dashboard
+const int    BOX_WIDTH         = 330;    // dashboard, pixels at 100% screen scaling
+const int    ROW_HEIGHT        = 19;
 
 // One timeframe in BUY view: for a SELL all prices are negative.
 // Element i holds what is known at the close of candle i.
@@ -223,6 +225,7 @@ int OnInit()
    g_exitWhy="";
    g_ddSince=0;
    g_balSeen=0.0;
+   g_status="Waiting for the first price";
    // no drawing in a non-visual test, it only slows it down
    g_draw=(!MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_VISUAL_MODE));
    if(LegLots()<InpLots-0.00000001)
@@ -230,19 +233,30 @@ int OnInit()
    PrintFormat("Inputs in use: lots %g x %d legs, max entries %d, SL %s, TP %s, breakeven %s, trailing start %s, max drawdown %.1f%%",
                LegLots(),InpLegs,InpMaxEntry,DoubleToString(InpSL,_Digits),DoubleToString(InpTP,_Digits),DoubleToString(InpBreakeven,_Digits),DoubleToString(InpTrailStart,_Digits),InpMaxDDPct);
    ReadTrade();
+   if(g_draw)
+     {
+      ChartSetInteger(0,CHART_FOREGROUND,false);   // or the candles would cover the dashboard
+      if(!MQLInfoInteger(MQL_TESTER))
+         EventSetTimer(2);                         // also up to date while no price comes in
+     }
    DrawPanel();
-   ChartRedraw(0);
    return(INIT_SUCCEEDED);
   }
 //+------------------------------------------------------------------+
 void OnDeinit(const int reason)
   {
+   EventKillTimer();
    ObjectsDeleteAll(0,g_prefix);
    if(reason==REASON_REMOVE)          // taken off the chart: the drawdown count starts again next time
      {
       GlobalVariableDel(g_gvPeak);
       GlobalVariableDel(g_gvHalt);
      }
+  }
+//+------------------------------------------------------------------+
+void OnTimer()
+  {
+   DrawPanel();
   }
 //+------------------------------------------------------------------+
 void OnTick()
@@ -1329,20 +1343,51 @@ void DrawLevel(const string name,const double price,const string text,const colo
    ObjectSetString(0,id+"_t",OBJPROP_TEXT,text+"  "+DoubleToString(price,_Digits));
   }
 //+------------------------------------------------------------------+
-void PanelLine(const int line,const string text)
+int Px(const int size)
   {
-   string id=g_prefix+"panel"+IntegerToString(line);
+   return((int)MathRound(size*MathMax(96.0,(double)TerminalInfoInteger(TERMINAL_SCREEN_DPI))/96.0));
+  }
+//+------------------------------------------------------------------+
+void PanelText(const string name,const int x,const int y,const string text,const color clr,const int size)
+  {
+   string id=g_prefix+"panel_"+name;
    if(ObjectFind(0,id)<0)
      {
       ObjectCreate(0,id,OBJ_LABEL,0,0,0);
       ObjectSetInteger(0,id,OBJPROP_CORNER,CORNER_LEFT_UPPER);
-      ObjectSetInteger(0,id,OBJPROP_XDISTANCE,10);
-      ObjectSetInteger(0,id,OBJPROP_YDISTANCE,25+18*line);
-      ObjectSetInteger(0,id,OBJPROP_FONTSIZE,10);
-      ObjectSetInteger(0,id,OBJPROP_COLOR,clrGoldenrod);
       ObjectSetInteger(0,id,OBJPROP_SELECTABLE,false);
+      ObjectSetString(0,id,OBJPROP_FONT,"Arial");
+      ObjectSetInteger(0,id,OBJPROP_FONTSIZE,size);
      }
+   ObjectSetInteger(0,id,OBJPROP_XDISTANCE,Px(x));
+   ObjectSetInteger(0,id,OBJPROP_YDISTANCE,Px(y));
+   ObjectSetInteger(0,id,OBJPROP_COLOR,clr);
    ObjectSetString(0,id,OBJPROP_TEXT,text=="" ? string(" ") : text);   // an empty text would show the word "Label"
+  }
+//+------------------------------------------------------------------+
+void PanelBox(const string name,const int y,const int height,const color clr)
+  {
+   string id=g_prefix+"panel_"+name;
+   if(ObjectFind(0,id)<0)
+     {
+      ObjectCreate(0,id,OBJ_RECTANGLE_LABEL,0,0,0);
+      ObjectSetInteger(0,id,OBJPROP_CORNER,CORNER_LEFT_UPPER);
+      ObjectSetInteger(0,id,OBJPROP_SELECTABLE,false);
+      ObjectSetInteger(0,id,OBJPROP_BORDER_TYPE,BORDER_FLAT);
+      ObjectSetInteger(0,id,OBJPROP_COLOR,clrGoldenrod);
+      ObjectSetInteger(0,id,OBJPROP_BGCOLOR,clr);
+      ObjectSetInteger(0,id,OBJPROP_XDISTANCE,Px(8));
+      ObjectSetInteger(0,id,OBJPROP_XSIZE,Px(BOX_WIDTH));
+      ObjectSetInteger(0,id,OBJPROP_YSIZE,Px(height));
+     }
+   ObjectSetInteger(0,id,OBJPROP_YDISTANCE,Px(y));
+  }
+//+------------------------------------------------------------------+
+void PanelRow(const int row,const int top,const string name,const string value,const color clr)
+  {
+   int y=top+32+ROW_HEIGHT*row;
+   PanelText("n"+IntegerToString(row),18,y,name,clrSilver,9);
+   PanelText("v"+IntegerToString(row),112,y,value,clr,9);
   }
 //+------------------------------------------------------------------+
 string Distance(const double value,const string zero)
@@ -1355,33 +1400,73 @@ void DrawPanel()
    if(!g_draw)
       return;
    g_lastDraw=TimeCurrent();
-   bool allowed=(TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED));
-   PanelLine(0,"PureSwing | "+(!allowed ? string("ALGO TRADING IS OFF, no orders") : g_bias>0 ? string("Bias: BUY only") : g_bias<0 ? string("Bias: SELL only") : string("Bias: none, no new trade")));
-   PanelLine(1,g_biasText);
+   const int rows=9;
+   const int notes=3;
+   int top=(ChartGetInteger(0,CHART_SHOW_ONE_CLICK) ? 100 : 22);     // below the one-click trading buttons
+   if(ObjectFind(0,g_prefix+"panel_box")<0 || ObjectFind(0,g_prefix+"panel_head")<0)
+      ObjectsDeleteAll(0,g_prefix+"panel_");       // the boxes must be created before the texts
+   PanelBox("box",top,40+ROW_HEIGHT*(rows+notes),C'18,24,38');
+   PanelBox("head",top,26,C'38,52,84');
+
+   bool   allowed=(TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED));
+   string state="RUNNING";
+   color  clr=clrLime;
+   if(Halted())
+     { state="STOPPED"; clr=clrTomato; }
+   else
+      if(!allowed)
+        { state="ALGO TRADING IS OFF"; clr=clrTomato; }
+      else
+         if(!TerminalInfoInteger(TERMINAL_CONNECTED))
+           { state="NO CONNECTION"; clr=clrTomato; }
+         else
+            if(g_lastBar==0)
+              { state="LOADING"; clr=clrOrange; }
+   PanelText("title",18,top+5,"PureSwing  "+_Symbol,clrGold,10);
+   PanelText("state",BOX_WIDTH-2,top+6,state,clr,9);
+   ObjectSetInteger(0,g_prefix+"panel_state",OBJPROP_ANCHOR,ANCHOR_RIGHT_UPPER);
+
+   if(g_lastBar==0)
+      PanelRow(0,top,"Bias","waiting for prices",clrSilver);
+   else
+      PanelRow(0,top,"Bias",g_bias>0 ? string("BUY only") : g_bias<0 ? string("SELL only") : string("none, no new trade"),g_bias>0 ? clrLime : g_bias<0 ? clrTomato : clrOrange);
+   PanelRow(1,top,"Trend",g_lastBar==0 ? string("") : g_biasText,clrWhite);
    if(g_legs>0)
      {
-      PanelLine(2,(g_dir>0 ? string("BUY ") : string("SELL "))+StringFormat("entry %d of %d, %d legs, %g lots, average %s",Entries(),InpMaxEntry,g_legs,NormalizeDouble(g_lots,8),DoubleToString(g_avg,_Digits)));
-      PanelLine(3,StringFormat("SL %s, loss there %.2f, profit now %.2f",DoubleToString(g_sl,_Digits),LossAtSL(),g_profit));
+      PanelRow(2,top,"Trade",(g_dir>0 ? string("BUY ") : string("SELL "))+StringFormat("%g lots, entry %d of %d",NormalizeDouble(g_lots,8),Entries(),InpMaxEntry),g_dir>0 ? clrLime : clrTomato);
+      PanelRow(3,top,"Average",DoubleToString(g_avg,_Digits)+StringFormat("  (%d orders)",g_legs),clrWhite);
+      PanelRow(4,top,"SL now",g_sl>0.0 ? DoubleToString(g_sl,_Digits)+StringFormat("  (loss there %.2f)",LossAtSL()) : string("missing"),g_sl>0.0 ? clrWhite : clrTomato);
+      PanelRow(5,top,"Profit now",StringFormat("%.2f",g_profit),g_profit>=0.0 ? clrLime : clrTomato);
      }
    else
      {
-      PanelLine(2,"No open trade");
-      PanelLine(3,"");
+      PanelRow(2,top,"Trade","No open trade",clrWhite);
+      PanelRow(3,top,"Average","-",clrWhite);
+      PanelRow(4,top,"SL now","-",clrWhite);
+      PanelRow(5,top,"Profit now","-",clrWhite);
      }
+   double dd=Drawdown();
+   PanelRow(6,top,"Drawdown",InpMaxDDPct<=0.0 ? StringFormat("%.1f%% (limit off)",dd) : StringFormat("%.1f%% of max %.1f%%",dd,InpMaxDDPct),InpMaxDDPct>0.0 && dd>=0.5*InpMaxDDPct ? clrTomato : clrWhite);
+   PanelRow(7,top,"SL | TP",Distance(InpSL,"behind the swing")+" | "+Distance(InpTP,"trail only"),clrSilver);
+   PanelRow(8,top,"BE | Trail",Distance(InpBreakeven,"1 x SL")+" | "+Distance(InpTrailStart,"after breakeven"),clrSilver);
+
    // a long status goes on in the next line
-   int cut=StringLen(g_status);
-   if(cut>LABEL_CHARS)
+   string rest=g_status;
+   for(int i=0; i<notes; i++)
      {
-      cut=LABEL_CHARS;
-      while(cut>1 && StringGetCharacter(g_status,cut)!=' ')
-         cut--;
+      int cut=StringLen(rest);
+      if(cut>NOTE_CHARS)
+        {
+         cut=NOTE_CHARS;
+         while(cut>1 && StringGetCharacter(rest,cut)!=' ')
+            cut--;
+        }
+      PanelText("note"+IntegerToString(i),18,top+34+ROW_HEIGHT*(rows+i),StringSubstr(rest,0,cut),clrGold,9);
+      rest=StringSubstr(rest,cut);
+      StringTrimLeft(rest);
      }
-   PanelLine(4,StringSubstr(g_status,0,cut));
-   PanelLine(5,StringSubstr(g_status,cut));
-   PanelLine(6,"SL: "+Distance(InpSL,"behind the swing")+" | TP: "+Distance(InpTP,"trail only"));
-   PanelLine(7,"Breakeven: "+Distance(InpBreakeven,"1 x SL")+" | Trail start: "+Distance(InpTrailStart,"after breakeven"));
-   PanelLine(8,InpMaxDDPct<=0.0 ? string("Max drawdown: off") : StringFormat("Drawdown %.1f%% of max %.1f%%",Drawdown(),InpMaxDDPct));
    DrawLevel("WAIT",g_wait && g_legs==0 ? g_waitPrice : 0.0,"Entry "+g_waitName,clrDodgerBlue,STYLE_DOT);
    DrawLevel("AVG",g_legs>0 ? g_avg : 0.0,"Average price",clrGoldenrod,STYLE_DOT);
+   ChartRedraw(0);
   }
 //+------------------------------------------------------------------+

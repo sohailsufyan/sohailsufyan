@@ -1,4 +1,4 @@
-# PureSwingEA v1.03 – Guide (D1/H4 bias, SMC + ICT + CRT)
+# PureSwingEA v1.04 – Guide (D1/H4 bias, SMC + ICT + CRT)
 
 **Pehle yeh padhein:** Yeh swing EA hai. Gold me saal ki lagbhag 40 aur BTC me 60 trades aayi, yaani hafte me lagbhag 1. 24 ghante ka hisaab: ek symbol par ausatan 0.16 trade, yaani 6 din me 1; gold + BTC dono par 3 din me lagbhag 1. Kai din koi trade nahi aayegi, aur sideways market me nayi trade kabhi nahi. 9 saal ke test me 10 me se 7 trades loss ya breakeven par band hui; profit thode bade winners se aaya. Yeh test hai, guarantee nahi. Pehle demo par chalayein.
 
@@ -104,7 +104,7 @@ TradingView, M15 candles, 2018 se 24 Dec 2026. Gold OANDA ka, BTC Bitstamp ka. K
 - Edge statistics se pakka sabit nahi (t = 1.74, aam taur par 2 chahiye). 60 se zyada variant dekhkar yeh chune gaye, isliye asli result kamzor ho sakta hai.
 - Entry us price par bhari maani jahan pullback ka level chhua; asli me spread aur slippage se thoda farak aayega.
 - Aapke broker ki candles alag hongi, isliye trades bilkul same nahi aayengi.
-- v1.03 asli MetaEditor me compile hui hai: 0 errors, 0 warnings. Trades ki jaanch MT5 ki nakal (C++ mock) me hui hai, asli Strategy Tester ya live chart par nahi.
+- v1.04 asli MetaEditor me compile hui hai: 0 errors, 0 warnings. Trades ki jaanch MT5 ki nakal (C++ mock) me hui hai, asli Strategy Tester ya live chart par nahi.
 
 ## Lagane ka tareeka
 
@@ -114,13 +114,13 @@ TradingView, M15 candles, 2018 se 24 Dec 2026. Gold OANDA ka, BTC Bitstamp ka. K
 4. Dusre symbol par bhi chalti hai (0 = automatic), par test sirf gold aur BTC ka hai.
 5. Strategy Tester: "Every tick based on real ticks", kam se kam 3-5 saal.
 
-**Panel (har 2 second me naya):** bias aur uski wajah, khuli trade (entry 2 of 4, average, SL, SL par loss, abhi ka profit), kis price ka intezaar hai, drawdown. "ALGO TRADING IS OFF" likha ho to EA order nahi bhej sakti: button ON karein.
+**Dashboard (chart ke upar left me dark box, har 2 second me naya):** upar EA ka haal (RUNNING hara, ya laal me ALGO TRADING IS OFF / NO CONNECTION / STOPPED), phir bias, D1 aur H4 ka trend, khuli trade (lots, entry 2 of 4), average, SL aur wahan ka loss, abhi ka profit, drawdown, aur sabse neeche peele me EA abhi kis cheez ka intezaar kar rahi hai. "ALGO TRADING IS OFF" likha ho to EA order nahi bhej sakti: button ON karein. Mobile app me dashboard nahi dikhta, sirf computer ya VPS ke MT5 me.
 
 **Dhyan rakhein**
 
 - Max drawdown poore account ki equity dekhta hai: doosri EA ya manual trade ka loss bhi ginega, par band sirf is EA ki trades hongi. Dobara chalane ke liye EA hatakar phir lagayein. Broker ka credit / bonus balance me gina jaata hai.
 - Weekend gap me SL se zyada loss ho sakta hai. Trades aam taur par 1 din khuli rehti hain, isliye swap lagega.
 - Hedging aur netting dono account chalte hain. Netting me us symbol par pehle se koi trade ho to EA nayi trade nahi leti.
-- **Trade nahi aa rahi?** Panel dekhein. "No clear bias" = sideways. "The spread is over 15% of the SL distance" = SL is symbol ke liye bahut chhota hai (BTC par $40 ka SL kaam nahi karega).
+- **Trade nahi aa rahi?** Dashboard dekhein. "No clear bias" = sideways. "The spread is over 15% of the SL distance" = SL is symbol ke liye bahut chhota hai (BTC par $40 ka SL kaam nahi karega).
 - Ek order ka SL hata denge to EA usse wapas laga degi. Par trade ke beech me InpTP ko 0 karenge to pehle se laga TP nahi hatega; use haath se hatayein.
 - Strategy Tester me server time ko UTC maana jaata hai, isliye Asia sweep setup wahan 2-3 ghante khisak sakta hai. Live me sahi rehta hai.
