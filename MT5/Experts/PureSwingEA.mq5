@@ -8,8 +8,8 @@
 //|     up, and D1 makes HH + HL = only BUY. Down with LH + LL =     |
 //|     only SELL. Anything else is sideways = no new trade.         |
 //|     A swing has 3 candles on each side.                          |
-//|  2. SETUPS on M15, with zones from H1, H4 and D1. Seven of the   |
-//|     23 tested setups are in the EA:                              |
+//|  2. SETUPS on M15, with zones from H1, H4 and D1. Eight of the   |
+//|     26 tested setups are in the EA:                              |
 //|     OTE+FVG   pullback into Fibonacci 0.618-0.79 of the H1 leg,  |
 //|               with a fair value gap (FVG) or inverse FVG.        |
 //|     FLAG      shallow pullback after a strong H1 leg, close      |
@@ -24,6 +24,9 @@
 //|               then a break of structure on M15.                  |
 //|     CRT D1    the last D1 candle swept the low of the day before |
 //|               and closed back inside, then a confirmation.       |
+//|     SWEEP+BOS+FVG  liquidity below the last H1 swing low is      |
+//|               swept, close back above it with a break of         |
+//|               structure on M15, then an FVG retest.              |
 //|  3. ENTRY: after the signal the EA waits up to 8 candles (M15)   |
 //|     for a dip of half an average H1 candle. No dip = no trade.   |
 //|  4. ONE TRADE AT A TIME, up to InpMaxEntry entries in it, each   |
@@ -55,7 +58,7 @@
 //| Tests, including the years it lost: PureSwingEA_Guide.md         |
 //+------------------------------------------------------------------+
 #property copyright "PureSwingEA"
-#property version   "1.04"
+#property version   "1.05"
 #property description "Swing trades: D1/H4 bias, M15 entries at SMC / ICT / CRT zones, DCA and pyramid in one trade. Test on demo first."
 
 #include <Trade/Trade.mqh>
@@ -92,6 +95,8 @@ const double MAX_SL            = 6.0;    // x average H1 candle
 const double FIB_NEAR          = 0.618;
 const double FIB_FAR           = 0.79;
 const int    COOLDOWN          = 16;     // candles between two signals of the same zone
+const int    SWEEP_BARS        = 30;     // candles from the sweep to the break of structure
+const int    RETEST_BARS       = 32;     // candles from the break of structure to the FVG retest
 const double MAX_SPREAD_PCT_SL = 15.0;   // max spread as % of the SL distance
 const double NONE              = 1.0e100;
 const int    NOTE_CHARS        = 46;     // characters in one line at the bottom of the dashboard
@@ -751,6 +756,7 @@ string SetupName(const int k)
       case 4: return("Asia sweep");
       case 5: return("CRT H4");
       case 6: return("CRT D1");
+      case 7: return("Sweep+BOS+FVG");
      }
    return("");
   }
@@ -847,7 +853,7 @@ string DirText(const int dir)
    return(dir>0 ? "UP" : dir<0 ? "DOWN" : "-");
   }
 //+------------------------------------------------------------------+
-//| Replays the M15 candles through the seven setups. Sets g_add for |
+//| Replays the M15 candles through the eight setups. Sets g_add for |
 //| a setup on the last closed candle, and g_wait while a setup of   |
 //| the last WAIT_BARS candles still waits for its dip.              |
 //+------------------------------------------------------------------+
@@ -871,6 +877,8 @@ void FindSetups()
    double asiaLow=NONE,asiaSL=NONE;
    int    asia=0;
    int    hourBefore=-1;
+   int    sweep=0,sweepBar=-999,bosBar=-999;                   // 1 = low taken, 2 = break of structure
+   double sweepLevel=NONE,sweepLow=NONE;
    double lineBefore=NONE;
    //--- first entry that waits for its dip
    double waitPrice=NONE,waitSL=0.0;
@@ -1013,6 +1021,33 @@ void FindSetups()
             setup=4;
          sl=MathMin(sl,MathMax(asiaSL,c-5.0*atr));
         }
+      //--- 8. liquidity sweep of the H1 swing low, BOS, FVG retest. One try per swing low
+      double pool=g_h1.pl[x];
+      if(pool<NONE && l<pool && pool!=sweepLevel)
+        { sweep=1; sweepBar=i; sweepLevel=pool; sweepLow=l; }
+      if(sweep==1)
+        {
+         sweepLow=MathMin(sweepLow,l);
+         if(i-sweepBar>SWEEP_BARS)
+            sweep=0;
+         else
+            if(c>sweepLevel && bos)
+              { sweep=2; bosBar=i; }
+        }
+      else
+         if(sweep==2)
+           {
+            if(c<sweepLow || i-bosBar>RETEST_BARS)
+               sweep=0;
+            else
+               if(inGap && gapBar>=sweepBar && confirm)
+                 {
+                  sweep=0;
+                  if(setup<0)
+                     setup=7;
+                  sl=MathMin(sl,sweepLow);
+                 }
+           }
       hourBefore=hour;
 
       //--- the bias must hold on this candle

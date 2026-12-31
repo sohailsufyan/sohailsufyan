@@ -1,11 +1,11 @@
-# PureSwingEA v1.04 – Guide (D1/H4 bias, SMC + ICT + CRT)
+# PureSwingEA v1.05 – Guide (D1/H4 bias, SMC + ICT + CRT)
 
 **Pehle yeh padhein:** Yeh swing EA hai. Gold me saal ki lagbhag 40 aur BTC me 60 trades aayi, yaani hafte me lagbhag 1. 24 ghante ka hisaab: ek symbol par ausatan 0.16 trade, yaani 6 din me 1; gold + BTC dono par 3 din me lagbhag 1. Kai din koi trade nahi aayegi, aur sideways market me nayi trade kabhi nahi. 9 saal ke test me 10 me se 7 trades loss ya breakeven par band hui; profit thode bade winners se aaya. Yeh test hai, guarantee nahi. Pehle demo par chalayein.
 
 ## Trade kaise leti hai
 
 1. **Bias (D1 + H4).** D1 aur H4 dono ka aakhri structure break (BOS) upar ho, aur D1 HH + HL bana raha ho: sirf BUY. Ulta (LH + LL): sirf SELL. Baaki sab sideways = nayi trade nahi.
-2. **Zone (H1, H4, D1) aur signal (M15).** Neeche ke 7 setup me se ek bane, band candle par.
+2. **Zone (H1, H4, D1) aur signal (M15).** Neeche ke 8 setup me se ek bane, band candle par.
 3. **Entry.** EA signal par turant nahi ghusti. Price signal se aadhi average H1 candle wapas aaye, tab entry. 8 candle (2 ghante) me na aaye to trade chhod deti hai.
 4. **Ek time par ek hi trade.** Us trade me 4 (input se 8) tak entry.
 5. **Exit.** Pehle breakeven, phir H1 ke har naye HL (SELL me LH) ke peeche trail.
@@ -19,8 +19,11 @@
 | Asia sweep | London Asia ka low todkar wapas upar aaye, BOS bane, phir FVG |
 | CRT H4 | Pichhli H4 candle ka low sweep, phir M15 par BOS |
 | CRT D1 | Kal ki candle ne parson ka low sweep kiya aur range me wapas band hui |
+| **Sweep + BOS + FVG** (naya) | H1 ke pichhle swing low ke neeche ki liquidity sweep, price wapas upar, M15 par BOS, phir FVG par wapsi |
 
 Aapki images aur videos se nikle 23 setup (kuch ek hi setup ke alag roop) alag-alag test kiye. Jo gold ke purane aur naye dono saalon me profit me nahi rahe, unhe nahi daala.
+
+**v1.05 ka naya setup: liquidity sweep → BOS → FVG → trend.** BUY me kram yeh hai: (1) price H1 ke aakhri swing low ke neeche jaaye, (2) 30 candle (M15) ke andar us low ke upar band ho aur BOS de, (3) agli 32 candle me sweep ke baad bane FVG par wapas aaye aur confirmation candle de, (4) phir baaki setup ki tarah chhota pullback aur entry. Sirf D1/H4 trend ki taraf, SL sweep ke low ke peeche. Naya input nahi hai.
 
 ## 8 inputs
 
@@ -64,12 +67,16 @@ TradingView, M15 candles, 2018 se 24 Dec 2026. Gold OANDA ka, BTC Bitstamp ka. K
 
 | Default setting | Trades | Win rate | PF | Profit* | Sabse bada drawdown* |
 |---|---|---|---|---|---|
-| Gold 2018 - Jun 2022 | 181 | 33% | 1.29 | 19% | 14% |
-| Gold Jul 2022 - 2026 | 184 | 35% | 1.37 | 28% | 11% |
-| BTC 2018 - Jun 2022 | 243 | 35% | 1.52 | 215% | 78% |
-| BTC Jul 2022 - 2026 | 289 | 23% | 1.50 | 126% | 40% |
+| Gold 2018 - Jun 2022 | 184 | 32% | 1.30 | 20% | 14% |
+| Gold Jul 2022 - 2026 | 188 | 35% | 1.32 | 25% | 11% |
+| BTC 2018 - Jun 2022 | 250 | 34% | 1.54 | 225% | 79% |
+| BTC Jul 2022 - 2026 | 299 | 23% | 1.54 | 140% | 40% |
 
-\* Ek order ke price ka %, account ka % nahi. Drawdown band trades ka hai. Aaj ke price par 0.01 lot ka andaaza, poore 9 saal: gold lagbhag +$1,700 (drawdown $500), BTC +$1,600 (drawdown $370).
+\* Ek order ke price ka %, account ka % nahi. Drawdown band trades ka hai. Aaj ke price par 0.01 lot ka andaaza, poore 9 saal: gold lagbhag +$1,600 (drawdown $500), BTC +$1,700 (drawdown $370).
+
+**Naye setup ka asar chhota hai.** Akele uska PF: gold 1.73 / 1.37, BTC 1.04 / 2.06 (9 saal me 107 aur 179 trades). Par EA ek time par ek hi trade leti hai, aur aksar doosre setup se trade pehle hi khuli hoti hai. Isliye kul sirf 7 (gold) aur 17 (BTC) trades badhi: BTC thoda behtar, gold ke naye saal thode kam (1.37 se 1.32).
+
+Neeche ki dono tables 7 setup (v1.04) ke saath bani thi, naye setup ke saath dobara nahi chalayi.
 
 | Saal | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 |
 |---|---|---|---|---|---|---|---|---|---|
@@ -78,7 +85,7 @@ TradingView, M15 candles, 2018 se 24 Dec 2026. Gold OANDA ka, BTC Bitstamp ka. K
 
 | Kya badla (PF: purane / naye saal) | Gold | BTC |
 |---|---|---|
-| **Default** | **1.29 / 1.37** | **1.52 / 1.50** |
+| **Default, 7 setup** | **1.29 / 1.37** | **1.52 / 1.50** |
 | Max entry 1 (na DCA, na pyramid) | 1.29 / 1.71 | 1.27 / 1.18 |
 | Max entry 8 | 1.39 / 1.35 | 1.64 / 1.54 |
 | SL price ka 1% (aaj gold $36, BTC $470) | 1.19 / 1.04 | 1.37 / 1.54 |
@@ -101,10 +108,10 @@ TradingView, M15 candles, 2018 se 24 Dec 2026. Gold OANDA ka, BTC Bitstamp ka. K
 
 **Test ki hadd**
 
-- Edge statistics se pakka sabit nahi (t = 1.74, aam taur par 2 chahiye). 60 se zyada variant dekhkar yeh chune gaye, isliye asli result kamzor ho sakta hai.
+- Edge statistics se pakka sabit nahi (t = 1.73 gold, 1.76 BTC; aam taur par 2 chahiye). 70 se zyada variant dekhkar yeh chune gaye, isliye asli result kamzor ho sakta hai.
 - Entry us price par bhari maani jahan pullback ka level chhua; asli me spread aur slippage se thoda farak aayega.
 - Aapke broker ki candles alag hongi, isliye trades bilkul same nahi aayengi.
-- v1.04 asli MetaEditor me compile hui hai: 0 errors, 0 warnings. Trades ki jaanch MT5 ki nakal (C++ mock) me hui hai, asli Strategy Tester ya live chart par nahi.
+- v1.05 asli MetaEditor me compile hui hai: 0 errors, 0 warnings. Trades ki jaanch MT5 ki nakal (C++ mock) me hui hai, asli Strategy Tester ya live chart par nahi.
 
 ## Lagane ka tareeka
 

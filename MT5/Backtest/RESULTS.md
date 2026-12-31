@@ -53,18 +53,32 @@ Hard stop 15% vs 65%: identical result – the hard stop never triggered in thes
 
 Rejected: Fib 0.5 pullback limit entry. Good on the first 60% (gold PF 1.27), losing on the unseen 40% (gold PF 0.80, BTC 0.87).
 
-# PureSwingEA v1.04 (TradingView Deep Backtesting, virtual trades in Pine)
+# PureSwingEA v1.05 (TradingView Deep Backtesting, virtual trades in Pine)
 
 M15 candles, 1 Jan 2018 to 24 Dec 2026, split at 1 Jul 2022. OANDA:XAUUSD, BITSTAMP:BTCUSD. Cost 0.01% (gold) and 0.03% (BTC) of the price per round trip, no swap. Profit and drawdown (closed trades) in % of the price of one order, not of an account. Entries are filled at the touch of the limit price, adds at the close of the candle. Inside a candle the SL is checked first.
 
 | | Trades | Win | PF | Profit | Max DD | Entries per trade |
 |---|---|---|---|---|---|---|
-| Gold, old half | 181 | 33% | 1.29 | 19% | 14% | 1.4 |
-| Gold, new half | 184 | 35% | 1.37 | 28% | 11% | 1.4 |
-| BTC, old half | 243 | 35% | 1.52 | 215% | 78% | 1.4 |
-| BTC, new half | 289 | 23% | 1.50 | 126% | 40% | 1.4 |
+| Gold, old half | 184 | 32% | 1.30 | 20% | 14% | 1.4 |
+| Gold, new half | 188 | 35% | 1.32 | 25% | 11% | 1.4 |
+| BTC, old half | 250 | 34% | 1.54 | 225% | 79% | 1.4 |
+| BTC, new half | 299 | 23% | 1.54 | 140% | 40% | 1.4 |
 
-- t of the mean trade in units of the first SL: 1.74 on both symbols, so the edge is **not** proven. About 65 variants were looked at before this one.
+**New in 1.05: liquidity sweep, BOS, FVG retest** (sweep of a level, close back beyond it with a break of structure on M15 within 30 candles, retest of an FVG made since the sweep within 32 candles). Three levels were tested, PF old / new (trades in both halves):
+
+| Level swept | Alone, gold | Alone, BTC | Added to the 7, gold | Added to the 7, BTC |
+|---|---|---|---|---|
+| none (v1.04) | | | 1.29 / 1.37 (365) | 1.52 / 1.50 (532) |
+| **Last H1 swing (in the EA)** | 1.73 / 1.37 (107) | 1.04 / 2.06 (179) | 1.30 / 1.32 (372) | 1.54 / 1.54 (549) |
+| Last M15 swing | 1.45 / 1.60 (210) | 1.10 / 1.29 (352) | 1.29 / 1.31 (376) | 1.51 / 1.64 (558) |
+| Previous day | 2.01 / 1.06 (42) | 1.13 / 0.99 (56) | 1.28 / 1.27 (373) | 1.51 / 1.51 (541) |
+
+The effect on the whole EA is small and mixed: a little better on BTC, a little worse in the newer gold half. One trade is open at a time, so most of its signals fall into a trade that another setup opened. All three together: gold 1.30 / 1.21, BTC 1.50 / 1.63.
+
+- t of the mean trade in units of the first SL: 1.73 on gold and 1.76 on BTC, so the edge is **not** proven. About 75 variants were looked at before this one.
+
+Everything from here to the code check was measured with the 7 setups of v1.04 (gold 1.29 / 1.37, BTC 1.52 / 1.50) and not run again:
+
 - Longest losing streak 10 (gold) and 23 (BTC). Worst trade -5.9% and -57.2% of the price of one order (several entries).
 - Trades with 1 / 2 / 3 / 4 entries: gold 258 / 71 / 21 / 15, BTC 396 / 86 / 31 / 19.
 - BUY only: gold 2.10 / 1.77, BTC 1.90 / 1.23. SELL only: gold **0.56 / 0.75**, BTC 1.18 / 2.08.
@@ -83,7 +97,9 @@ M15 candles, 1 Jan 2018 to 24 Dec 2026, split at 1 Jul 2022. OANDA:XAUUSD, BITST
 
 Without the D1 HH + HL rule (D1 and H4 break only, entry at once): gold 0.85 / 1.55, BTC 1.40 / 1.17.
 
-**Code check:** version 1.04 compiles in the real MetaEditor with 0 errors and 0 warnings. Its trading was run in a C++ mock of MT5, not in the Strategy Tester. Against a separate Python version of the same rules, on M15 candles made from two years of real H1 candles, 262 of 271 first entries were the same, all with the same setup name. The rest are SL and entry inside one candle, or a value right at a limit.
+**Code check:** version 1.05 compiles in the real MetaEditor with 0 errors and 0 warnings. Its trading was run in a C++ mock of MT5, not in the Strategy Tester. Against a separate Python version of the same rules, on M15 candles made from two years of real H1 candles, 273 of 286 first entries were the same, all with the same setup name. The rest are SL and entry inside one candle, or a value right at a limit.
+
+For v1.05 the 24 stress cases, the deposit and timeout cases (both symbols), 20 runs with random manual changes and two memory-checked runs passed. In the mock the new setup opened trades on gold (5 first entries and 1 add in 20 weeks of M15 data).
 
 **v1.01 to v1.04** change no trading rule (v1.04 only replaces the text panel by a dashboard box). In the mock the same runs give the same trades as v1.00 (24 stress cases x 2 symbols), except where a fix is meant to act: drawdown stop with broker credit, H1/H4/D1 candles that load late, terminal start before the connection is up, a deposit while the history loads, notes of an earlier run in the Strategy Tester, an order that was filled although its answer was lost (v1.02 could send it twice). Random runs with manual changes (SL removed or moved, legs closed, other trades open, inputs changed, deposits) found no further error.
 
