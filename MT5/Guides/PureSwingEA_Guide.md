@@ -1,4 +1,4 @@
-# PureSwingEA v1.02 – Guide (D1/H4 bias, SMC + ICT + CRT)
+# PureSwingEA v1.03 – Guide (D1/H4 bias, SMC + ICT + CRT)
 
 **Pehle yeh padhein:** Yeh swing EA hai. Gold me saal ki lagbhag 40 aur BTC me 60 trades aayi, yaani hafte me lagbhag 1. 24 ghante ka hisaab: ek symbol par ausatan 0.16 trade, yaani 6 din me 1; gold + BTC dono par 3 din me lagbhag 1. Kai din koi trade nahi aayegi, aur sideways market me nayi trade kabhi nahi. 9 saal ke test me 10 me se 7 trades loss ya breakeven par band hui; profit thode bade winners se aaya. Yeh test hai, guarantee nahi. Pehle demo par chalayein.
 

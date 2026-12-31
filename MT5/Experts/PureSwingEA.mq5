@@ -55,7 +55,7 @@
 //| Tests, including the years it lost: PureSwingEA_Guide.md         |
 //+------------------------------------------------------------------+
 #property copyright "PureSwingEA"
-#property version   "1.02"
+#property version   "1.03"
 #property description "Swing trades: D1/H4 bias, M15 entries at SMC / ICT / CRT zones, DCA and pyramid in one trade. Test on demo first."
 
 #include <Trade/Trade.mqh>
@@ -150,6 +150,10 @@ string   g_addName="";
 int      g_left=0;
 datetime g_leftUntil=0;
 string   g_leftName="";
+// an order that failed can still be filled when only its answer was lost (timeout)
+double   g_failLots=-1.0;    // lots of the trade as far as confirmed, -1 = no failed order
+double   g_failPrice=0.0;
+string   g_failName="";
 
 // the open trade, read again on every tick
 int      g_dir=0;
@@ -215,6 +219,7 @@ int OnInit()
    g_wait=false;
    g_add=false;
    g_left=0;
+   g_failLots=-1.0;
    g_exitWhy="";
    g_ddSince=0;
    g_balSeen=0.0;
@@ -275,7 +280,10 @@ void OnTick()
          else
            {
             if(TimeCurrent()-g_lastTry>=10)
+              {
                g_left=0;              // the trade is over, its missing legs are not sent any more
+               g_failLots=-1.0;
+              }
             g_add=false;
             if(g_lastBar!=0)
                FirstEntry();
@@ -1113,6 +1121,9 @@ int SendLegs(const int dir,const int count,const double sl,const double price,co
         {
          g_status=StringFormat("Order failed: %u %s",rc,trade.ResultRetcodeDescription());   // the rest is retried after 10 seconds
          Print(g_status);
+         g_failLots=g_lots+sent*lots;
+         g_failPrice=price;
+         g_failName=name;
          break;
         }
       sent++;
@@ -1173,18 +1184,42 @@ void FirstEntry()
    EntryDone(dir,sent,g_waitName,"entry 1",sl);
   }
 //+------------------------------------------------------------------+
+//| Was the last failed order filled after all? Then it is counted,  |
+//| so that it is not sent a second time                             |
+//+------------------------------------------------------------------+
+void CheckFailedOrder()
+  {
+   int extra=(int)MathRound((g_lots-g_failLots)/LegLots());
+   bool first=(g_failLots<LegLots()/2.0);
+   g_failLots=-1.0;
+   if(extra<=0)
+      return;
+   Print("An order without an answer from the broker was filled: it is counted now");
+   GlobalVariableSet(g_gvUsed,(double)(long)g_lastBar);
+   g_add=false;
+   if(g_left>0)                               // it was one of the missing legs
+     { g_left=MathMax(0,g_left-extra); return; }
+   if(!first)
+      SaveTrade(Entries()+1,g_failPrice,GlobalVariableGet(g_gvRisk),GlobalVariableGet(g_gvTrail));
+   g_left=MathMax(0,InpLegs-extra);
+   g_leftUntil=TimeCurrent()+PeriodSeconds(PERIOD_M15)/3;
+   g_leftName=g_failName;
+  }
+//+------------------------------------------------------------------+
 //| DCA or pyramid in the open trade, and legs that are still missing|
 //+------------------------------------------------------------------+
 void AddToTrade()
   {
    MqlTick tk;
-   if((!g_wait && !g_add && g_left<=0) || !SymbolInfoTick(_Symbol,tk) || tk.ask<=0.0 || tk.bid<=0.0)
+   if((!g_wait && !g_add && g_left<=0 && g_failLots<0.0) || !SymbolInfoTick(_Symbol,tk) || tk.ask<=0.0 || tk.bid<=0.0)
       return;
    // the dip came while a trade is open: it is used up
    if(g_wait && g_bias*(tk.bid-g_waitPrice)<=0.0)
       g_wait=false;
    if(TimeCurrent()-g_lastTry<10 || g_sl<=0.0 || Entries()<=0)
       return;
+   if(g_failLots>=0.0)
+      CheckFailedOrder();
    double price=(g_dir>0 ? tk.ask : tk.bid);
    double out=(g_dir>0 ? tk.bid : tk.ask);
    double minStop=SymbolInfoInteger(_Symbol,SYMBOL_TRADE_STOPS_LEVEL)*_Point;

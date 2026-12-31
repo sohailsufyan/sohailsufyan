@@ -454,7 +454,7 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 
 ---
 
-# PureSwingEA v1.02 (`Experts/PureSwingEA.mq5`) – D1/H4 bias, M15 entry, pure price action
+# PureSwingEA v1.03 (`Experts/PureSwingEA.mq5`) – D1/H4 bias, M15 entry, pure price action
 - D1 aur H4 ka aakhri BOS ek taraf ho aur D1 HH-HL (ya LH-LL) banaye: sirf usi taraf trade. Warna sideways = nayi trade nahi
 - 7 setup: OTE + FVG, flag break, H4 / D1 breakout retest, trendline + support, Asia sweep, CRT H4, CRT D1. Entry signal ke baad pullback par
 - Ek time par ek trade, usme 4 (max 8) tak entry: loss me DCA, breakeven ke baad pyramid. Lot kabhi nahi badhta
