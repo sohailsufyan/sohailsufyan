@@ -39,7 +39,7 @@
 //|   Needs a HEDGING account.                                        |
 //+------------------------------------------------------------------+
 #property copyright "M1TrendScalper"
-#property version   "1.01"
+#property version   "1.02"
 #property description "1-minute trend scalper for Gold and BTC: EMA 7/21 + structure, zones, smart trailing."
 #property description "No stop loss: DCA, martingale, hedge and recovery, each with its own inputs. Hedging account only."
 
@@ -1950,7 +1950,7 @@ bool NewBar(datetime bt)
    LearnSweep();
    SidewaysDecide();
    TagsNow();
-   if(gBias != 0) gScore = ScoreFor(gBias);
+   gScore = ScoreFor((gBias != 0) ? gBias : gSetup);
    if(gVis && InpDraw && (new5 || newD || ObjectFind(0, gObj + "VWAP") < 0)) DrawLevels();
    return true;
 }
@@ -2045,20 +2045,38 @@ void Btn(string id, string s, int x, color bg)
    ObjectSetString(0, o, OBJPROP_TEXT, s);
    ObjectSetInteger(0, o, OBJPROP_BGCOLOR, bg);
 }
+void Back() // dark plate behind the text, created first so that the text lies on top
+{
+   string o = gObj + "BACK";
+   if(ObjectFind(0, o) >= 0) return;
+   ObjectCreate(0, o, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+   ObjectSetInteger(0, o, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, o, OBJPROP_XDISTANCE, 6);
+   ObjectSetInteger(0, o, OBJPROP_YDISTANCE, 18);
+   ObjectSetInteger(0, o, OBJPROP_XSIZE, 380);
+   ObjectSetInteger(0, o, OBJPROP_YSIZE, 54 + 12 * 16 - 10);
+   ObjectSetInteger(0, o, OBJPROP_BGCOLOR, C'18,22,30');
+   ObjectSetInteger(0, o, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+   ObjectSetInteger(0, o, OBJPROP_COLOR, clrDimGray);
+   ObjectSetInteger(0, o, OBJPROP_BACK, false);
+   ObjectSetInteger(0, o, OBJPROP_SELECTABLE, false);
+}
 string DirTxt(int d) { return (d > 0) ? "UP" : ((d < 0) ? "DOWN" : "-"); }
+string BiasTxt(const TfData &t) { return (t.ok && t.dir == 0) ? "MIXED" : DirTxt(t.dir); } // MIXED: structure and EMA 7/21 disagree
 void Panel()
 {
    if(!gVis || !InpDraw) return;
    if(gNow - gPanelMs < 500 && gNow >= gPanelMs) return;
    gPanelMs = gNow;
+   Back();
    Btn("PAUSE", gPaused ? "START" : "PAUSE", 12, gPaused ? clrSeaGreen : clrDimGray);
    Btn("CLOSE", "CLOSE ALL", 108, clrFireBrick);
    Btn("RESUME", "RESUME", 204, gStopped ? clrSeaGreen : clrDimGray);
    color f = clrSilver;
-   Lbl(0, "M1 TREND SCALPER  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
+   Lbl(0, "M1 TREND SCALPER v1.02  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
    Lbl(1, "Status: " + gStatus, gStopped ? clrTomato : f);
-   Lbl(2, "Bias H1 " + DirTxt(gT[T1H].dir) + " | H4 " + DirTxt(gT[T4H].dir) + " | M1 setup " + DirTxt(gSetup), f);
-   Lbl(3, "Score " + DirTxt(gBias) + " " + IntegerToString(gScore) + "/100", (gScore >= 60) ? clrLimeGreen : f);
+   Lbl(2, "Bias H1 " + BiasTxt(gT[T1H]) + " | H4 " + BiasTxt(gT[T4H]) + " | M1 setup " + DirTxt(gSetup), f);
+   Lbl(3, "Score " + DirTxt((gBias != 0) ? gBias : gSetup) + " " + IntegerToString(gScore) + "/100", (gScore >= 60) ? clrLimeGreen : f);
    Lbl(4, "Sideways " + IntegerToString(gVotes) + "/7 | block " + ((gSbState == 0) ? "OFF " + IntegerToString(gSbN) + "/30" : ((gSbState == 1) ? "ON" : "TEST " + IntegerToString(gSbN) + "/10")), f);
    for(int i = 0; i < 2; i++)
       Lbl(5 + i, ((i == 0) ? "BUY  " : "SELL ") + IntegerToString(gC[i].n) + " legs " + DoubleToString(gC[i].lots, 2) + " lot" +

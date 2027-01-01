@@ -1,6 +1,6 @@
 # M1TrendScalperEA: Gold + BTC, 1 minute
 
-File: `MT5/Experts/M1TrendScalperEA.mq5` (v1.01)
+File: `MT5/Experts/M1TrendScalperEA.mq5` (v1.02)
 
 ## Lagane ka tarika
 1. File ko `MQL5/Experts` me daalo, MetaEditor me kholo, **F7** dabao. 0 errors aana chahiye.
@@ -9,7 +9,7 @@ File: `MT5/Experts/M1TrendScalperEA.mq5` (v1.01)
 4. Pehle demo par chalao.
 
 ## Trade kab leta hai
-- **Bias:** H1 aur H4 dono ek hi taraf (structure + EMA 7/21). Alag-alag hon to naya trade nahi.
+- **Bias:** H1 aur H4 dono ek hi taraf (structure + EMA 7/21). Alag-alag hon to naya trade nahi. Panel par `MIXED` = us timeframe me structure aur EMA ulti taraf hain.
 - **Pehla trade:** M1 par EMA 7/21 aur HH/HL (ya LH/LL) bias ki taraf aate hi.
 - **Re-entry:** last candle ka break, EMA 7-21 pullback, 38-62% retracement, rejection wick (zone, EMA 21, HL/LH, VWAP, POC).
 - Ek candle me ek side par ek hi trade.
