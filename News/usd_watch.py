@@ -19,13 +19,13 @@ import usd_news as n
 TELEGRAM = ("FinancialJuice", "walter_bloomberg", "marketfeed")
 WORDS = re.compile(
     r"\b(trump|white house|fed|fomc|warsh|powell|treasury|bessent|tariffs?|dollar|dxy|yields?|cpi|pce|ppi|ism|gdp|inflation|payrolls?|"
-    r"jobless|unemployment|retail sales|rate (?:hike|cut)s?|gold|bitcoin|btc|crypto|iran\w*|israel\w*|hormuz|houthis?|missiles?|"
+    r"jobless|unemployment|retail sales|rate (?:hike|cut)s?|gold|bitcoin|btc|crypto|iran\w*|cuba|havana|israel\w*|hormuz|houthis?|missiles?|"
     r"air ?strikes?|explosions?|ceasefire|nuclear|oil|crude|brent|wti|opec\+?|shutdown|debt ceiling|sanctions?)\b", re.I)
 # name: (Yahoo symbols, first one that works; XAUT is a gold token), percent move in 30 minutes
 MOVES = {"BTC": (("BTC-USD",), 1.0), "GOLD": (("GC=F", "XAUT-USD"), 0.5), "DXY": (("DX-Y.NYB",), 0.3),
          "US CRUDE OIL": (("CL=F", "BZ=F"), 2.0), "US 10Y YIELD": (("%5ETNX",), 1.0)}
 # told at once, without waiting for a price move
-MAJOR = re.compile(r"\b(iran\w*|tehran|hormuz)\b|\bfed (raises|hikes|cuts|holds)\b|\bemergency (rate|meeting)\b", re.I)
+MAJOR = re.compile(r"\b(iran\w*|tehran|hormuz|cuba|havana)\b|\bfed (raises|hikes|cuts|holds)\b|\bemergency (rate|meeting)\b", re.I)
 REACT = ("GOLD", "BTC", "DXY")
 REACT_PCT = 0.2
 REACT_SEC = 1800
