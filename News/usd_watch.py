@@ -176,9 +176,11 @@ def main():
     sources = {f"TELEGRAM {c}": (telegram, c) for c in TELEGRAM}
     sources["TRUMP POST"] = (rss, "https://www.trumpstruth.org/feed")
     sources["HEADLINE"] = (rss, "https://news.google.com/rss/search?q=" + n.QUERY + "1h&hl=en-US&gl=US&ceid=US:en")
+    sources["WAR NEWS"] = (rss, "https://news.google.com/rss/search?q=(Iran%20OR%20Hormuz%20OR%20Cuba)%20(tankers%20OR%20explosions%20OR%20strikes%20OR%20missiles%20OR%20troops)%20"
+                           "(site:aa.com.tr%20OR%20site:aljazeera.com%20OR%20site:cnn.com)%20when:1h&hl=en-US&gl=US&ceid=US:en")
     sources["FOREXFACTORY"] = (rss, "https://news.google.com/rss/search?q=site:forexfactory.com%20when:3h&hl=en-US&gl=US&ceid=US:en")
     sources["MYFXBOOK"] = (rss, "https://www.myfxbook.com/rss/latest-forex-news")
-    slow = {"HEADLINE", "FOREXFACTORY", "MYFXBOOK"}  # search and news pages: once a minute, so they do not block us
+    slow = {"HEADLINE", "WAR NEWS", "FOREXFACTORY", "MYFXBOOK"}  # search and news pages: once a minute, so they do not block us
     slow_at = 0
     end = time.time() + a.minutes * 60
     while True:
