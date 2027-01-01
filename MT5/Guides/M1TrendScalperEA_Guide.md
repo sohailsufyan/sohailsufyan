@@ -1,4 +1,4 @@
-# M1TrendScalperEA v1.06 – Poori Guide (Gold aur BTC)
+# M1TrendScalperEA v1.07 – Poori Guide (Gold aur BTC)
 
 **Pehle yeh padhein**
 - Is EA me **SL nahi hai**. Loss wali trade ko DCA, martingale aur hedge se sambhalta hai. Ek taraf lamba move sab legs ko nuksaan deta hai. Martingale isko aur tez karta hai. Gap aaye to equity stop se neeche bhi ja sakta hai.
@@ -149,7 +149,7 @@ PAUSE aur STOP restart ke baad bhi yaad rehte hain.
 
 ---
 
-## 6. Inputs (10)
+## 6. Inputs (12)
 | # | Input | Default | Matlab |
 |---|---|---|---|
 | 1 | InpStartLot | 0.01 | Trend trade ka lot |
@@ -161,7 +161,18 @@ PAUSE aur STOP restart ke baad bhi yaad rehte hain.
 | 7 | InpDcaGold | 5 | Gold pe DCA step, price move $ me (0 = auto ATR) |
 | 8 | InpDcaBtc | 200 | BTC pe DCA step, price move $ me (0 = auto ATR) |
 | 9 | InpMaxLots | 0.20 | EA ke kul khule lot ki seema. Isse upar DCA nahi lagti |
-| 10 | InpMagic | 721000 | EA ki pehchan (trend +0, DCA +1, hedge +2) |
+| 10 | InpHpMult | 1 | High probability pe lot × itna. 1 = off. Jaise 5 → 0.01 ki jagah 0.05 |
+| 11 | InpHpScore | 90 | High probability ka kam se kam score (0–100) |
+| 12 | InpMagic | 721000 | EA ki pehchan (trend +0, DCA +1, hedge +2) |
+
+**High probability (input 10, 11):** trend ya setup trade bada lot tabhi leti hai jab teeno baatein ek saath hon:
+1. score input 11 ya usse zyada ho (panel line 3 pe score dikhta hai)
+2. H1 aur H4 dono same taraf hon (bias)
+3. M1 structure (HH/HL ya LH/LL) bhi usi taraf ho
+
+Tab lot = lot × input 10. Jaise lot 0.01, ×5 → 0.05. Zyada se zyada utna jitna Max total lot me jagah ho. Agle zone tak ka loss check bade lot pe bhi hota hai, pehli trade pe bhi. Bada lot kisi check me fail ho to normal lot lagti hai. DCA lot pe ye nahi lagta. Experts tab me aisi trade ke aage `HIGH PROBABILITY x5.0` likha aata hai. Panel line 9 pe `HP x5.0 at 90+` dikhta hai.
+
+**Dhyan:** bada lot matlab loss bhi utna hi bada. ×5 pe ek galat trade 5 normal trades jitna nuksaan karti hai. Max total lot aur Max DD soch ke rakho.
 
 **DCA lot example:** DCA lot 0.02, increment 0.01 → legs 0.02, 0.03, 0.04, 0.05 ... 10 legs ka kul lot = 0.65 + trend lot. Max total lot isse kam ho to DCA pehle ruk jaati hai. EA chart pe lagte hi Experts tab me poora hisaab likh deta hai: `DCA lots 0.02 0.03 ...` aur `NOTE, max total lot ...`. Panel ki line 4 me DCA lot aur increment dikhta hai.
 
@@ -219,7 +230,7 @@ Trade nahi ho raha to Experts tab me `M1TS: status ...` line aati hai (zyada se 
 
 ---
 
-## 8. v1.06 me kya badla
+## 8. v1.07 me kya badla
 - 30 scalping setup (MASTER, S1–S10, I1–I20) ab trade kholte hain. Learning kharab setup ko kam chalati hai.
 - Smart hedge: level toote to 60%, 8% DD pe 100% freeze, hedge ka profit poora recovery me.
 - Smart trail: bade level ke paas tight.
@@ -227,6 +238,7 @@ Trade nahi ho raha to Experts tab me `M1TS: status ...` line aati hai (zyada se 
 - Recovery ab sirf asli loss wali leg kaat-ti hai (kam se kam 1 × ATR M1 ulta), naya trade jo sirf spread ka minus hai wo nahi.
 - 10 input: lot, legs, DCA lot, DCA increment, max DD %, max DD $, DCA $ Gold, DCA $ BTC, max lot, magic.
 - v1.06: DCA lot aur DCA increment input (increment 0 = purana martingale ×1.3).
+- v1.07: high probability pe lot × input (input 10, 11). 1 = off.
 - Koi SL/TP nahi, pehle jaisa.
 
 ## v1.04 me kya badla tha

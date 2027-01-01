@@ -72,11 +72,15 @@
 //|   DCA $ Gold, DCA $ BTC, max total lot, magic. DCA increment 0 =  |
 //|   martingale x1.3 (max 10 x DCA lot); above 0 = DCA lot + n x add.|
 //|   Hedge, setups (with trend) and fast mode ON, news OFF (fixed).  |
+//| v1.07                                                             |
+//|   High probability: score >= input and H1, H4 and M1 structure    |
+//|   the same way -> trend / setup lot x input (cut to max total lot;|
+//|   the normal lot if the big one fails a check). 1 = OFF.          |
 //+------------------------------------------------------------------+
 #property copyright "M1TrendScalper"
-#property version   "1.06"
+#property version   "1.07"
 #property description "1-minute trend scalper for Gold and BTC: EMA 7/21 + structure, zones, smart trailing."
-#property description "No stop loss: DCA (own lot + increment), smart hedge and recovery. 10 inputs. Hedging account only."
+#property description "No stop loss: DCA (own lot + increment), smart hedge, recovery, high-probability lot. 12 inputs. Hedging account only."
 
 #include <Trade/Trade.mqh>
 
@@ -105,7 +109,9 @@ input double   InpMaxDDMoney  = 0.0;        // 6. Max DD $: close all EA trades 
 input double   InpDcaGold     = 5.0;        // 7. DCA step on Gold: price move in $ (0 = auto, 1 x ATR M15)
 input double   InpDcaBtc      = 200.0;      // 8. DCA step on BTC: price move in $ (0 = auto, 1 x ATR M15)
 input double   InpMaxLots     = 0.20;       // 9. Max total lot (open EA trades on this symbol)
-input ulong    InpMagic       = 721000;     // 10. Magic number (uses +0, +1, +2)
+input double   InpHpMult      = 1.0;        // 10. High probability: lot x this (1 = OFF, e.g. 5 = 5 x lot)
+input int      InpHpScore     = 90;         // 11. High probability: min score 0-100 (and H1 + H4 + M1 the same way)
+input ulong    InpMagic       = 721000;     // 12. Magic number (uses +0, +1, +2)
 
 //--- fixed (inputs before v1.05 final; change here in the code if needed)
 const bool     InpMart        = true;       // Martingale ON (DCA lot x1.3 from the 2nd DCA leg, max 10x lot)
@@ -1984,8 +1990,25 @@ bool TryEntry(int side, string why)
    TagsNow();
    gScore = ScoreFor(side);
    if(InpScoreLot && gScore < 40) lot *= 0.5;
-   if(InpSideBlock && gSbState == 2 && gVotes >= 4) lot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
-   if(!OpenPos(side, ROLE_T, lot, why)) return false;
+   bool test = (InpSideBlock && gSbState == 2 && gVotes >= 4);
+   if(test) lot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   //--- high probability: strong score and H1, H4 and M1 all the same way -> bigger lot, as far as the max total lot allows
+   double base = lot;
+   string hp = "";
+   if(InpHpMult > 1.0 && !test && gScore >= InpHpScore && gBias == side && gT[T1M].st == side)
+   {
+      double st = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+      if(st <= 0.0) st = 0.01;
+      double want = MathMin(lot * InpHpMult, MathFloor((InpMaxLots - AllLots()) / st + 1e-6) * st);
+      want = MathMin(want, SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX));
+      if(want > lot + 1e-9 && ProjectOk(side, want)) { lot = want; hp = " | HIGH PROBABILITY x" + DoubleToString(lot / base, 1); } // the big lot is checked even as the first trade
+   }
+   if(!OpenPos(side, ROLE_T, lot, why + hp))
+   {
+      // the big lot failed a check (loss at the next zone, margin): the normal lot may still pass
+      if(hp == "" || gNow < gRetry || !OpenPos(side, ROLE_T, base, why)) return false;
+   }
+   lot = base;
    gEntBar[ix] = gBar;
    gStatus = "TRADING";
    if(InpSystem == SYS_2 && ((side > 0) ? InpSell : InpBuy)) OpenPos(-side, ROLE_T, lot, "straddle");
@@ -2180,7 +2203,7 @@ void Panel()
    Btn("CLOSE", "CLOSE ALL", 108, clrFireBrick);
    Btn("RESUME", "RESUME", 204, gStopped ? clrSeaGreen : clrDimGray);
    color f = clrSilver;
-   Lbl(0, "M1 TREND SCALPER v1.06  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
+   Lbl(0, "M1 TREND SCALPER v1.07  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
    Lbl(1, "Status: " + gStatus, gStopped ? clrTomato : f);
    Lbl(2, "Trend " + DirTxt(gTrend) + " | H1 " + BiasTxt(gT[T1H]) + " | H4 " + BiasTxt(gT[T4H]) + " | M1 " + DirTxt(gSetup), f);
    Lbl(3, "Score " + DirTxt((gBias != 0) ? gBias : gSetup) + " " + IntegerToString(gScore) + "/100 | setups " + ((InpStrat == 0) ? "OFF" : ((InpStrat == 1) ? "with trend" : "both sides")) + " | fast " + (InpFast ? "ON" : "OFF"), (gScore >= 60) ? clrLimeGreen : f);
@@ -2195,7 +2218,8 @@ void Panel()
    double eq = AccountInfoDouble(ACCOUNT_EQUITY);
    Lbl(8, "DD " + DoubleToString(MathMax(gRef - eq, 0.0), 2) + " (" + DoubleToString((gRef > 0.0) ? MathMax(100.0 * (gRef - eq) / gRef, 0.0) : 0.0, 1) + "%) stop at " +
        (DdOn() ? DoubleToString(MathMax(gRef - DdLimit(), 0.0), 2) : "OFF") + " | today " + DoubleToString(eq - gDayEq, 2), f);
-   Lbl(9, "Recovery bank " + DoubleToString(gBank, 2) + " | wins " + IntegerToString(gAllW) + " / " + IntegerToString(gAllW + gAllL), f);
+   Lbl(9, "Recovery bank " + DoubleToString(gBank, 2) + " | wins " + IntegerToString(gAllW) + " / " + IntegerToString(gAllW + gAllL) +
+       ((InpHpMult > 1.0) ? " | HP x" + DoubleToString(InpHpMult, 1) + " at " + IntegerToString(InpHpScore) + "+" : ""), f);
    int bi = -1;
    for(int k = 0; k < NTAG; k++) if(gW[k] + gL[k] >= LEARN_MIN && (bi < 0 || TagWeight(k) > TagWeight(bi))) bi = k;
    Lbl(10, "Best tag: " + ((bi < 0) ? "learning..." : TAGN[bi] + " " + DoubleToString(100.0 * gW[bi] / (gW[bi] + gL[bi]), 0) + "% of " + IntegerToString(gW[bi] + gL[bi])), f);
@@ -2218,7 +2242,7 @@ int OnInit()
    if(InpStartLot <= 0.0 || InpMaxLots < InpStartLot || InpMartMult < 1.0 || InpMaxTrend < 1 || InpMaxLegs < 1 ||
       InpMartFrom < 1 || InpSpacing < 0.0 || InpTrailStart <= 0.0 || InpTrailSpread < 0.0 || InpTrailLoose <= 0.0 || InpTrailNormal <= 0.0 || InpTrailTight <= 0.0 ||
       InpDcaStep <= 0.0 || InpDcaNoZone < 1.0 || InpBasketTP <= 0.0 || InpBeLegs < 2 || InpHedgePct <= 0.0 || InpHedgePct > 100.0 || InpHedgeMin < 0.0 ||
-      InpRecLegs < 1 || InpRecPct < 0.0 || InpRecPct > 100.0 || InpSysStep <= 0.0 || InpSysTarget <= 0.0 || InpEqStop < 0.0 || InpEqStop >= 100.0 || InpMaxDDMoney < 0.0 || InpDcaGold < 0.0 || InpDcaBtc < 0.0 || InpDcaLot < 0.0 || InpDcaAdd < 0.0 || InpStrat < 0 || InpStrat > 2 ||
+      InpRecLegs < 1 || InpRecPct < 0.0 || InpRecPct > 100.0 || InpSysStep <= 0.0 || InpSysTarget <= 0.0 || InpEqStop < 0.0 || InpEqStop >= 100.0 || InpMaxDDMoney < 0.0 || InpDcaGold < 0.0 || InpDcaBtc < 0.0 || InpDcaLot < 0.0 || InpDcaAdd < 0.0 || InpHpMult < 1.0 || InpHpMult > 100.0 || InpHpScore < 50 || InpHpScore > 100 || InpStrat < 0 || InpStrat > 2 ||
       InpStopHours < 0 || InpDayLoss < 0.0 || InpDayLock < 0.0 || InpTrendMode < 0 || InpTrendMode > 1)
    { Print("M1TS: an input value is out of range"); return INIT_PARAMETERS_INCORRECT; }
    gPt = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
@@ -2266,6 +2290,11 @@ int OnInit()
          ". Suggested: Gold $5, BTC $200 (about 1 x ATR M15; the panel shows the live ATR)");
    if(DcaUsd() > 0.0 && px0 > 0.0 && (DcaUsd() < px0 * 0.0005 || DcaUsd() > px0 * 0.02))
       Print("M1TS: WARNING, DCA step $", DoubleToString(DcaUsd(), 2), " looks wrong for ", _Symbol, " at ", DoubleToString(px0, 2), " (Gold and BTC have their own step input)");
+   if(InpHpMult > 1.0)
+   {
+      Print("M1TS: high probability ON: lot x", DoubleToString(InpHpMult, 1), " = ", DoubleToString(NormLot(InpStartLot * InpHpMult), 2), " when the score is ", InpHpScore, "+ and H1, H4 and M1 agree");
+      if(InpStartLot * InpHpMult > InpMaxLots + 1e-9) Print("M1TS: NOTE, max total lot ", DoubleToString(InpMaxLots, 2), " is below the high-probability lot: it is cut to what fits");
+   }
    double plan = InpStartLot;
    string legs = "";
    for(int k = 1; k <= InpMaxLegs; k++) { plan += DcaLot(k); if(k <= 5) legs += DoubleToString(DcaLot(k), 2) + " "; }
