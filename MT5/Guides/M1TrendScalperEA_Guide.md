@@ -10,6 +10,7 @@
 - **Sideways block** (seekha hua) ab default me band hai: `InpSideBlock = false`.
 - **Equity stop** ke baad EA 24 ghante me khud dobara shuru hota hai (`InpStopHours = 24`). 0 rakhoge to RESUME dabana padega.
 - **Wajah likhta hai:** trade nahi ho raha to Experts tab me `M1TS: status ...` line aati hai (zyada se zyada minute me ek baar).
+- **Bug fix:** Algo Trading band ho to EA broker ko order ya close ki request nahi bhejta (pehle har 2 second bhejta tha). Hedge band na ho paaye to har tick pe log line nahi likhta. Basket system 2 me SELL basket ek kone ke case me bina wajah band ho sakta tha, wo theek kiya.
 
 ## Lagana
 1. `M1TrendScalperEA.mq5` ko `MQL5/Experts` me daalein, MetaEditor me **F7** dabayein.
@@ -28,7 +29,7 @@
 | PAUSED | PAUSE button dabaya hua hai |
 
 ## Simulator check (bug ke liye, profit ke liye nahi)
-- Gold aur BTC, 2–5 din, broker ke stops/freeze level, requote, partial fill, restart ke saath chalaya. EA ki galti se ek bhi broker reject nahi. ASan saaf.
+- Gold aur BTC, 2–5 din, broker ke stops/freeze level, requote, partial fill, restart ke saath chalaya. Basket system 1–10 aur MASTER bhi chalaye. EA ki galti se ek bhi broker reject nahi. ASan saaf.
 - `InpTrendMode = 0` pe nateeja v1.02 jaisa hi nikla.
 - $60 aur $80 ke account pe bhi trade khule.
 - Simulator ka market banawati hai, uska P/L kuch nahi batata.

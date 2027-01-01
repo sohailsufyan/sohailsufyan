@@ -46,7 +46,9 @@
 //|   check (it still guards DCA / martingale). Learned sideways      |
 //|   block OFF by default. Equity stop starts again after 24 h by    |
 //|   default. The reason for "no trade" is written to the Experts    |
-//|   tab (at most once a minute).                                    |
+//|   tab (at most once a minute). No order or close request is sent  |
+//|   while algo trading is off, and a hedge that cannot close yet no |
+//|   longer writes a log line on every tick.                         |
 //+------------------------------------------------------------------+
 #property copyright "M1TrendScalper"
 #property version   "1.03"
@@ -1248,9 +1250,11 @@ void Snap()
 
 double AllLots() { double s = 0.0; for(int i = 0; i < gPn; i++) s += gP[i].lots; return s; }
 
+bool AlgoOn() { return (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED)); }
 bool ClosePos(ulong tk, double vol = 0.0)
 {
    if(gNow < gCloseRetry) return false;
+   if(!AlgoOn()) { gStatus = "ALGO TRADING IS OFF"; return false; } // the terminal refuses it anyway: send nothing
    bool ok = (vol > 0.0) ? trade.PositionClosePartial(tk, vol) : trade.PositionClose(tk);
    uint rc = trade.ResultRetcode();
    if(ok && (rc == TRADE_RETCODE_DONE || rc == TRADE_RETCODE_PLACED || rc == TRADE_RETCODE_DONE_PARTIAL)) return true;
@@ -1271,6 +1275,7 @@ void CloseCycle(int ix, string why)
 }
 void CloseHedge(int ix, string why)
 {
+   if(gNow < gCloseRetry || !AlgoOn()) return; // called every tick until done: no request and no log line while waiting
    Print("M1TS: closing hedge: ", why, " net ", DoubleToString(gC[ix].netH, 2));
    for(int i = gPn - 1; i >= 0; i--)
       if(gP[i].role == ROLE_H && Ix(gP[i].side) == ix) ClosePos(gP[i].tk);
@@ -1297,6 +1302,7 @@ bool ProjectOk(int side, double lot)
 bool OpenPos(int side, int role, double lot, string why)
 {
    if(gNow < gRetry || gNow - gSent[Ix(side)] < 1000) return false;
+   if(!AlgoOn()) { gStatus = "ALGO TRADING IS OFF"; return false; }
    if(ValLot(1.0) <= 0.0) { gStatus = "BROKER SENDS NO TICK VALUE"; return false; }
    lot = NormLot(lot);
    int type = (role == ROLE_H) ? -side : side;
@@ -1477,7 +1483,7 @@ bool NewTradesOk(string &why)
    if(gStopped) { why = ((InpStopHours > 0) ? "STOPPED BY EQUITY STOP (RESUME or wait)" : "STOPPED BY EQUITY STOP (press RESUME)"); return false; }
    if(gPaused)  { why = "PAUSED"; return false; }
    if(gCloseAll) { why = "CLOSING ALL"; return false; }
-   if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED)) { why = "ALGO TRADING IS OFF"; return false; }
+   if(!AlgoOn()) { why = "ALGO TRADING IS OFF"; return false; }
    double eq = AccountInfoDouble(ACCOUNT_EQUITY);
    if(InpDayLoss > 0.0 && gDayEq > 0.0 && eq <= gDayEq * (1.0 - InpDayLoss / 100.0)) { why = "DAILY LOSS LIMIT"; return false; }
    if(InpDayLock > 0.0 && gDayPeak >= gDayEq * (1.0 + InpDayLock / 100.0) && eq <= gDayEq + 0.7 * (gDayPeak - gDayEq)) { why = "DAILY PROFIT LOCKED"; return false; }
@@ -1633,7 +1639,7 @@ void TrailOne(int i, double mult)
    if(d * (want - lock) < 0.0) return;
    want = NormPx(want);
    if(gP[i].sl > 0.0 && d * (want - gP[i].sl) < MathMax(0.05 * a, gTs)) return;
-   if(gNow < gCloseRetry) return;
+   if(gNow < gCloseRetry || !AlgoOn()) return;
    if(!trade.PositionModify(gP[i].tk, want, 0.0))
    {
       Print("M1TS: trailing failed #", gP[i].tk, " ", trade.ResultRetcodeDescription());
@@ -1756,7 +1762,7 @@ void ManageSystem(int ix, bool newBar)
    if(sy == 2)
    {
       net = gC[0].net + gC[1].net;
-      if(ix == 1 && gC[0].n > 0) net = -DBL_MAX; // counted once
+      if(ix == 1 && gC[0].n > 0) { net = -DBL_MAX; gPeak[ix] = 0.0; } // counted once (with the BUY side)
       tr = 0.25 * gPeak[ix];
    }
    if(sy == 11 && side * (px - gC[ix].avg) > 0.0)
