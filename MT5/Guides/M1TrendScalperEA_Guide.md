@@ -1,6 +1,6 @@
 # M1TrendScalperEA: Gold + BTC, 1 minute
 
-File: `MT5/Experts/M1TrendScalperEA.mq5` (v1.02)
+File: `MT5/Experts/M1TrendScalperEA.mq5` (v1.03)
 
 ## Lagane ka tarika
 1. File ko `MQL5/Experts` me daalo, MetaEditor me kholo, **F7** dabao. 0 errors aana chahiye.
@@ -10,6 +10,7 @@ File: `MT5/Experts/M1TrendScalperEA.mq5` (v1.02)
 
 ## Trade kab leta hai
 - **Bias:** H1 aur H4 dono ek hi taraf (structure + EMA 7/21). Alag-alag hon to naya trade nahi. Panel par `MIXED` = us timeframe me structure aur EMA ulti taraf hain.
+- `Bias timeframes` input: default **H1 + H4**. Doosra option **M15 + H1** tez hai, par bias jaldi palatne se hedge zyada khulte hain.
 - **Pehla trade:** M1 par EMA 7/21 aur HH/HL (ya LH/LL) bias ki taraf aate hi.
 - **Re-entry:** last candle ka break, EMA 7-21 pullback, 38-62% retracement, rejection wick (zone, EMA 21, HL/LH, VWAP, POC).
 - Ek candle me ek side par ek hi trade.
@@ -50,6 +51,15 @@ MetaTrader yahan nahi chal saka. Code ko C++ me badal kar nakli broker par asli 
 | $5,000 | +129, max drawdown 10% | +99, max drawdown 17% |
 | $1,000 | **equity stop laga, -181** | **equity stop laga, -184** |
 | $5,000, DCA OFF | -67 | -222 |
+
+Bias ka comparison ($5,000, 0.01 lot):
+
+| Bias | Gold | BTC |
+|---|---|---|
+| H1 + H4 (default) | +129, 156 trend trades, 0 hedge, drawdown 10% | +99, 322 trend trades, 7 hedge, drawdown 17% |
+| M15 + H1 | +53, 164 trend trades, 21 hedge, drawdown 8% | -299, 331 trend trades, 41 hedge, drawdown 12% |
+
+BTC ka test alag dinon se shuru karne par kabhi H1 + H4 aage raha, kabhi M15 + H1.
 
 Matlab:
 - $1,000 par 0.01 lot bhi bada hai. Test me $5,000 par hi chal paya.

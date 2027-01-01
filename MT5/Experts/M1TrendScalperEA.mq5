@@ -3,7 +3,8 @@
 //|   1-minute trend scalper for Gold (XAUUSD) and Bitcoin (BTCUSD).  |
 //+------------------------------------------------------------------+
 //| ENTRY (M1 candles, only in the direction of the bias)             |
-//|   Bias   : H1 and H4 agree (structure + EMA 7/21 of each).        |
+//|   Bias   : H1 and H4 agree (structure + EMA 7/21 of each);        |
+//|            input: M15 and H1 instead, more trades, more noise.    |
 //|   Setup  : M1 EMA 7/21 and M1 structure (HH/HL or LH/LL) the same |
 //|            way as the bias -> first trade at once.                |
 //|   Again  : break of the last candle, EMA 7-21 pullback, 38-62%    |
@@ -39,7 +40,7 @@
 //|   Needs a HEDGING account.                                        |
 //+------------------------------------------------------------------+
 #property copyright "M1TrendScalper"
-#property version   "1.02"
+#property version   "1.03"
 #property description "1-minute trend scalper for Gold and BTC: EMA 7/21 + structure, zones, smart trailing."
 #property description "No stop loss: DCA, martingale, hedge and recovery, each with its own inputs. Hedging account only."
 
@@ -61,6 +62,12 @@ enum ENUM_SYS
    SYS_MASTER = 11  // MASTER (HLOC level DCA + level hedge)
 };
 
+enum ENUM_BIAS
+{
+   BIAS_H1_H4,  // H1 + H4 (slower, fewer trades)
+   BIAS_M15_H1  // M15 + H1 (faster, more trades)
+};
+
 input group "General"
 input ulong    InpMagic       = 721000;     // Magic number (uses +0, +1, +2)
 input double   InpStartLot    = 0.01;       // Start lot
@@ -69,6 +76,7 @@ input bool     InpSell        = true;       // Allow SELL
 input ENUM_SYS InpSystem      = SYS_CUSTOM; // Basket system
 
 input group "Entries"
+input ENUM_BIAS InpBias     = BIAS_H1_H4; // Bias timeframes (both must agree)
 input bool     InpContin      = true;       // Re-entry: break of the last candle
 input bool     InpPullback    = true;       // Re-entry: EMA 7-21 pullback
 input bool     InpRetrace     = true;       // Re-entry: 38-62% retracement
@@ -171,6 +179,7 @@ struct TfData
    int      dir;     // structure and EMA 7/21 together
 };
 TfData gT[NTF];
+int    gBa = T1H, gBb = T4H; // the two bias timeframes
 
 struct Zone { double px; int tier; string nm; }; // tier 0 Y, 1 6M, 2 3M, 3 M, 4 W, 5 3D, 6 D
 Zone   gZ[32];
@@ -1943,7 +1952,7 @@ bool NewBar(datetime bt)
    gAdx = CalcAdx();
    CalcBands();
    gVotes = CalcVotes();
-   gBias = (gT[T1H].dir == gT[T4H].dir) ? gT[T1H].dir : 0;
+   gBias = (gT[gBa].dir == gT[gBb].dir) ? gT[gBa].dir : 0;
    int e = Sgn(aE7[0] - aE21[0]);
    gSetup = (gT[T1M].st == e) ? e : 0;
    Detect(new5);
@@ -2073,9 +2082,10 @@ void Panel()
    Btn("CLOSE", "CLOSE ALL", 108, clrFireBrick);
    Btn("RESUME", "RESUME", 204, gStopped ? clrSeaGreen : clrDimGray);
    color f = clrSilver;
-   Lbl(0, "M1 TREND SCALPER v1.02  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
+   Lbl(0, "M1 TREND SCALPER v1.03  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
    Lbl(1, "Status: " + gStatus, gStopped ? clrTomato : f);
-   Lbl(2, "Bias H1 " + BiasTxt(gT[T1H]) + " | H4 " + BiasTxt(gT[T4H]) + " | M1 setup " + DirTxt(gSetup), f);
+   string sa = (gBa == T1H) ? "Bias H1 " : "Bias M15 ", sb = (gBb == T4H) ? " | H4 " : " | H1 ";
+   Lbl(2, sa + BiasTxt(gT[gBa]) + sb + BiasTxt(gT[gBb]) + " | M1 setup " + DirTxt(gSetup), f);
    Lbl(3, "Score " + DirTxt((gBias != 0) ? gBias : gSetup) + " " + IntegerToString(gScore) + "/100", (gScore >= 60) ? clrLimeGreen : f);
    Lbl(4, "Sideways " + IntegerToString(gVotes) + "/7 | block " + ((gSbState == 0) ? "OFF " + IntegerToString(gSbN) + "/30" : ((gSbState == 1) ? "ON" : "TEST " + IntegerToString(gSbN) + "/10")), f);
    for(int i = 0; i < 2; i++)
@@ -2124,6 +2134,8 @@ int OnInit()
    trade.SetTypeFillingBySymbol(_Symbol);
    trade.LogLevel(LOG_LEVEL_ERRORS);
    ZeroState();
+   gBa = (InpBias == BIAS_H1_H4) ? T1H : T15M;
+   gBb = (InpBias == BIAS_H1_H4) ? T4H : T1H;
    //--- state of the last run
    gRef = Gv("REF", AccountInfoDouble(ACCOUNT_BALANCE));
    gBank = Gv("BANK", 0.0); gCommLot = Gv("COMM", 0.0);
