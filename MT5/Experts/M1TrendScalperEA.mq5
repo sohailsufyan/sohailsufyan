@@ -22,9 +22,9 @@
 //|   trail plans; the EA's own entry starts them (one cycle at a     |
 //|   time), their own start rules are not used.                      |
 //| LEARNING                                                          |
-//|   30 strategies and 10 indicators never open or stop a trade.     |
-//|   They are written down at every entry; after 30 closed trades a  |
-//|   tag's win rate changes its weight in the 0-100 score.           |
+//|   10 indicators never open a trade; the 30 setups open trades     |
+//|   from v1.05. All are written down at every entry; after 30       |
+//|   closed trades a tag's win rate changes its weight in the score. |
 //|   Built in: if 30 trades opened with 4+ of 7 sideways votes lost  |
 //|   money in total, such markets are skipped; every 24 h 10 test    |
 //|   trades at the smallest lot decide whether that stays.           |
@@ -74,7 +74,7 @@
 #property copyright "M1TrendScalper"
 #property version   "1.05"
 #property description "1-minute trend scalper for Gold and BTC: EMA 7/21 + structure, zones, smart trailing."
-#property description "No stop loss: DCA, martingale, hedge and recovery, each with its own inputs. Hedging account only."
+#property description "No stop loss: DCA, martingale, smart hedge and recovery (fixed ON). 8 inputs. Hedging account only."
 
 #include <Trade/Trade.mqh>
 
