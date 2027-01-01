@@ -1,4 +1,4 @@
-# M1TrendScalperEA v1.08 – Poori Guide (Gold aur BTC)
+# M1TrendScalperEA v1.09 – Poori Guide (Gold aur BTC)
 
 **Pehle yeh padhein**
 - Is EA me **SL nahi hai**. Loss wali trade ko DCA, martingale aur hedge se sambhalta hai. Ek taraf lamba move sab legs ko nuksaan deta hai. Martingale isko aur tez karta hai. Gap aaye to equity stop se neeche bhi ja sakta hai.
@@ -166,6 +166,28 @@ M15 se trend, M1 pe entry. Sab band (closed) candle pe check hote hain, repaint 
 - Lot wahi trend lot; high probability (input 10) in pe bhi lagta hai. DCA, hedge, trailing, recovery sab pehle jaisa.
 - Band karna ho to code me `InpM15 = false`.
 
+## 5c. 20 Next-Level setups (v1.09) – duplicate hata ke 12 jode
+**No repaint:** M5 / M15 / H1 ka har signal sirf band candle (shift 1) se. M1 entry bhi band candle pe.
+
+| Tag | HTF trend (band candle) | M1 entry (BUY; SELL ulta) |
+|---|---|---|
+| N1 | H1 close EMA 50 ke upar | Pichhli 5 candles ka low sweep, candle andar close |
+| N2 | M15 structure bullish break | Naye bullish FVG ke 50% se rejection green close |
+| N3 | M15 demand order block, pehli dastak | Bullish engulfing |
+| N8 | M15 ADX(14) > 22, +DI > −DI | Stoch RSI 20 ke upar cross (sell: 80 ke neeche) |
+| N9 | M5 Supertrend (10, 3) green | 2 red ke baad green candle, phir uske high ke upar close |
+| N10 | H1 MACD histogram 0 ke upar aur badh raha | VWAP chhu ke upar hold, upar close |
+| N11 | Pichhli M15 candle ka low sweep (CRT) | M1 wapas range ke andar close |
+| N14 | 3D / W HLOC level, 4 ghante me 1st–2nd touch | Rejection (pin ya engulfing) level se door (counter-scalp) |
+| N16 | Pichhli H1 aur M15 dono green | 3 candle ka chhota flag, high ke upar close |
+| N17 | M15 toota resistance ab support | Inside bar, mother bar ke high ke upar close |
+| N19 | M15 double bottom (W) | Neckline ke upar close |
+| N20 | H1 trend up | 10 candle box ka low fakeout, box ke beech ke upar green close |
+
+**Duplicate jo nahi jode (EA me pehle se the):** #4 = I12 (EQH/EQL sweep), #5 = I9 (OTE), #6 = M15-2, #7 = M15-4 (RSI 35/65), #12 = I4 (PDH/PDL sweep), #13 = S7 (D Open role reversal), #15 = I1 (Asian sweep), #18 = S5 (Bollinger squeeze).
+
+Sab setup ka niyam M15 setups jaisa: 15 minute me ek setup ek side pe ek trade, learning (loss wala setup har 10va signal), high probability lot bhi lagta hai. Document ka $ hedge / $ trailing engine abhi nahi joda (pichhla sawal dekho).
+
 ## 6. Inputs (12)
 | # | Input | Default | Matlab |
 |---|---|---|---|
@@ -247,7 +269,7 @@ Trade nahi ho raha to Experts tab me `M1TS: status ...` line aati hai (zyada se 
 
 ---
 
-## 8. v1.08 me kya badla
+## 8. v1.09 me kya badla
 - 30 scalping setup (MASTER, S1–S10, I1–I20) ab trade kholte hain. Learning kharab setup ko kam chalati hai.
 - Smart hedge: level toote to 60%, 8% DD pe 100% freeze, hedge ka profit poora recovery me.
 - Smart trail: bade level ke paas tight.
@@ -257,6 +279,7 @@ Trade nahi ho raha to Experts tab me `M1TS: status ...` line aati hai (zyada se 
 - v1.06: DCA lot aur DCA increment input (increment 0 = purana martingale ×1.3).
 - v1.07: high probability pe lot × input (input 10, 11). 1 = off.
 - v1.08: 5 naye M15 trend + M1 entry setup (M15-1 … M15-5).
+- v1.09: 20 next-level setup me se 12 naye (N1…N20), 8 duplicate apne aap hataye. Learning ke tag ab 57.
 - Koi SL/TP nahi, pehle jaisa.
 
 ## v1.04 me kya badla tha

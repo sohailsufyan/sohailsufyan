@@ -84,9 +84,20 @@
 //|   4 M15 ADX(14) > 22 with DI + M1 RSI(14) back over 35 / under 65 |
 //|   5 M15 Bollinger opening, price in that half + M1 SMA 20 bounce  |
 //|   They follow the M15 trend (not the H1 filter of the 30 setups). |
+//| v1.09                                                             |
+//|   12 more (N1 ... N20, closed HTF candles, no repaint):           |
+//|   N1 H1 EMA 50 + M1 micro sweep   N2 M15 structure + M1 FVG 50%   |
+//|   N3 M15 order block 1st touch + M1 engulfing                     |
+//|   N8 M15 ADX + M1 Stoch RSI 20/80 N9 M5 Supertrend + M1 pullback  |
+//|   N10 H1 MACD hist + M1 VWAP hold N11 M15 CRT sweep + M1 back in  |
+//|   N14 3D / W level 1st-2nd touch  N16 H1 + M15 colour + M1 flag   |
+//|   N17 M15 S/R flip + inside bar   N19 M15 double bottom / top     |
+//|   N20 H1 trend + M1 box sweep                                     |
+//|   Left out as duplicates: N4 (I12), N5 (I9), N6 (M15-2),          |
+//|   N7 (M15-4), N12 (I4), N13 (S7), N15 (I1), N18 (S5).             |
 //+------------------------------------------------------------------+
 #property copyright "M1TrendScalper"
-#property version   "1.08"
+#property version   "1.09"
 #property description "1-minute trend scalper for Gold and BTC: EMA 7/21 + structure, zones, smart trailing."
 #property description "No stop loss: DCA (own lot + increment), smart hedge, recovery, high-probability lot. 12 inputs. Hedging account only."
 
@@ -187,8 +198,8 @@ const int      InpTesterGmt   = 2;          // Strategy Tester only: server time
 #define NTF     8
 #define NSTR    30
 #define NIND    10
-#define NTAG    45
-#define NM15    5       // M15 trend + M1 entry setups: tags 40-44
+#define NTAG    57
+#define NM15    17      // HTF trend + M1 entry setups: tags 40-56 (M15-1..5, N1..N20 without duplicates)
 #define NSW     8
 #define VPB     4000
 #define ROLE_T  0
@@ -209,7 +220,8 @@ string TAGN[NTAG] = {"MASTER", "S1", "S2", "S4", "S5", "S6", "S7", "S8", "S9", "
                      "I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9", "I10",
                      "I11", "I12", "I13", "I14", "I15", "I16", "I17", "I18", "I19", "I20",
                      "MACD", "RSI", "STOCHRSI", "DIV7", "PIVOT", "EMA50/200", "VOLUME", "VWAP", "POC", "D1",
-                     "M15-1", "M15-2", "M15-3", "M15-4", "M15-5"};
+                     "M15-1", "M15-2", "M15-3", "M15-4", "M15-5",
+                     "N1", "N2", "N3", "N8", "N9", "N10", "N11", "N14", "N16", "N17", "N19", "N20"};
 
 struct TfData
 {
@@ -1405,11 +1417,13 @@ bool OpenPos(int side, int role, double lot, string why)
       return false;
    }
    long id = (long)trade.ResultOrder(); // hedging account: position id = opening order
-   double mask = 0.0, info = (double)(gVotes + 100 * role);
+   double mask = 0.0, mask2 = 0.0, info = (double)(gVotes + 100 * role);
    if(role == ROLE_T)
    {
       double bit = 1.0;
-      for(int k = 0; k < NTAG; k++) { if(gTagDir[k] == side) mask += bit; bit *= 2.0; }
+      for(int k = 0; k < 40; k++) { if(gTagDir[k] == side) mask += bit; bit *= 2.0; }
+      bit = 1.0; // tags 40+ in a second number (a double keeps 53 bits exactly)
+      for(int k = 40; k < NTAG; k++) { if(gTagDir[k] == side) mask2 += bit; bit *= 2.0; }
       if(InpSideBlock && gSbState == 2 && gVotes >= 4) { info += 10.0; gSbSent++; }
    }
    else if(gC[Ix(side)].oldest >= 0) // DCA and hedge orders belong to the first trade's record
@@ -1417,7 +1431,7 @@ bool OpenPos(int side, int role, double lot, string why)
       double v = Gv(PK(gP[gC[Ix(side)].oldest].id, "V"), 0.0);
       info = MathMod(v, 100.0) + 100.0 * role;
    }
-   if(id > 0) { GvSet(PK(id, "M"), mask); GvSet(PK(id, "V"), info); }
+   if(id > 0) { GvSet(PK(id, "M"), mask); GvSet(PK(id, "M2"), mask2); GvSet(PK(id, "V"), info); }
    gLastEnt = ((type > 0) ? "BUY " : "SELL ") + DoubleToString(lot, 2) + " " + rn + " " + why;
    if(role == ROLE_T)
    {
@@ -1612,7 +1626,7 @@ bool Trouble()
 void LearnClosed(long id) // a position of this EA is fully closed
 {
    if(!GlobalVariableCheck(gPfx + PK(id, "V"))) return;
-   double mask = Gv(PK(id, "M"), 0.0);
+   double mask = Gv(PK(id, "M"), 0.0), mask2 = Gv(PK(id, "M2"), 0.0);
    int v = (int)Gv(PK(id, "V"), 0.0);
    if(!HistorySelectByPosition(id)) return;
    double pl = 0.0;
@@ -1624,7 +1638,7 @@ void LearnClosed(long id) // a position of this EA is fully closed
       pl += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP) + HistoryDealGetDouble(d, DEAL_COMMISSION) + HistoryDealGetDouble(d, DEAL_FEE);
    }
    if(out == 0) return; // not closed yet, or the history is late: later again
-   GvDel(PK(id, "M")); GvDel(PK(id, "V"));
+   GvDel(PK(id, "M")); GvDel(PK(id, "M2")); GvDel(PK(id, "V"));
    int role = v / 100, test = (v % 100) / 10, votes = v % 10;
    if(role == ROLE_T)
    {
@@ -1632,6 +1646,7 @@ void LearnClosed(long id) // a position of this EA is fully closed
       if(win) gAllW++; else gAllL++;
       for(int k = 0; k < NTAG; k++)
       {
+         if(k == 40) mask = mask2;
          if(MathMod(mask, 2.0) > 0.5) { if(win) gW[k]++; else gL[k]++; }
          mask = MathFloor(mask / 2.0);
       }
@@ -2071,7 +2086,7 @@ double SdNF(const MqlRates &r[], int q, double &mid) // 20-candle SMA and standa
 }
 void M15Detect() // sets gTagDir[40..44] for the M1 candle that just closed
 {
-   for(int k = 0; k < NM15; k++) gTagDir[NSTR + NIND + k] = 0;
+   for(int k = 0; k < 5; k++) gTagDir[NSTR + NIND + k] = 0;
    if(n1 < 60 || n15 < 60 || !gT[T15M].ok) return;
    double e9[], e20[], f20[];
    EmaNF(m1, n1, 9, e9);
@@ -2107,6 +2122,204 @@ void M15Detect() // sets gTagDir[40..44] for the M1 candle that just closed
       if(c15 < mid15 && m1[0].high >= mid1 && c < mid1 && up1 < 0) gTagDir[44] = -1;
    }
 }
+//+------------------------------------------------------------------+
+//| N setups: HTF trend (M5 / M15 / H1 closed candles) + M1 entry     |
+//+------------------------------------------------------------------+
+MqlRates h1[];
+int      nh = 0;
+datetime gH1Load = 0;
+double   gH1Hist0 = 0.0, gH1Hist1 = 0.0;      // H1 MACD histogram of the last 2 closed candles
+bool LoadH1()
+{
+   datetime bt = iTime(_Symbol, PERIOD_H1, 1);
+   if(bt == 0) return (nh > 0);
+   if(bt == gH1Load && nh > 0) return true;
+   MqlRates r[];
+   int n = CopyRates(_Symbol, PERIOD_H1, 1, 150, r); // oldest first, closed candles only
+   if(n < 60) { nh = 0; return false; }
+   ArrayResize(h1, n);
+   for(int i = 0; i < n; i++) h1[i] = r[n - 1 - i];
+   double c[], a[], b[], e[];
+   ArrayResize(c, n);
+   for(int i = 0; i < n; i++) c[i] = r[i].close;
+   EmaArr(c, n, 12, a);
+   EmaArr(c, n, 26, b);
+   for(int i = 0; i < n; i++) a[i] -= b[i];
+   EmaArr(a, n, 9, e);
+   gH1Hist0 = a[n - 1] - e[n - 1]; gH1Hist1 = a[n - 2] - e[n - 2];
+   nh = n; gH1Load = bt;
+   return true;
+}
+int SuperTrend(const MqlRates &r[], int n) // Supertrend(10, 3) at r[0] (newest first): 1 green, -1 red
+{
+   int m = MathMin(n - 1, 300);
+   if(m < 40) return 0;
+   double atr = 0.0, fu = 0.0, fl = 0.0;
+   int dir = 1, c = 0;
+   for(int i = m - 1; i >= 0; i--)
+   {
+      double tr = MathMax(r[i].high, r[i + 1].close) - MathMin(r[i].low, r[i + 1].close);
+      c++;
+      atr += (tr - atr) / ((c <= 10) ? c : 10.0);
+      double hl = (r[i].high + r[i].low) / 2.0, bu = hl + 3.0 * atr, bl = hl - 3.0 * atr;
+      if(c == 1) { fu = bu; fl = bl; continue; }
+      double pc = r[i + 1].close;
+      fu = (bu < fu || pc > fu) ? bu : fu;
+      fl = (bl > fl || pc < fl) ? bl : fl;
+      if(dir > 0 && r[i].close < fl) dir = -1;
+      else if(dir < 0 && r[i].close > fu) dir = 1;
+   }
+   return dir;
+}
+double StochK(int i) // M1 Stoch RSI %K (14, 3) at candle i
+{
+   double k = 0.0;
+   for(int j = i; j < i + 3; j++)
+   {
+      double lo = 101.0, hi = -1.0;
+      for(int z = j; z < j + 14; z++) { lo = MathMin(lo, aRsi[z]); hi = MathMax(hi, aRsi[z]); }
+      k += (hi > lo) ? 100.0 * (aRsi[j] - lo) / (hi - lo) : 50.0;
+   }
+   return k / 3.0;
+}
+void NDetect() // sets gTagDir[45..56] for the M1 candle that just closed
+{
+   for(int k = 45; k < NTAG; k++) gTagDir[k] = 0;
+   if(n1 < 60 || n5 < 60 || n15 < 60 || !gT[T15M].ok || !gT[T1H].ok || !LoadH1()) return;
+   double a1 = A1(), a15 = A15(), c = m1[0].close, w = ZoneW();
+   int col = Sgn(c - m1[0].open);
+   //--- N1 H1 close vs EMA 50 + M1 micro swing (5 candles) swept, close back inside
+   int hb = Sgn(h1[0].close - gT[T1H].e50);
+   double ml = m1[1].low, mh = m1[1].high;
+   for(int i = 2; i <= 5; i++) { ml = MathMin(ml, m1[i].low); mh = MathMax(mh, m1[i].high); }
+   if(hb > 0 && m1[0].low < ml && c > ml) gTagDir[45] = 1;
+   if(hb < 0 && m1[0].high > mh && c < mh) gTagDir[45] = -1;
+   //--- N2 M15 structure + rejection at the 50% of the newest unfilled M1 gap (FVG) of that side
+   int d2 = gT[T15M].st;
+   for(int i = 2; i <= 30 && d2 != 0; i++)
+   {
+      double top = 0.0, bot = 0.0;
+      if(Fvg(m1, i, top, bot) != d2) continue;
+      bool filled = false;
+      for(int j = i - 1; j >= 1 && !filled; j--) filled = (d2 > 0) ? (m1[j].close < bot) : (m1[j].close > top);
+      double mid = (top + bot) / 2.0;
+      if(!filled && col == d2 && ((d2 > 0) ? (m1[0].low <= mid && c > mid) : (m1[0].high >= mid && c < mid))) gTagDir[46] = d2;
+      break; // the newest gap only
+   }
+   //--- N3 M15 order block (last opposite candle before a strong break), first touch + M1 engulfing
+   for(int j = 2; j <= 40 && j + 1 < n15; j++)
+   {
+      int d = 0;
+      if(m15[j].close < m15[j].open && StrongBar(m15, j - 1, a15) > 0 && m15[j - 1].close > m15[j].high) d = 1;
+      else if(m15[j].close > m15[j].open && StrongBar(m15, j - 1, a15) < 0 && m15[j - 1].close < m15[j].low) d = -1;
+      if(d == 0) continue;
+      double top = m15[j].high, bot = m15[j].low;
+      bool used = false;
+      for(int q = j - 2; q >= 0 && !used; q--) used = (d > 0) ? (m15[q].low <= top) : (m15[q].high >= bot);
+      bool in = (d > 0) ? (m1[0].low <= top && c >= bot) : (m1[0].high >= bot && c <= top);
+      if(!used && in && Engulf(m1, 0) == d) gTagDir[47] = d;
+      break; // the newest block only
+   }
+   //--- N8 M15 ADX(14) > 22 with DI + M1 Stoch RSI crosses 20 up (80 down)
+   int di = 0;
+   double adx = AdxNF(m15, n15, di);
+   if(adx > 22.0 && n1 > 20)
+   {
+      double k0 = StochK(0), k1 = StochK(1);
+      if(di > 0 && k1 < 20.0 && k0 >= 20.0) gTagDir[48] = 1;
+      if(di < 0 && k1 > 80.0 && k0 <= 80.0) gTagDir[48] = -1;
+   }
+   //--- N9 M5 Supertrend + M1: 2 candles against, one with the trend, then a close beyond it
+   int st = SuperTrend(m5, n5);
+   int c1 = Sgn(m1[1].close - m1[1].open), c2 = Sgn(m1[2].close - m1[2].open), c3 = Sgn(m1[3].close - m1[3].open);
+   if(st > 0 && c1 > 0 && c2 < 0 && c3 < 0 && c > m1[1].high) gTagDir[49] = 1;
+   if(st < 0 && c1 < 0 && c2 > 0 && c3 > 0 && c < m1[1].low) gTagDir[49] = -1;
+   //--- N10 H1 MACD histogram above 0 and rising + M1 holds above VWAP (mirror for sell)
+   if(gVwap > 0.0)
+   {
+      if(gH1Hist0 > 0.0 && gH1Hist0 > gH1Hist1 && m1[0].low <= gVwap + 0.2 * a1 && c > gVwap && m1[1].close > gVwap) gTagDir[50] = 1;
+      if(gH1Hist0 < 0.0 && gH1Hist0 < gH1Hist1 && m1[0].high >= gVwap - 0.2 * a1 && c < gVwap && m1[1].close < gVwap) gTagDir[50] = -1;
+   }
+   //--- N11 CRT: the last closed M15 candle's low (high) swept by M1, close back inside its range
+   if(m1[0].time >= m15[0].time + 900)
+   {
+      double rh = m15[0].high, rl = m15[0].low;
+      if(m1[0].low < rl && c > rl && c < rh) gTagDir[51] = 1;
+      if(m1[0].high > rh && c < rh && c > rl) gTagDir[51] = -1;
+   }
+   //--- N14 3D / W HLOC level, 1st or 2nd touch in the last 4 hours, M1 rejection away from it
+   for(int z = 0; z < gZn && gTagDir[52] == 0; z++)
+   {
+      if(gZ[z].tier != 4 && gZ[z].tier != 5) continue;
+      double L = gZ[z].px;
+      if(m1[0].low > L + w || m1[0].high < L - w) continue;
+      int d = RejDir(m1, 0, a1);
+      if(d == 0 || d * (c - L) <= 0.0) continue;
+      int touch = 0;
+      bool was = false;
+      for(int i = 0; i < MathMin(n1, 240); i++)
+      {
+         bool t = (m1[i].low <= L + w && m1[i].high >= L - w);
+         if(t && !was) touch++;
+         was = t;
+      }
+      if(touch <= 2) gTagDir[52] = d;
+   }
+   //--- N16 last H1 and M15 candles the same colour + M1 3-candle flag broken that way
+   int hcol = Sgn(h1[0].close - h1[0].open);
+   if(hcol != 0 && hcol == Sgn(m15[0].close - m15[0].open))
+   {
+      double fh = MathMax(m1[1].high, MathMax(m1[2].high, m1[3].high)), fl = MathMin(m1[1].low, MathMin(m1[2].low, m1[3].low));
+      if(fh - fl <= 1.2 * a1)
+      {
+         if(hcol > 0 && c > fh) gTagDir[53] = 1;
+         if(hcol < 0 && c < fl) gTagDir[53] = -1;
+      }
+   }
+   //--- N17 M15 broken swing high holds as support (low as resistance) + M1 inside bar broken that way
+   bool ib = (m1[1].high <= m1[2].high && m1[1].low >= m1[2].low);
+   for(int d = 1; d >= -1 && ib && gTagDir[54] == 0; d -= 2)
+   {
+      double sp[3];
+      int sx[3];
+      int cnt = Swings(m15, MathMin(n15, 80), d > 0, 3, sp, sx);
+      for(int q = 0; q < cnt; q++)
+      {
+         double L = sp[q];
+         bool brk = false;
+         for(int t = sx[q] - 1; t >= 0 && !brk; t--) brk = (d * (m15[t].close - L) > 0.0);
+         if(!brk) continue;
+         bool at = (d > 0) ? (MathMin(m1[1].low, m1[2].low) <= L + w && m1[1].low >= L - 2.0 * w)
+                           : (MathMax(m1[1].high, m1[2].high) >= L - w && m1[1].high <= L + 2.0 * w);
+         if(at && d * (m15[0].close - L) > 0.0 && d * (c - ((d > 0) ? m1[2].high : m1[2].low)) > 0.0) gTagDir[54] = d;
+         break; // the newest broken swing only
+      }
+   }
+   //--- N19 M15 double bottom (top) + M1 close through the neckline
+   for(int d = 1; d >= -1 && gTagDir[55] == 0; d -= 2)
+   {
+      double sp[2];
+      int sx[2];
+      if(Swings(m15, MathMin(n15, 80), d < 0, 2, sp, sx) < 2) continue;
+      if(sx[0] > 30 || sx[1] - sx[0] < 5 || MathAbs(sp[0] - sp[1]) > 0.3 * a15) continue;
+      double neck = (d > 0) ? m15[sx[0] + 1].high : m15[sx[0] + 1].low;
+      for(int t = sx[0] + 1; t < sx[1]; t++) neck = (d > 0) ? MathMax(neck, m15[t].high) : MathMin(neck, m15[t].low);
+      bool done = false;
+      for(int t = sx[0] - 1; t >= 0 && !done; t--) done = (d * (m15[t].close - neck) > 0.0);
+      if(!done && d * (c - neck) > 0.0 && d * (m1[1].close - neck) <= 0.0) gTagDir[55] = d;
+   }
+   //--- N20 H1 trend + M1 10-candle box: false break of the far side, close beyond the middle
+   int hd = gT[T1H].dir;
+   if(hd != 0)
+   {
+      double bh = m1[2].high, bl = m1[2].low;
+      for(int i = 3; i <= 11; i++) { bh = MathMax(bh, m1[i].high); bl = MathMin(bl, m1[i].low); }
+      double mid = (bh + bl) / 2.0;
+      bool fake = (hd > 0) ? (MathMin(m1[0].low, m1[1].low) < bl) : (MathMax(m1[0].high, m1[1].high) > bh);
+      if(bh > bl && bh - bl <= 2.5 * a1 && fake && col == hd && hd * (c - mid) > 0.0) gTagDir[56] = hd;
+   }
+}
+
 void M15Entries()
 {
    for(int k = 0; k < NM15; k++)
@@ -2183,6 +2396,7 @@ bool NewBar(datetime bt)
    else gGo = (gTrend != 0 && e == gTrend) ? gTrend : 0;    // M1 EMA 7/21 on the side of the H1 trend
    Detect(new5);
    M15Detect();
+   NDetect();
    LearnSweep();
    SidewaysDecide();
    TagsNow();
@@ -2309,7 +2523,7 @@ void Panel()
    Btn("CLOSE", "CLOSE ALL", 108, clrFireBrick);
    Btn("RESUME", "RESUME", 204, gStopped ? clrSeaGreen : clrDimGray);
    color f = clrSilver;
-   Lbl(0, "M1 TREND SCALPER v1.08  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
+   Lbl(0, "M1 TREND SCALPER v1.09  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
    Lbl(1, "Status: " + gStatus, gStopped ? clrTomato : f);
    Lbl(2, "Trend " + DirTxt(gTrend) + " | H1 " + BiasTxt(gT[T1H]) + " | H4 " + BiasTxt(gT[T4H]) + " | M1 " + DirTxt(gSetup), f);
    Lbl(3, "Score " + DirTxt((gBias != 0) ? gBias : gSetup) + " " + IntegerToString(gScore) + "/100 | setups " + ((InpStrat == 0) ? "OFF" : ((InpStrat == 1) ? "with trend" : "both sides")) + " | fast " + (InpFast ? "ON" : "OFF"), (gScore >= 60) ? clrLimeGreen : f);
