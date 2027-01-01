@@ -1,4 +1,4 @@
-# M1TrendScalperEA v1.09 – Poori Guide (Gold aur BTC)
+# M1TrendScalperEA v1.10 – Poori Guide (Gold aur BTC)
 
 **Pehle yeh padhein**
 - Is EA me **SL nahi hai**. Loss wali trade ko DCA, martingale aur hedge se sambhalta hai. Ek taraf lamba move sab legs ko nuksaan deta hai. Martingale isko aur tez karta hai. Gap aaye to equity stop se neeche bhi ja sakta hai.
@@ -188,6 +188,12 @@ M15 se trend, M1 pe entry. Sab band (closed) candle pe check hote hain, repaint 
 
 Sab setup ka niyam M15 setups jaisa: 15 minute me ek setup ek side pe ek trade, learning (loss wala setup har 10va signal), high probability lot bhi lagta hai. Document ka $ hedge / $ trailing engine abhi nahi joda (pichhla sawal dekho).
 
+## 5d. Trend chalta rahe (v1.10)
+- **Basket me DCA lagi ho** tab bhi, agar wo side H1 trend ki side hai, to nayi trend / setup trades lagti rehti hain. Sirf **hedge** laga ho ya side trend ke ulte ho tab rukti hain (`BASKET IN RECOVERY`).
+- **Max 3 trend trades** me ab sirf **loss wali** trades gini jaati hain. Profit wali aur lock wali trades trend ko nahi rokti.
+- Baaki rok wahi: 1 ATR faasla, ek candle ek trade, Max total lot, agle zone ka loss, Max DD.
+- Dhyan: basket me nayi trades judne se us basket ka lot badhta hai. Max total lot isko rokta hai.
+
 ## 6. Inputs (12)
 | # | Input | Default | Matlab |
 |---|---|---|---|
@@ -269,7 +275,7 @@ Trade nahi ho raha to Experts tab me `M1TS: status ...` line aati hai (zyada se 
 
 ---
 
-## 8. v1.09 me kya badla
+## 8. v1.10 me kya badla
 - 30 scalping setup (MASTER, S1–S10, I1–I20) ab trade kholte hain. Learning kharab setup ko kam chalati hai.
 - Smart hedge: level toote to 60%, 8% DD pe 100% freeze, hedge ka profit poora recovery me.
 - Smart trail: bade level ke paas tight.
@@ -279,6 +285,7 @@ Trade nahi ho raha to Experts tab me `M1TS: status ...` line aati hai (zyada se 
 - v1.06: DCA lot aur DCA increment input (increment 0 = purana martingale ×1.3).
 - v1.07: high probability pe lot × input (input 10, 11). 1 = off.
 - v1.08: 5 naye M15 trend + M1 entry setup (M15-1 … M15-5).
+- v1.10: DCA wale basket me bhi H1 trend ki taraf nayi trades; max 3 me sirf loss wali trades ginti.
 - v1.09: 20 next-level setup me se 12 naye (N1…N20), 8 duplicate apne aap hataye. Learning ke tag ab 57.
 - Koi SL/TP nahi, pehle jaisa.
 

@@ -95,9 +95,13 @@
 //|   N20 H1 trend + M1 box sweep                                     |
 //|   Left out as duplicates: N4 (I12), N5 (I9), N6 (M15-2),          |
 //|   N7 (M15-4), N12 (I4), N13 (S7), N15 (I1), N18 (S5).             |
+//| v1.10                                                             |
+//|   Trend keeps running: a side with DCA legs still takes new trades|
+//|   when it is the H1 trend side (not while hedged), and only trend |
+//|   trades in loss count for the max of 3 open per side.            |
 //+------------------------------------------------------------------+
 #property copyright "M1TrendScalper"
-#property version   "1.09"
+#property version   "1.10"
 #property description "1-minute trend scalper for Gold and BTC: EMA 7/21 + structure, zones, smart trailing."
 #property description "No stop loss: DCA (own lot + increment), smart hedge, recovery, high-probability lot. 12 inputs. Hedging account only."
 
@@ -151,7 +155,7 @@ const bool     InpPullback    = true;       // Re-entry: EMA 7-21 pullback
 const bool     InpRetrace     = true;       // Re-entry: 38-62% retracement
 const bool     InpReject      = true;       // Re-entry: rejection wick at zone / EMA21 / HL
 const bool     InpVwapPoc     = true;       // Re-entry: rejection wick at VWAP / POC
-const int      InpMaxTrend    = 3;          // Max open trend trades per side without locked profit
+const int      InpMaxTrend    = 3;          // Max open trend trades in loss per side (winning and locked ones do not count)
 const double   InpSpacing     = 1.0;        // Min gap between trades (x ATR M1; half in a strong trend)
 
 const bool     InpTrail       = true;       // Smart trailing ON
@@ -2002,8 +2006,11 @@ bool TryEntry(int side, string why)
    double lot = InpStartLot;
    if(InpSystem == SYS_CUSTOM)
    {
-      if(gC[ix].nD > 0 || gC[ix].nH > 0) { gStatus = "BASKET IN RECOVERY"; return false; }
-      if(gC[ix].nT >= InpMaxTrend) { gStatus = "MAX OPEN TREND TRADES"; return false; }
+      // trend keeps running: a basket in DCA still takes trades on the side of the H1 trend (not while hedged)
+      if(gC[ix].nH > 0 || (gC[ix].nD > 0 && side != gTrend)) { gStatus = "BASKET IN RECOVERY"; return false; }
+      int lose = 0; // open trend trades in loss (locked-profit and winning ones do not hold the trend back)
+      for(int i = 0; i < gPn; i++) if(gP[i].side == side && gP[i].role == ROLE_T && gP[i].sl <= 0.0 && gP[i].net < 0.0) lose++;
+      if(lose >= InpMaxTrend) { gStatus = "MAX OPEN TREND TRADES"; return false; }
       double sp = InpSpacing * A1() * ((TrailMult(side) == InpTrailLoose) ? 0.5 : 1.0);
       double px = (side > 0) ? gAsk : gBid;
       for(int i = 0; i < gPn; i++)
@@ -2523,7 +2530,7 @@ void Panel()
    Btn("CLOSE", "CLOSE ALL", 108, clrFireBrick);
    Btn("RESUME", "RESUME", 204, gStopped ? clrSeaGreen : clrDimGray);
    color f = clrSilver;
-   Lbl(0, "M1 TREND SCALPER v1.09  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
+   Lbl(0, "M1 TREND SCALPER v1.10  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
    Lbl(1, "Status: " + gStatus, gStopped ? clrTomato : f);
    Lbl(2, "Trend " + DirTxt(gTrend) + " | H1 " + BiasTxt(gT[T1H]) + " | H4 " + BiasTxt(gT[T4H]) + " | M1 " + DirTxt(gSetup), f);
    Lbl(3, "Score " + DirTxt((gBias != 0) ? gBias : gSetup) + " " + IntegerToString(gScore) + "/100 | setups " + ((InpStrat == 0) ? "OFF" : ((InpStrat == 1) ? "with trend" : "both sides")) + " | fast " + (InpFast ? "ON" : "OFF"), (gScore >= 60) ? clrLimeGreen : f);
