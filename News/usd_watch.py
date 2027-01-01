@@ -26,6 +26,8 @@ MOVES = {"BTC": (("BTC-USD",), 1.0), "GOLD": (("GC=F", "XAUT-USD"), 0.5), "DXY":
          "US CRUDE OIL": (("CL=F", "BZ=F"), 2.0), "US 10Y YIELD": (("%5ETNX",), 1.0)}
 # forum threads, broker and system pages of ForexFactory and Myfxbook
 FORUM = re.compile(r"\| Page \d|Trading Profile|Review And Rating|Trading System|\bbrokers?\b|\?\s+- Myfxbook", re.I)
+# local war reports that do not move gold, BTC or the dollar
+LOCAL = re.compile(r"\b(gaza|palestinian\w*|ukrain\w*|russian? (attacks?|army|kills?))\b", re.I)
 # told at once, without waiting for a price move: news of a kind that usually moves gold, BTC or the dollar
 MAJOR = re.compile(
     r"\b(iran\w*|tehran|hormuz|cuba|havana)\b"
@@ -207,7 +209,7 @@ def main():
                 if link in state["seen"]:
                     continue
                 state["seen"].append(link)
-                if now - t > MAX_AGE or FORUM.search(text) or (name != "TRUMP POST" and not WORDS.search(text)) or repeat(text, state["told"]):
+                if now - t > MAX_AGE or FORUM.search(text) or (name != "TRUMP POST" and not WORDS.search(text)) or LOCAL.search(text) and not MAJOR.search(text) or repeat(text, state["told"]):
                     continue
                 state["told"].append(sorted(words(text)))
                 if not first and MAJOR.search(text):
