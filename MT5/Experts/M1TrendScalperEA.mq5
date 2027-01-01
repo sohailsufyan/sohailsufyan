@@ -39,7 +39,7 @@
 //|   Needs a HEDGING account.                                        |
 //+------------------------------------------------------------------+
 #property copyright "M1TrendScalper"
-#property version   "1.00"
+#property version   "1.01"
 #property description "1-minute trend scalper for Gold and BTC: EMA 7/21 + structure, zones, smart trailing."
 #property description "No stop loss: DCA, martingale, hedge and recovery, each with its own inputs. Hedging account only."
 
@@ -117,7 +117,7 @@ input double   InpSysTarget   = 1.0;        // Dollar target / trail multiplier
 input group "Protection"
 input double   InpEqStop      = 20.0;       // Equity stop: close all at this drop % (0 = OFF)
 input int      InpStopHours   = 0;          // After the equity stop: start again after hours (0 = RESUME button)
-input double   InpMaxLots     = 0.20;       // Max total lot (all open EA trades)
+input double   InpMaxLots     = 0.20;       // Max total lot (open EA trades on this symbol)
 input bool     InpProject     = true;       // Check the loss at the next zone before each order
 input double   InpDayLoss     = 0.0;        // Max daily loss %: no new trades (0 = OFF)
 input double   InpDayLock     = 0.0;        // Daily profit % to lock: no new trades after giving back 30% (0 = OFF)
@@ -260,6 +260,8 @@ int      gSbSent = 0;
 int      gTagDir[NTAG];
 
 //--- account state
+double   gDepMs = 0.0, gBalOld = 0.0, gBalNew = 0.0, gBalDrop = 0.0; // deposits counted up to here, balance last seen
+long     gBalAt = 0;
 double   gRef = 0.0, gDayEq = 0.0, gDayPeak = 0.0, gBank = 0.0, gCommLot = 0.0;
 int      gDay = -1;
 bool     gStopped = false, gPaused = false;
@@ -1184,7 +1186,6 @@ int ScoreFor(int dir) // 0-100: how much of the evidence agrees
 //| positions of this EA                                              |
 //+------------------------------------------------------------------+
 double gPeak[2], gHc[2];
-bool   gHedging = false;
 
 void Snap()
 {
@@ -1283,6 +1284,7 @@ bool ProjectOk(int side, double lot)
 bool OpenPos(int side, int role, double lot, string why)
 {
    if(gNow < gRetry || gNow - gSent[Ix(side)] < 1000) return false;
+   if(ValLot(1.0) <= 0.0) { gStatus = "BROKER SENDS NO TICK VALUE"; return false; }
    lot = NormLot(lot);
    int type = (role == ROLE_H) ? -side : side;
    if(role != ROLE_H)
@@ -1344,23 +1346,57 @@ void SaveState()
    GvSet("STOP", gStopped ? 1.0 : 0.0); GvSet("STOPAT", (double)gStopAt); GvSet("PAUSE", gPaused ? 1.0 : 0.0);
    GvSet("CALL", gCloseAll ? 1.0 : 0.0);
    GvSet("DAY", (double)gDay); GvSet("DAYEQ", gDayEq); GvSet("DAYPK", gDayPeak);
-   GvSet("SEEN", (double)TimeCurrent());
+   GvSet("DEPMS", gDepMs);
    for(int i = 0; i < 2; i++)
    {
       string s = IntegerToString(i);
       GvSet("PK" + s, gPeak[i]); GvSet("HC" + s, gHc[i]); GvSet("CL" + s, gClosing[i] ? 1.0 : 0.0); GvSet("CD" + s, gHedgeCool[i]);
    }
+   GlobalVariablesFlush();
+}
+
+// deposits and withdrawals are no profit or loss: move the references, each one exactly once
+void SyncMoney()
+{
+   if(MQLInfoInteger(MQL_TESTER)) return;
+   if(!HistorySelect((datetime)(long)(gDepMs / 1000.0), TimeTradeServer() + 86400)) return;
+   double b = 0.0, last = gDepMs;
+   for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
+   {
+      ulong d = HistoryDealGetTicket(i);
+      if(d == 0 || HistoryDealGetInteger(d, DEAL_TYPE) != DEAL_TYPE_BALANCE) continue;
+      double t = (double)HistoryDealGetInteger(d, DEAL_TIME_MSC);
+      if(t <= gDepMs) continue;
+      b += HistoryDealGetDouble(d, DEAL_PROFIT);
+      last = MathMax(last, t);
+   }
+   double old = (double)(TimeTradeServer() - 7 * 86400) * 1000.0; // no need to read older deals again
+   if(last <= gDepMs) { if(gReady && old > gDepMs) gDepMs = old; return; }
+   gDepMs = last;
+   gRef += b; gDayEq += b; gDayPeak += b;
+   Print("M1TS: deposit / withdrawal ", DoubleToString(b, 2), ", balance reference ", DoubleToString(gRef, 2));
+   SaveState();
 }
 
 void Guard()
 {
    double eq = AccountInfoDouble(ACCOUNT_EQUITY), bal = AccountInfoDouble(ACCOUNT_BALANCE);
-   if(bal > gRef) gRef = bal;
+   if(bal != gBalOld) { gBalOld = bal; SyncMoney(); }
+   if(bal != gBalNew) { gBalDrop = gBalNew - bal; gBalNew = bal; gBalAt = gNow; }
+   if(bal > gRef && gNow - gBalAt >= 5000) // 5 s later its deal is surely in the history
+   {
+      SyncMoney();
+      if(bal > gRef) gRef = bal;
+   }
    int day = (int)((long)TimeCurrent() / 86400);
    if(day != gDay) { gDay = day; gDayEq = eq; gDayPeak = eq; }
-   if(eq > gDayPeak) gDayPeak = eq;
-   if(gStopped && InpStopHours > 0 && !gCloseAll && TimeCurrent() >= gStopAt + InpStopHours * 3600) Resume();
-   if(InpEqStop > 0.0 && !gStopped && gRef > 0.0 && eq <= gRef * (1.0 - InpEqStop / 100.0))
+   if(eq > gDayPeak && gNow - gBalAt >= 5000) gDayPeak = eq;
+   if(gStopped && InpStopHours > 0 && !gCloseAll && TimeCurrent() >= gStopAt + InpStopHours * 3600) Resume(gPaused);
+   double lim = gRef * (1.0 - InpEqStop / 100.0);
+   // the balance just fell: give a withdrawal 2 s to show up in the history, it is not a loss
+   bool wait = (gBalDrop > 0.0 && gNow - gBalAt < 2000 && eq + gBalDrop > lim);
+   if(InpEqStop > 0.0 && !gStopped && eq <= lim) { SyncMoney(); lim = gRef * (1.0 - InpEqStop / 100.0); }
+   if(InpEqStop > 0.0 && !gStopped && !wait && gRef > 0.0 && eq <= lim)
    {
       gStopped = true; gStopAt = TimeCurrent(); gCloseAll = true;
       Note("EQUITY STOP: " + DoubleToString(100.0 * (gRef - eq) / gRef, 1) + "% down, closing all EA trades");
@@ -1378,9 +1414,9 @@ void Guard()
       }
    }
 }
-void Resume()
+void Resume(bool keepPause)
 {
-   gStopped = false; gPaused = false;
+   gStopped = false; gPaused = keepPause;
    gRef = AccountInfoDouble(ACCOUNT_BALANCE);
    gDayEq = AccountInfoDouble(ACCOUNT_EQUITY); gDayPeak = gDayEq;
    Print("M1TS: trading resumed, new reference balance ", DoubleToString(gRef, 2));
@@ -1441,7 +1477,12 @@ bool NewTradesOk(string &why)
 //+------------------------------------------------------------------+
 //| learning                                                          |
 //+------------------------------------------------------------------+
-string LearnFile() { return gPfx + "learn.csv"; }
+string LearnFile()
+{
+   string f = gPfx + "learn.csv";
+   StringReplace(f, "/", "-");
+   return f;
+}
 void LearnSave()
 {
    if(MQLInfoInteger(MQL_TESTER)) return;
@@ -1482,12 +1523,14 @@ void LearnClosed(long id) // a position of this EA is fully closed
    int v = (int)Gv(PK(id, "V"), 0.0);
    if(!HistorySelectByPosition(id)) return;
    double pl = 0.0;
-   int nd = HistoryDealsTotal();
+   int nd = HistoryDealsTotal(), out = 0;
    for(int i = 0; i < nd; i++)
    {
       ulong d = HistoryDealGetTicket(i);
+      if(HistoryDealGetInteger(d, DEAL_ENTRY) != DEAL_ENTRY_IN) out++;
       pl += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP) + HistoryDealGetDouble(d, DEAL_COMMISSION) + HistoryDealGetDouble(d, DEAL_FEE);
    }
+   if(out == 0) return; // not closed yet, or the history is late: later again
    GvDel(PK(id, "M")); GvDel(PK(id, "V"));
    int role = v / 100, test = (v % 100) / 10, votes = v % 10;
    if(role == ROLE_T)
@@ -1512,6 +1555,22 @@ void LearnClosed(long id) // a position of this EA is fully closed
       if(skim && role == ROLE_H) gBank += pl;
    }
    LearnSave();
+}
+void LearnSweep() // records whose position is gone (closed while the EA was off, or the event came too early)
+{
+   long ids[];
+   string p = gPfx + "P";
+   for(int i = 0; i < GlobalVariablesTotal(); i++)
+   {
+      string nm = GlobalVariableName(i);
+      if(StringFind(nm, p) != 0 || StringFind(nm, "_V", StringLen(p)) < 0) continue;
+      string r = StringSubstr(nm, StringLen(p));
+      long id = StringToInteger(StringSubstr(r, 0, StringFind(r, "_")));
+      bool open = false;
+      for(int k = 0; k < gPn; k++) if(gP[k].id == id) open = true;
+      if(!open) { int n = ArraySize(ids); ArrayResize(ids, n + 1); ids[n] = id; }
+   }
+   for(int i = 0; i < ArraySize(ids); i++) LearnClosed(ids[i]);
 }
 void SidewaysDecide()
 {
@@ -1610,7 +1669,7 @@ void ManageCustom(int ix, bool newBar)
       else if(gC[ix].netH > 0.0 && gT[T1M].st == side && rej == side) CloseHedge(ix, "reversal, hedge in profit");
       return; // no DCA while hedged
    }
-   if(InpHedge && gBias == -side && side * (gC[ix].avg - px) >= InpHedgeMin * A15() && (double)gBar >= gHedgeCool[ix])
+   if(InpHedge && !gPaused && gBias == -side && side * (gC[ix].avg - px) >= InpHedgeMin * A15() && (double)gBar >= gHedgeCool[ix])
    {
       if(OpenPos(side, ROLE_H, gC[ix].lots * InpHedgePct / 100.0, "bias turned")) return;
    }
@@ -1841,7 +1900,7 @@ bool TryEntry(int side, string why)
    if(!OpenPos(side, ROLE_T, lot, why)) return false;
    gEntBar[ix] = gBar;
    gStatus = "TRADING";
-   if(InpSystem == SYS_2) OpenPos(-side, ROLE_T, lot, "straddle");
+   if(InpSystem == SYS_2 && ((side > 0) ? InpSell : InpBuy)) OpenPos(-side, ROLE_T, lot, "straddle");
    return true;
 }
 
@@ -1888,6 +1947,7 @@ bool NewBar(datetime bt)
    int e = Sgn(aE7[0] - aE21[0]);
    gSetup = (gT[T1M].st == e) ? e : 0;
    Detect(new5);
+   LearnSweep();
    SidewaysDecide();
    TagsNow();
    if(gBias != 0) gScore = ScoreFor(gBias);
@@ -2038,6 +2098,7 @@ int OnInit()
    gPt = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
    gTs = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
    if(gTs <= 0.0) gTs = gPt;
+   if(gTs <= 0.0 || gPt <= 0.0) { Print("M1TS: the broker sends no price data for this symbol yet"); return INIT_FAILED; }
    gPfx = "M1TS_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)) + "_" + IntegerToString((long)InpMagic) + "_" + _Symbol + "_";
    gObj = "M1TS_";
    gVis = (!MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_VISUAL_MODE));
@@ -2059,30 +2120,10 @@ int OnInit()
    MqlTick t;
    if(SymbolInfoTick(_Symbol, t)) { gBid = t.bid; gAsk = t.ask; gNow = (long)t.time_msc; gSpAvg = t.ask - t.bid; }
    Snap();
-   //--- what happened while the EA was off: deposits, withdrawals, closed trades
-   datetime seen = (datetime)(long)Gv("SEEN", 0.0);
-   if(seen > 0 && HistorySelect(seen + 1, TimeCurrent() + 86400))
-   {
-      double b = 0.0;
-      for(int i = 0; i < HistoryDealsTotal(); i++)
-      {
-         ulong d = HistoryDealGetTicket(i);
-         if(HistoryDealGetInteger(d, DEAL_TYPE) == DEAL_TYPE_BALANCE) b += HistoryDealGetDouble(d, DEAL_PROFIT);
-      }
-      gRef += b; gDayEq += b; gDayPeak += b;
-   }
-   long ids[];
-   for(int i = 0; i < GlobalVariablesTotal(); i++)
-   {
-      string nm = GlobalVariableName(i);
-      if(StringFind(nm, gPfx + "P") != 0 || StringFind(nm, "_V", StringLen(gPfx)) < 0) continue;
-      string r = StringSubstr(nm, StringLen(gPfx) + 1);
-      long id = StringToInteger(StringSubstr(r, 0, StringFind(r, "_")));
-      bool open = false;
-      for(int k = 0; k < gPn; k++) if(gP[k].id == id) open = true;
-      if(!open) { int n = ArraySize(ids); ArrayResize(ids, n + 1); ids[n] = id; }
-   }
-   for(int i = 0; i < ArraySize(ids); i++) LearnClosed(ids[i]);
+   gDepMs = Gv("DEPMS", (double)TimeTradeServer() * 1000.0);
+   gBalOld = AccountInfoDouble(ACCOUNT_BALANCE); gBalNew = gBalOld; gBalDrop = gRef; gBalAt = gNow;
+   SyncMoney();
+   LearnSweep(); // trades closed while the EA was off
    //--- sister symbol for the SMT tag (live only)
    gSmt = "";
    if(!MQLInfoInteger(MQL_TESTER))
@@ -2137,6 +2178,7 @@ void OnTick()
    gBid = t.bid; gAsk = t.ask; gNow = (long)t.time_msc;
    double sp = gAsk - gBid;
    gSpAvg = (gSpAvg <= 0.0) ? sp : gSpAvg + (sp - gSpAvg) / 2000.0;
+   trade.SetDeviationInPoints((ulong)MathMax(50.0, MathRound(3.0 * sp / gPt)));
    Snap();
    Guard();
    bool nb = false;
@@ -2175,16 +2217,7 @@ void OnTick()
 void OnTradeTransaction(const MqlTradeTransaction &tr, const MqlTradeRequest &rq, const MqlTradeResult &rs)
 {
    if(tr.type != TRADE_TRANSACTION_DEAL_ADD) return;
-   if(tr.deal_type == DEAL_TYPE_BALANCE)
-   {
-      if(HistoryDealSelect(tr.deal))
-      {
-         double b = HistoryDealGetDouble(tr.deal, DEAL_PROFIT);
-         gRef += b; gDayEq += b; gDayPeak += b;
-         SaveState();
-      }
-      return;
-   }
+   if(tr.deal_type == DEAL_TYPE_BALANCE) { SyncMoney(); return; }
    if(tr.symbol != _Symbol || !HistoryDealSelect(tr.deal)) return;
    long en = HistoryDealGetInteger(tr.deal, DEAL_ENTRY), id = HistoryDealGetInteger(tr.deal, DEAL_POSITION_ID);
    if(en == DEAL_ENTRY_IN)
@@ -2204,7 +2237,7 @@ void OnChartEvent(const int id, const long &lp, const double &dp, const string &
    if(id != CHARTEVENT_OBJECT_CLICK) return;
    if(s == gObj + "PAUSE")  { gPaused = !gPaused; Print("M1TS: ", gPaused ? "paused" : "started"); }
    else if(s == gObj + "CLOSE") { gCloseAll = true; gPaused = true; Print("M1TS: CLOSE ALL pressed, EA paused"); }
-   else if(s == gObj + "RESUME") Resume();
+   else if(s == gObj + "RESUME") Resume(false);
    else return;
    ObjectSetInteger(0, s, OBJPROP_STATE, false);
    gPanelMs = 0;

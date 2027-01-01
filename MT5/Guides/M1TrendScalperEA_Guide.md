@@ -1,6 +1,6 @@
 # M1TrendScalperEA: Gold + BTC, 1 minute
 
-File: `MT5/Experts/M1TrendScalperEA.mq5` (v1.00)
+File: `MT5/Experts/M1TrendScalperEA.mq5` (v1.01)
 
 ## Lagane ka tarika
 1. File ko `MQL5/Experts` me daalo, MetaEditor me kholo, **F7** dabao. 0 errors aana chahiye.
@@ -36,7 +36,9 @@ Sideways block (inbuilt): 7 me se 4+ sideways vote wale 30 trades total loss me 
 
 ## Suraksha
 - **Equity stop 20%:** EA ke saare trades band, phir RESUME button dabane tak naya trade nahi.
-- Max total lot 0.20, max 10 legs.
+- Max total lot 0.20 (har symbol ka alag: Gold + BTC dono chalein to total 0.40 tak), max 10 legs.
+- Equity stop poore account ki equity dekhta hai. Deposit ya withdrawal ko profit/loss nahi maanta.
+- PAUSE dabane par koi naya order nahi (hedge bhi nahi). Khule trades ki trailing chalti rehti hai.
 - Har order se pehle agle zone tak ka loss check hota hai.
 - News, spread, weekend, daily loss aur daily profit filter default OFF hain.
 
