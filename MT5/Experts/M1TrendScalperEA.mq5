@@ -76,9 +76,17 @@
 //|   High probability: score >= input and H1, H4 and M1 structure    |
 //|   the same way -> trend / setup lot x input (cut to max total lot;|
 //|   the normal lot if the big one fails a check). 1 = OFF.          |
+//| v1.08                                                             |
+//|   M15 trend + M1 entry (tags M15-1 ... M15-5, learned like all):  |
+//|   1 M15 close vs EMA 50 + M1 EMA 9/21 cross                       |
+//|   2 M15 EMA 20 vs 50 + M1 EMA 20 touch, candle closes that way    |
+//|   3 M15 structure HH/HL (LH/LL) + M1 close beyond 5-candle high   |
+//|   4 M15 ADX(14) > 22 with DI + M1 RSI(14) back over 35 / under 65 |
+//|   5 M15 Bollinger opening, price in that half + M1 SMA 20 bounce  |
+//|   They follow the M15 trend (not the H1 filter of the 30 setups). |
 //+------------------------------------------------------------------+
 #property copyright "M1TrendScalper"
-#property version   "1.07"
+#property version   "1.08"
 #property description "1-minute trend scalper for Gold and BTC: EMA 7/21 + structure, zones, smart trailing."
 #property description "No stop loss: DCA (own lot + increment), smart hedge, recovery, high-probability lot. 12 inputs. Hedging account only."
 
@@ -119,6 +127,7 @@ const bool     InpHedge       = true;       // Smart hedge ON
 const bool     InpNews        = false;      // News filter: no new trade or DCA 15 min around high-impact USD news
 const int      InpStrat       = 1;          // Scalping setups open trades: 0 = OFF, 1 = only with the H1 trend, 2 = both sides
 const bool     InpFast        = true;       // Fast mode: earlier trail, faster recovery and basket exit
+const bool     InpM15         = true;       // M15 trend + M1 entry setups (M15-1 ... M15-5) open trades
 
 //--- fixed settings (inputs before, same values as the old defaults)
 const bool     InpBuy         = true;       // Allow BUY
@@ -178,7 +187,8 @@ const int      InpTesterGmt   = 2;          // Strategy Tester only: server time
 #define NTF     8
 #define NSTR    30
 #define NIND    10
-#define NTAG    40
+#define NTAG    45
+#define NM15    5       // M15 trend + M1 entry setups: tags 40-44
 #define NSW     8
 #define VPB     4000
 #define ROLE_T  0
@@ -198,7 +208,8 @@ ENUM_TIMEFRAMES TFS[NTF] = {PERIOD_M1, PERIOD_M3, PERIOD_M5, PERIOD_M15, PERIOD_
 string TAGN[NTAG] = {"MASTER", "S1", "S2", "S4", "S5", "S6", "S7", "S8", "S9", "S10",
                      "I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9", "I10",
                      "I11", "I12", "I13", "I14", "I15", "I16", "I17", "I18", "I19", "I20",
-                     "MACD", "RSI", "STOCHRSI", "DIV7", "PIVOT", "EMA50/200", "VOLUME", "VWAP", "POC", "D1"};
+                     "MACD", "RSI", "STOCHRSI", "DIV7", "PIVOT", "EMA50/200", "VOLUME", "VWAP", "POC", "D1",
+                     "M15-1", "M15-2", "M15-3", "M15-4", "M15-5"};
 
 struct TfData
 {
@@ -274,6 +285,8 @@ double   gDayOpen = 0.0, gWeekOpen = 0.0, gMonOpen = 0.0, gWeekPrevC = 0.0;
 datetime gSig[NSTR][2];
 int      gStSkip[NSTR];
 datetime gStLast[NSTR][2];
+datetime gM15Last[NM15][2];
+int      gM15Skip[NM15];
 double   gHedgeDd[2];
 datetime gMajT[2];
 double   gMajLvl[2];
@@ -2015,6 +2028,98 @@ bool TryEntry(int side, string why)
    return true;
 }
 
+//+------------------------------------------------------------------+
+//| M15 trend + M1 entry (M15-1 ... M15-5), closed candles only       |
+//+------------------------------------------------------------------+
+void EmaNF(const MqlRates &r[], int n, int p, double &o[]) // EMA of closes, newest first like r[]
+{
+   double c[], e[];
+   ArrayResize(c, n);
+   for(int i = 0; i < n; i++) c[i] = r[n - 1 - i].close;
+   EmaArr(c, n, p, e);
+   ArrayResize(o, n);
+   for(int i = 0; i < n; i++) o[i] = e[n - 1 - i];
+}
+double AdxNF(const MqlRates &r[], int nr, int &di) // ADX(14) on r[] (newest first), di = 1 when +DI > -DI
+{
+   int n = MathMin(nr - 1, 150);
+   di = 0;
+   if(n < 40) return 0.0;
+   double tr = 0.0, pd = 0.0, md = 0.0, adx = 0.0;
+   int c = 0;
+   for(int i = n - 1; i >= 0; i--)
+   {
+      double up = r[i].high - r[i + 1].high, dn = r[i + 1].low - r[i].low;
+      double p = (up > dn && up > 0.0) ? up : 0.0, m = (dn > up && dn > 0.0) ? dn : 0.0;
+      double t = MathMax(r[i].high, r[i + 1].close) - MathMin(r[i].low, r[i + 1].close);
+      tr += (t - tr) / 14.0; pd += (p - pd) / 14.0; md += (m - md) / 14.0;
+      c++;
+      if(c < 14 || tr <= 0.0 || pd + md <= 0.0) continue;
+      adx += (100.0 * MathAbs(pd - md) / (pd + md) - adx) / 14.0;
+   }
+   di = Sgn(pd - md);
+   return adx;
+}
+double SdNF(const MqlRates &r[], int q, double &mid) // 20-candle SMA and standard deviation from candle q back
+{
+   double sm = 0.0, s2 = 0.0;
+   for(int i = q; i < q + 20; i++) sm += r[i].close;
+   sm /= 20.0;
+   for(int i = q; i < q + 20; i++) s2 += (r[i].close - sm) * (r[i].close - sm);
+   mid = sm;
+   return MathSqrt(s2 / 20.0);
+}
+void M15Detect() // sets gTagDir[40..44] for the M1 candle that just closed
+{
+   for(int k = 0; k < NM15; k++) gTagDir[NSTR + NIND + k] = 0;
+   if(n1 < 60 || n15 < 60 || !gT[T15M].ok) return;
+   double e9[], e20[], f20[];
+   EmaNF(m1, n1, 9, e9);
+   EmaNF(m1, n1, 20, e20);
+   EmaNF(m15, n15, 20, f20);
+   double c15 = m15[0].close, c = m1[0].close, o = m1[0].open;
+   int up1 = (c > o) ? 1 : ((c < o) ? -1 : 0);
+   //--- 1. M15 close vs EMA 50, M1 EMA 9 crosses EMA 21
+   int t1 = Sgn(c15 - gT[T15M].e50);
+   int x = (e9[0] > aE21[0] && e9[1] <= aE21[1]) ? 1 : ((e9[0] < aE21[0] && e9[1] >= aE21[1]) ? -1 : 0);
+   if(t1 != 0 && x == t1) gTagDir[40] = t1;
+   //--- 2. M15 EMA 20 vs EMA 50, M1 touches EMA 20 and closes back with a candle of that colour
+   int t2 = Sgn(f20[0] - gT[T15M].e50);
+   if(t2 > 0 && m1[0].low <= e20[0] && c > e20[0] && up1 > 0) gTagDir[41] = 1;
+   if(t2 < 0 && m1[0].high >= e20[0] && c < e20[0] && up1 < 0) gTagDir[41] = -1;
+   //--- 3. M15 higher highs (structure up) + M1 close above the high of the 5 candles before (lower lows: below the low)
+   double h5 = m1[1].high, l5 = m1[1].low;
+   for(int i = 2; i <= 5; i++) { h5 = MathMax(h5, m1[i].high); l5 = MathMin(l5, m1[i].low); }
+   if(gT[T15M].st > 0 && c > h5 && m1[1].close <= h5) gTagDir[42] = 1;
+   if(gT[T15M].st < 0 && c < l5 && m1[1].close >= l5) gTagDir[42] = -1;
+   //--- 4. M15 ADX(14) > 22 with +DI / -DI, M1 RSI(14) back above 35 (uptrend) or below 65 (downtrend)
+   int di = 0;
+   double adx = AdxNF(m15, n15, di);
+   if(adx > 22.0 && di > 0 && aRsi[1] < 35.0 && aRsi[0] >= 35.0) gTagDir[43] = 1;
+   if(adx > 22.0 && di < 0 && aRsi[1] > 65.0 && aRsi[0] <= 65.0) gTagDir[43] = -1;
+   //--- 5. M15 Bollinger bands opening + price in the upper / lower half, M1 bounce on the middle band (SMA 20)
+   double mid15 = 0.0, q1 = 0.0, q2 = 0.0, mid1 = 0.0;
+   double w0 = SdNF(m15, 0, mid15), w1 = SdNF(m15, 1, q1), w2 = SdNF(m15, 2, q2);
+   SdNF(m1, 0, mid1);
+   if(w0 > w1 && w1 > w2)
+   {
+      if(c15 > mid15 && m1[0].low <= mid1 && c > mid1 && up1 > 0) gTagDir[44] = 1;
+      if(c15 < mid15 && m1[0].high >= mid1 && c < mid1 && up1 < 0) gTagDir[44] = -1;
+   }
+}
+void M15Entries()
+{
+   for(int k = 0; k < NM15; k++)
+   {
+      int tg = NSTR + NIND + k, d = gTagDir[tg];
+      if(d == 0) continue;
+      int s = Ix(d);
+      if(Fresh(gM15Last[k][s], SIG_LIFE)) continue; // one trade per setup and side in 15 minutes
+      if(TagWeight(tg) < 0.5 && (++gM15Skip[k]) % 10 != 0) continue; // learned: losing here, only every 10th signal
+      if(TryEntry(d, "setup " + TAGN[tg])) gM15Last[k][s] = m1[0].time;
+   }
+}
+
 // the 30 scalping setups (MASTER, S1-S10, I1-I20) that fired on the candle that just closed
 void StratEntries()
 {
@@ -2077,6 +2182,7 @@ bool NewBar(datetime bt)
    if(InpTrendMode == 0) gGo = (gBias != 0 && gSetup == gBias) ? gBias : 0;
    else gGo = (gTrend != 0 && e == gTrend) ? gTrend : 0;    // M1 EMA 7/21 on the side of the H1 trend
    Detect(new5);
+   M15Detect();
    LearnSweep();
    SidewaysDecide();
    TagsNow();
@@ -2203,7 +2309,7 @@ void Panel()
    Btn("CLOSE", "CLOSE ALL", 108, clrFireBrick);
    Btn("RESUME", "RESUME", 204, gStopped ? clrSeaGreen : clrDimGray);
    color f = clrSilver;
-   Lbl(0, "M1 TREND SCALPER v1.07  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
+   Lbl(0, "M1 TREND SCALPER v1.08  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
    Lbl(1, "Status: " + gStatus, gStopped ? clrTomato : f);
    Lbl(2, "Trend " + DirTxt(gTrend) + " | H1 " + BiasTxt(gT[T1H]) + " | H4 " + BiasTxt(gT[T4H]) + " | M1 " + DirTxt(gSetup), f);
    Lbl(3, "Score " + DirTxt((gBias != 0) ? gBias : gSetup) + " " + IntegerToString(gScore) + "/100 | setups " + ((InpStrat == 0) ? "OFF" : ((InpStrat == 1) ? "with trend" : "both sides")) + " | fast " + (InpFast ? "ON" : "OFF"), (gScore >= 60) ? clrLimeGreen : f);
@@ -2313,6 +2419,7 @@ void ZeroState() // globals survive a change of inputs or timeframe
    for(int k = 0; k < NSTR; k++) { gSig[k][0] = 0; gSig[k][1] = 0; }
    gMajT[0] = 0; gMajT[1] = 0; gHedgeDd[0] = 0.0; gHedgeDd[1] = 0.0;
    for(int k = 0; k < NSTR; k++) { gStLast[k][0] = 0; gStLast[k][1] = 0; }
+   for(int k = 0; k < NM15; k++) { gM15Last[k][0] = 0; gM15Last[k][1] = 0; gM15Skip[k] = 0; }
    gMajLvl[0] = 0.0; gMajLvl[1] = 0.0; ArrayInitialize(gStSkip, 0);
    for(int k = 0; k < NSW; k++) { gSwT[k][0] = 0; gSwT[k][1] = 0; }
    for(int i = 0; i < 2; i++)
@@ -2380,6 +2487,7 @@ void OnTick()
       }
       if(nb) gPrevGo = go;
       if(nb && InpStrat > 0) StratEntries();
+      if(nb && InpM15) M15Entries();
       if(go != 0 && InpContin && ((go > 0) ? gBid > m1[0].high : gBid < m1[0].low)) TryEntry(go, "candle break");
    }
    if(gNow - gSaveMs > 30000) { gSaveMs = gNow; SaveState(); }

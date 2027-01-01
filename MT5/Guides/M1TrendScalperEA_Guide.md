@@ -1,4 +1,4 @@
-# M1TrendScalperEA v1.07 – Poori Guide (Gold aur BTC)
+# M1TrendScalperEA v1.08 – Poori Guide (Gold aur BTC)
 
 **Pehle yeh padhein**
 - Is EA me **SL nahi hai**. Loss wali trade ko DCA, martingale aur hedge se sambhalta hai. Ek taraf lamba move sab legs ko nuksaan deta hai. Martingale isko aur tez karta hai. Gap aaye to equity stop se neeche bhi ja sakta hai.
@@ -149,6 +149,23 @@ PAUSE aur STOP restart ke baad bhi yaad rehte hain.
 
 ---
 
+## 5b. M15 Trend + M1 Entry setups (v1.08, andar ON)
+M15 se trend, M1 pe entry. Sab band (closed) candle pe check hote hain, repaint nahi.
+
+| Tag | M15 trend | M1 entry (BUY; SELL ulta) |
+|---|---|---|
+| M15-1 | M15 close EMA 50 ke upar | M1 EMA 9 neeche se EMA 21 ko cross kare |
+| M15-2 | M15 EMA 20 > EMA 50 | M1 candle EMA 20 ko chhuye aur green close ho, EMA 20 ke upar |
+| M15-3 | M15 structure HH/HL (higher high) | M1 close pichhli 5 candles ke high ke upar (LL pe low ke neeche) |
+| M15-4 | M15 ADX(14) > 22 aur +DI > −DI | M1 RSI(14) 35 ke neeche se upar nikle (downtrend: 65 ke upar se neeche) |
+| M15-5 | M15 Bollinger khul rahe (3 candle se chauda) aur price upper half | M1 middle band (SMA 20) chhu ke green close, band ke upar |
+
+- Ye M15 trend ke hisaab se trade lete hain. 30 setup wala H1 filter inpe nahi lagta.
+- Ek setup ek side pe 15 minute me ek hi trade. Ek candle pe ek side se ek hi trade (baaki entry ke saath bhi).
+- Learning: 30 trade ke baad jo setup loss de raha ho wo sirf har 10va signal leta hai. Experts tab me `setup M15-3` jaisa naam aata hai.
+- Lot wahi trend lot; high probability (input 10) in pe bhi lagta hai. DCA, hedge, trailing, recovery sab pehle jaisa.
+- Band karna ho to code me `InpM15 = false`.
+
 ## 6. Inputs (12)
 | # | Input | Default | Matlab |
 |---|---|---|---|
@@ -230,7 +247,7 @@ Trade nahi ho raha to Experts tab me `M1TS: status ...` line aati hai (zyada se 
 
 ---
 
-## 8. v1.07 me kya badla
+## 8. v1.08 me kya badla
 - 30 scalping setup (MASTER, S1–S10, I1–I20) ab trade kholte hain. Learning kharab setup ko kam chalati hai.
 - Smart hedge: level toote to 60%, 8% DD pe 100% freeze, hedge ka profit poora recovery me.
 - Smart trail: bade level ke paas tight.
@@ -239,6 +256,7 @@ Trade nahi ho raha to Experts tab me `M1TS: status ...` line aati hai (zyada se 
 - 10 input: lot, legs, DCA lot, DCA increment, max DD %, max DD $, DCA $ Gold, DCA $ BTC, max lot, magic.
 - v1.06: DCA lot aur DCA increment input (increment 0 = purana martingale ×1.3).
 - v1.07: high probability pe lot × input (input 10, 11). 1 = off.
+- v1.08: 5 naye M15 trend + M1 entry setup (M15-1 … M15-5).
 - Koi SL/TP nahi, pehle jaisa.
 
 ## v1.04 me kya badla tha
