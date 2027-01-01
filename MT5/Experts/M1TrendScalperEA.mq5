@@ -37,9 +37,19 @@
 //|   equity stop. A hedge freezes a loss, it does not remove it.     |
 //|   No profit is guaranteed. Test on a demo account first.          |
 //|   Needs a HEDGING account.                                        |
+//| v1.03                                                             |
+//|   Trend mode 1 (default): the H1 trend decides the side           |
+//|   (structure + EMA 7/21, EMA 7/21 alone when they disagree); an   |
+//|   entry needs M1 EMA 7/21 on the same side. No H4 and no M1       |
+//|   structure condition. Mode 0 = the old H1 + H4 + M1 rule.        |
+//|   The first trade of a side is not stopped by the next-zone loss  |
+//|   check (it still guards DCA / martingale). Learned sideways      |
+//|   block OFF by default. Equity stop starts again after 24 h by    |
+//|   default. The reason for "no trade" is written to the Experts    |
+//|   tab (at most once a minute).                                    |
 //+------------------------------------------------------------------+
 #property copyright "M1TrendScalper"
-#property version   "1.02"
+#property version   "1.03"
 #property description "1-minute trend scalper for Gold and BTC: EMA 7/21 + structure, zones, smart trailing."
 #property description "No stop loss: DCA, martingale, hedge and recovery, each with its own inputs. Hedging account only."
 
@@ -67,6 +77,7 @@ input double   InpStartLot    = 0.01;       // Start lot
 input bool     InpBuy         = true;       // Allow BUY
 input bool     InpSell        = true;       // Allow SELL
 input ENUM_SYS InpSystem      = SYS_CUSTOM; // Basket system
+input int      InpTrendMode   = 1;          // Trend: 1 = H1 trend + M1 EMA 7/21 same side, 0 = old H1 + H4 + M1 structure
 
 input group "Entries"
 input bool     InpContin      = true;       // Re-entry: break of the last candle
@@ -116,7 +127,7 @@ input double   InpSysTarget   = 1.0;        // Dollar target / trail multiplier
 
 input group "Protection"
 input double   InpEqStop      = 20.0;       // Equity stop: close all at this drop % (0 = OFF)
-input int      InpStopHours   = 0;          // After the equity stop: start again after hours (0 = RESUME button)
+input int      InpStopHours   = 24;         // After the equity stop: start again after hours (0 = RESUME button)
 input double   InpMaxLots     = 0.20;       // Max total lot (open EA trades on this symbol)
 input bool     InpProject     = true;       // Check the loss at the next zone before each order
 input double   InpDayLoss     = 0.0;        // Max daily loss %: no new trades (0 = OFF)
@@ -127,6 +138,7 @@ input bool     InpSpreadGuard = false;      // No new trade when the spread is 2
 input bool     InpNews        = false;      // No new trade or DCA 15 min around high-impact USD news
 input bool     InpWeekend     = false;      // Gold: no new trade in the last 2 hours of Friday
 input bool     InpScoreLot    = false;      // Smaller lot when the score is weak
+input bool     InpSideBlock   = false;      // Learned sideways block (skips sideways markets after 30 losing trades)
 
 input group "Display and alerts"
 input bool     InpDraw        = true;       // Draw zones, VWAP, POC and the panel
@@ -207,7 +219,7 @@ int      n1 = 0, n5 = 0, n15 = 0;
 double   gAdx = 0.0, gBbU = 0.0, gBbL = 0.0, gBbM = 0.0, gBbRank = 1.0;
 double   gSpAvg = 0.0;
 
-int      gBias = 0, gSetup = 0, gPrevGo = 0, gVotes = 0;
+int      gBias = 0, gSetup = 0, gPrevGo = 0, gVotes = 0, gTrend = 0, gGo = 0;
 datetime gEntBar[2];
 long     gRetry = 0, gSent[2], gCloseRetry = 0;
 bool     gClosing[2];
@@ -266,7 +278,8 @@ double   gRef = 0.0, gDayEq = 0.0, gDayPeak = 0.0, gBank = 0.0, gCommLot = 0.0;
 int      gDay = -1;
 bool     gStopped = false, gPaused = false;
 datetime gStopAt = 0;
-string   gStatus = "STARTING", gLastEnt = "-";
+string   gStatus = "STARTING", gLastEnt = "-", gSaid = "";
+long     gSaidMs = 0;
 int      gScore = 50;
 long     gPanelMs = 0, gSaveMs = 0;
 datetime gNewsT[];
@@ -1290,7 +1303,8 @@ bool OpenPos(int side, int role, double lot, string why)
    if(role != ROLE_H)
    {
       if(AllLots() + lot > InpMaxLots + 1e-9) { gStatus = "MAX TOTAL LOT REACHED"; return false; }
-      if(!ProjectOk(side, lot)) { gStatus = "LOSS AT NEXT ZONE TOO BIG: NO ORDER"; return false; }
+      bool first = (role == ROLE_T && gC[Ix(side)].n == 0); // the first trade of a side is not checked
+      if(!first && !ProjectOk(side, lot)) { gStatus = "LOSS AT NEXT ZONE TOO BIG: NO ORDER"; return false; }
    }
    double px = (type > 0) ? gAsk : gBid, mg = 0.0;
    ENUM_ORDER_TYPE ot = (type > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
@@ -1317,7 +1331,7 @@ bool OpenPos(int side, int role, double lot, string why)
    {
       double bit = 1.0;
       for(int k = 0; k < NTAG; k++) { if(gTagDir[k] == side) mask += bit; bit *= 2.0; }
-      if(gSbState == 2 && gVotes >= 4) { info += 10.0; gSbSent++; }
+      if(InpSideBlock && gSbState == 2 && gVotes >= 4) { info += 10.0; gSbSent++; }
    }
    else if(gC[Ix(side)].oldest >= 0) // DCA and hedge orders belong to the first trade's record
    {
@@ -1460,7 +1474,7 @@ bool SpreadWide() { return (gSpAvg > 0.0 && gAsk - gBid > 2.0 * gSpAvg); }
 
 bool NewTradesOk(string &why)
 {
-   if(gStopped) { why = "STOPPED BY EQUITY STOP (press RESUME)"; return false; }
+   if(gStopped) { why = ((InpStopHours > 0) ? "STOPPED BY EQUITY STOP (RESUME or wait)" : "STOPPED BY EQUITY STOP (press RESUME)"); return false; }
    if(gPaused)  { why = "PAUSED"; return false; }
    if(gCloseAll) { why = "CLOSING ALL"; return false; }
    if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED)) { why = "ALGO TRADING IS OFF"; return false; }
@@ -1470,7 +1484,7 @@ bool NewTradesOk(string &why)
    if(InpSpreadGuard && SpreadWide()) { why = "SPREAD WIDE"; return false; }
    if(NewsNow()) { why = "NEWS WINDOW"; return false; }
    if(FridayLate()) { why = "FRIDAY CLOSE"; return false; }
-   if(gVotes >= 4 && (gSbState == 1 || (gSbState == 2 && gSbSent >= 10))) { why = "SIDEWAYS BLOCK (learned)"; return false; }
+   if(InpSideBlock && gVotes >= 4 && (gSbState == 1 || (gSbState == 2 && gSbSent >= 10))) { why = "SIDEWAYS BLOCK (learned)"; return false; }
    return true;
 }
 
@@ -1896,7 +1910,7 @@ bool TryEntry(int side, string why)
    TagsNow();
    gScore = ScoreFor(side);
    if(InpScoreLot && gScore < 40) lot *= 0.5;
-   if(gSbState == 2 && gVotes >= 4) lot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   if(InpSideBlock && gSbState == 2 && gVotes >= 4) lot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
    if(!OpenPos(side, ROLE_T, lot, why)) return false;
    gEntBar[ix] = gBar;
    gStatus = "TRADING";
@@ -1946,6 +1960,10 @@ bool NewBar(datetime bt)
    gBias = (gT[T1H].dir == gT[T4H].dir) ? gT[T1H].dir : 0;
    int e = Sgn(aE7[0] - aE21[0]);
    gSetup = (gT[T1M].st == e) ? e : 0;
+   int eh = Sgn(gT[T1H].e7 - gT[T1H].e21);
+   gTrend = (gT[T1H].dir != 0) ? gT[T1H].dir : eh;          // H1 trend (EMA 7/21 alone when structure disagrees)
+   if(InpTrendMode == 0) gGo = (gBias != 0 && gSetup == gBias) ? gBias : 0;
+   else gGo = (gTrend != 0 && e == gTrend) ? gTrend : 0;    // M1 EMA 7/21 on the side of the H1 trend
    Detect(new5);
    LearnSweep();
    SidewaysDecide();
@@ -2073,11 +2091,11 @@ void Panel()
    Btn("CLOSE", "CLOSE ALL", 108, clrFireBrick);
    Btn("RESUME", "RESUME", 204, gStopped ? clrSeaGreen : clrDimGray);
    color f = clrSilver;
-   Lbl(0, "M1 TREND SCALPER v1.02  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
+   Lbl(0, "M1 TREND SCALPER v1.03  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
    Lbl(1, "Status: " + gStatus, gStopped ? clrTomato : f);
-   Lbl(2, "Bias H1 " + BiasTxt(gT[T1H]) + " | H4 " + BiasTxt(gT[T4H]) + " | M1 setup " + DirTxt(gSetup), f);
+   Lbl(2, "Trend " + DirTxt(gTrend) + " | H1 " + BiasTxt(gT[T1H]) + " | H4 " + BiasTxt(gT[T4H]) + " | M1 " + DirTxt(gSetup), f);
    Lbl(3, "Score " + DirTxt((gBias != 0) ? gBias : gSetup) + " " + IntegerToString(gScore) + "/100", (gScore >= 60) ? clrLimeGreen : f);
-   Lbl(4, "Sideways " + IntegerToString(gVotes) + "/7 | block " + ((gSbState == 0) ? "OFF " + IntegerToString(gSbN) + "/30" : ((gSbState == 1) ? "ON" : "TEST " + IntegerToString(gSbN) + "/10")), f);
+   Lbl(4, "Sideways " + IntegerToString(gVotes) + "/7 | block " + (!InpSideBlock ? "OFF (input)" : ((gSbState == 0) ? "OFF " + IntegerToString(gSbN) + "/30" : ((gSbState == 1) ? "ON" : "TEST " + IntegerToString(gSbN) + "/10"))), f);
    for(int i = 0; i < 2; i++)
       Lbl(5 + i, ((i == 0) ? "BUY  " : "SELL ") + IntegerToString(gC[i].n) + " legs " + DoubleToString(gC[i].lots, 2) + " lot" +
           ((gC[i].nH > 0) ? " + hedge " + DoubleToString(gC[i].hlots, 2) : "") + "  " + DoubleToString(gC[i].net, 2), (gC[i].net >= 0.0) ? f : clrTomato);
@@ -2111,7 +2129,7 @@ int OnInit()
       InpMartFrom < 1 || InpSpacing < 0.0 || InpTrailStart <= 0.0 || InpTrailSpread < 0.0 || InpTrailLoose <= 0.0 || InpTrailNormal <= 0.0 || InpTrailTight <= 0.0 ||
       InpDcaStep <= 0.0 || InpDcaNoZone < 1.0 || InpBasketTP <= 0.0 || InpBeLegs < 2 || InpHedgePct <= 0.0 || InpHedgePct > 100.0 || InpHedgeMin < 0.0 ||
       InpRecLegs < 1 || InpRecPct < 0.0 || InpRecPct > 100.0 || InpSysStep <= 0.0 || InpSysTarget <= 0.0 || InpEqStop < 0.0 || InpEqStop >= 100.0 ||
-      InpStopHours < 0 || InpDayLoss < 0.0 || InpDayLock < 0.0)
+      InpStopHours < 0 || InpDayLoss < 0.0 || InpDayLock < 0.0 || InpTrendMode < 0 || InpTrendMode > 1)
    { Print("M1TS: an input value is out of range"); return INIT_PARAMETERS_INCORRECT; }
    gPt = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
    gTs = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
@@ -2153,6 +2171,8 @@ int OnInit()
       if(s != _Symbol && SymbolExist(s, cust) && SymbolSelect(s, true)) gSmt = s;
    }
    if(InpEqStop <= 0.0) Print("M1TS: WARNING, the equity stop is OFF. Nothing limits the loss.");
+   if(gStopped) Print("M1TS: still STOPPED by the equity stop of an earlier run: press RESUME", (InpStopHours > 0) ? " or wait " + IntegerToString(InpStopHours) + " h" : "");
+   if(gPaused)  Print("M1TS: still PAUSED from an earlier run: press PAUSE to start");
    Print("M1TS: ready on ", _Symbol, ", balance reference ", DoubleToString(gRef, 2), ", SMT symbol ", (gSmt == "") ? "none" : gSmt);
    return INIT_SUCCEEDED;
 }
@@ -2171,7 +2191,7 @@ void ZeroState() // globals survive a change of inputs or timeframe
    ArrayInitialize(gTagDir, 0);
    gAllW = 0; gAllL = 0; gSbState = 0; gSbN = 0; gSbPL = 0.0; gSbUntil = 0; gSbSent = 0;
    gZn = 0; gVday = -1; gVlast = 0; gPoc = 0.0; gPocY = 0.0; gVwap = 0.0; gSesLast = -1; gJudasDay = -1; gAccT = 0;
-   gBar = 0; gReady = false; gPrevGo = 0; gBias = 0; gSetup = 0; gVotes = 0; gRetry = 0; gCloseRetry = 0; gPanelMs = 0; gSaveMs = 0; gNewsRead = 0;
+   gBar = 0; gReady = false; gPrevGo = 0; gBias = 0; gSetup = 0; gTrend = 0; gGo = 0; gVotes = 0; gSaid = ""; gSaidMs = 0; gRetry = 0; gCloseRetry = 0; gPanelMs = 0; gSaveMs = 0; gNewsRead = 0;
    gStatus = "STARTING";
 }
 
@@ -2218,8 +2238,8 @@ void OnTick()
          else ManageSystem(ix, nb);
       }
       Recover();
-      int go = (gBias != 0 && gSetup == gBias) ? gBias : 0;
-      if(go == 0) gStatus = gStopped ? "STOPPED BY EQUITY STOP (press RESUME)" : (gPaused ? "PAUSED" : ((gBias == 0) ? "NO CLEAR BIAS: NO NEW TRADE" : "WAITING FOR M1 SETUP"));
+      int go = gGo;
+      if(go == 0) gStatus = gStopped ? ((InpStopHours > 0) ? "STOPPED BY EQUITY STOP (RESUME or wait)" : "STOPPED BY EQUITY STOP (press RESUME)") : (gPaused ? "PAUSED" : ((InpTrendMode != 0) ? ((gTrend == 0) ? "NO H1 TREND" : "WAITING: M1 EMA 7/21 AGAINST THE H1 TREND") : ((gBias == 0) ? "NO CLEAR BIAS: NO NEW TRADE" : "WAITING FOR M1 SETUP")));
       if(nb && go != 0)
       {
          string why = (go != gPrevGo) ? "setup" : BarSignal(go);
@@ -2229,6 +2249,12 @@ void OnTick()
       if(go != 0 && InpContin && ((go > 0) ? gBid > m1[0].high : gBid < m1[0].low)) TryEntry(go, "candle break");
    }
    if(gNow - gSaveMs > 30000) { gSaveMs = gNow; SaveState(); }
+   // why no new trade: written to the Experts tab when it changes, at most once a minute
+   if(gStatus != gSaid && gStatus != "TRADING" && gNow - gSaidMs >= 60000)
+   {
+      gSaid = gStatus; gSaidMs = gNow;
+      Print("M1TS: status ", gStatus);
+   }
    Panel();
 }
 
