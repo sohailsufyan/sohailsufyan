@@ -1,4 +1,4 @@
-# M1TrendScalperEA v1.03 – Poori Guide (Gold aur BTC)
+# M1TrendScalperEA v1.04 – Poori Guide (Gold aur BTC)
 
 **Pehle yeh padhein**
 - Is EA me **SL nahi hai**. Loss wali trade ko DCA, martingale aur hedge se sambhalta hai. Ek taraf lamba move sab legs ko nuksaan deta hai. Martingale isko aur tez karta hai. Gap aaye to equity stop se neeche bhi ja sakta hai.
@@ -72,8 +72,15 @@
 
 ## 4. Loss wali trade ka kya hota hai
 **DCA** (`InpDca`):
-- Price aakhri leg se kam se kam **1 × ATR (M15)** ulta jaaye, aur M1 pe palatne wali candle bane, tab nayi leg lagti hai.
-- Zone, VWAP, POC ya session level pe ho to turant. Warna 2 step (2 × ATR M15) ulta jaane ke baad.
+- EA chart pe lagte hi khud pehchanta hai ki Gold hai ya BTC, aur usi ka DCA step leta hai:
+  - Gold: **$5** price move (`InpDcaGold`)
+  - BTC: **$200** price move (`InpDcaBtc`)
+  - 0 daalo to auto: 1 × ATR (M15), jo market ki chaal ke hisaab se badalta rehta hai.
+- $ ka matlab price ka move hai, P/L nahi. Gold 2650 → 2645 = $5.
+- Price aakhri leg se itna ulta jaaye aur M1 pe palatne wali candle bane, tab nayi leg lagti hai.
+- Step kabhi 3 spread se kam nahi hota.
+- Auto (0) me: zone, VWAP, POC ya session level pe turant, warna 2 step ke baad. $ step me har jagah 1 step pe.
+- Panel pe `DCA step $5.00 (input GOLD) | ATR M15 $5.60` dikhta hai. ATR dekh ke step chhota-bada kar sakte ho. Step bahut chhota rakhoge to legs jaldi-jaldi khulengi aur risk badhega.
 - Ek side me zyada se zyada **10 legs**. News filter on ho to news ke 15 min aas-paas DCA nahi.
 
 **Martingale** (`InpMart`):
@@ -94,6 +101,7 @@
 | Input | Default | Kya karta hai |
 |---|---|---|
 | `InpEqStop` | 20% | Equity sabse oonche balance se 20% gire to EA ki saari trades band aur EA ruk jaata hai. Deposit/withdrawal ko loss nahi maanta |
+| `InpMaxDDMoney` | 0 (off) | Wahi, par $ me. Jaise 300 = equity sabse oonche balance se $300 neeche aaye to sab band. % aur $ dono on hon to jo pehle lage |
 | (fix) | 24 ghante | Equity stop ke 24 ghante baad khud dobara shuru, ya pehle RESUME dabao |
 | `InpMaxLots` | 0.20 | EA ke is symbol pe kul lot ki seema. Hedge isme nahi rukta |
 | zone-loss check (fix) | on | DCA / doosri trade se pehle dekhta hai ki price agle zone tak ulta gaya to equity stop to nahi lagega. Pehli trade ko nahi rokta |
@@ -107,17 +115,24 @@ PAUSE aur STOP restart ke baad bhi yaad rehte hain.
 
 ---
 
-## 6. Inputs (sirf 8)
+## 6. Inputs (11)
 | # | Input | Default | Matlab |
 |---|---|---|---|
 | 1 | InpStartLot | 0.01 | Lot size. DCA legs bhi isi lot se shuru hoti hain |
-| 2 | InpEqStop | 20 | Max DD %. Itna girne pe EA ki saari trades band (0 = off, mat karna) |
-| 3 | InpMaxLots | 0.20 | EA ke kul khule lot ki seema. Lot badhao to ise bhi badhao (jaise lot 0.05 → 1.0) |
-| 4 | InpMaxLegs | 10 | Ek side me zyada se zyada DCA legs |
-| 5 | InpMart | true | Martingale: doosri DCA leg se lot ×1.3, zyada se zyada 10 × lot |
-| 6 | InpHedge | true | H1 + H4 basket ke ulta ho jaayein to 50% hedge |
-| 7 | InpNews | false | USD ki badi news ke 15 min aas-paas nayi trade aur DCA nahi |
-| 8 | InpMagic | 721000 | EA ki pehchan (trend +0, DCA +1, hedge +2) |
+| 2 | InpEqStop | 20 | Max DD %. Itna girne pe EA ki saari trades band (0 = off) |
+| 3 | InpMaxDDMoney | 0 | Max DD $. Equity sabse oonche balance se itne $ neeche aaye to sab band (0 = off) |
+| 4 | InpDcaGold | 5 | Gold pe DCA step, price move $ me (0 = auto ATR) |
+| 5 | InpDcaBtc | 200 | BTC pe DCA step, price move $ me (0 = auto ATR) |
+| 6 | InpMaxLots | 0.20 | EA ke kul khule lot ki seema. Lot badhao to ise bhi badhao (jaise lot 0.05 → 1.0) |
+| 7 | InpMaxLegs | 10 | Ek side me zyada se zyada DCA legs |
+| 8 | InpMart | true | Martingale: doosri DCA leg se lot ×1.3, zyada se zyada 10 × lot |
+| 9 | InpHedge | true | H1 + H4 basket ke ulta ho jaayein to 50% hedge |
+| 10 | InpNews | false | USD ki badi news ke 15 min aas-paas nayi trade aur DCA nahi |
+| 11 | InpMagic | 721000 | EA ki pehchan (trend +0, DCA +1, hedge +2) |
+
+Max DD % aur $ dono 0 mat karna, warna loss ki koi seema nahi rahegi.
+
+**Gold aur BTC dono:** same settings se dono chart pe EA laga do. EA khud symbol pehchan ke Gold pe `InpDcaGold` aur BTC pe `InpDcaBtc` lega. Experts tab me likhta hai: `GOLD detected, DCA step $5.00 (input)`. Galat lagta step ho (jaise BTC pe $5) to WARNING bhi likhta hai.
 
 **Baaki sab andar fix hai** (purane default wahi):
 - Trend mode 1 (H1 trend + M1 EMA), basket system CUSTOM.
@@ -167,13 +182,18 @@ Trade nahi ho raha to Experts tab me `M1TS: status ...` line aati hai (zyada se 
 
 ---
 
-## 8. v1.03 me kya badla
+## 8. v1.04 me kya badla
+- Max DD **$ me** bhi (`InpMaxDDMoney`).
+- DCA step **$ me**, Gold aur BTC ke alag input. EA chart dekh ke sahi wala khud leta hai. 0 = auto (ATR).
+- Panel pe DCA step, ATR M15, aur DD $ + % dono dikhte hain.
+
+## v1.03 me kya badla tha
 - **Trend ki shart aasaan:** pehle H1 + H4 + M1 structure teeno chahiye the. Asli Gold data (23–31 Dec) pe kuch din ye 0–1% samay hi milta tha. Ab H1 trend + M1 EMA lagbhag har din 50% samay milta hai.
 - Pehli trade zone-loss check se nahi rukti, isliye chhote account pe bhi trade khulti hai.
 - Sideways block default me band hai.
 - Equity stop ke 24 ghante baad khud shuru hota hai.
 - Trade na hone ki wajah Experts tab me likhta hai.
-- **Sirf 8 inputs:** lot, max DD, max lot, max legs, martingale, hedge, news, magic.
+- Kam inputs: lot, max DD, max lot, max legs, martingale, hedge, news, magic.
 - **Bug fix:**
   - Algo Trading band ho to broker ko koi request nahi bhejta.
   - Hedge band na ho paaye to har tick pe log nahi likhta.
@@ -182,5 +202,6 @@ Trade nahi ho raha to Experts tab me `M1TS: status ...` line aati hai (zyada se 
 ## 9. Simulator check (bug ke liye, profit ke liye nahi)
 - Gold aur BTC, 2–5 din, broker ke stops/freeze level, requote, partial fill, timeout aur restart ke saath chalaya. Saare 11 basket system aur $60–$10000 ke account bhi chalaye.
 - EA ki galti se ek bhi broker reject nahi, aur crash ya memory ki koi galti nahi mili.
-- Purane niyam (mode 0) pe nateeja v1.02 jaisa hi aaya. 8 input wale version ka nateeja default pe pehle jaisa hi raha.
+- Purane niyam (mode 0) pe nateeja v1.02 jaisa hi aaya.
+- v1.04: DCA step 0 (auto) pe nateeja bilkul pehle jaisa. Gold $5 / $3, BTC $200 / $50 / auto chalaye. Max DD $150 aur $300 pe equity stop theek $150 pe laga aur sab trades band hui.
 - Simulator ka market banawati hai, uska P/L kuch nahi batata.

@@ -52,9 +52,13 @@
 //|   Only 8 inputs: lot, max DD %, max total lot, max DCA legs,      |
 //|   martingale, hedge, news filter, magic. The rest is fixed at the |
 //|   old defaults (DCA lot = lot, max martingale leg = 10 x lot).    |
+//| v1.04                                                             |
+//|   Added: Max DD in $, and a DCA step in $ for Gold and for BTC.   |
+//|   The EA sees the chart's symbol and uses the matching step       |
+//|   (0 = auto, 1 x ATR M15). The panel shows the step and the ATR.  |
 //+------------------------------------------------------------------+
 #property copyright "M1TrendScalper"
-#property version   "1.03"
+#property version   "1.04"
 #property description "1-minute trend scalper for Gold and BTC: EMA 7/21 + structure, zones, smart trailing."
 #property description "No stop loss: DCA, martingale, hedge and recovery, each with its own inputs. Hedging account only."
 
@@ -78,12 +82,15 @@ enum ENUM_SYS
 
 input double   InpStartLot    = 0.01;       // 1. Lot size (DCA legs start with the same lot)
 input double   InpEqStop      = 20.0;       // 2. Max DD %: close all EA trades at this drop (0 = OFF)
-input double   InpMaxLots     = 0.20;       // 3. Max total lot (open EA trades on this symbol)
-input int      InpMaxLegs     = 10;         // 4. Max DCA legs per side
-input bool     InpMart        = true;       // 5. Martingale ON (DCA lot x1.3 from the 2nd DCA leg, max 10x lot)
-input bool     InpHedge       = true;       // 6. Hedge ON (50% of the basket when H1 + H4 turn against it)
-input bool     InpNews        = false;      // 7. News filter: no new trade or DCA 15 min around high-impact USD news
-input ulong    InpMagic       = 721000;     // 8. Magic number (uses +0, +1, +2)
+input double   InpMaxDDMoney  = 0.0;        // 3. Max DD $: close all EA trades when equity is this many $ below the top balance (0 = OFF)
+input double   InpDcaGold     = 5.0;        // 4. DCA step on Gold: price move in $ (0 = auto, 1 x ATR M15)
+input double   InpDcaBtc      = 200.0;      // 5. DCA step on BTC: price move in $ (0 = auto, 1 x ATR M15)
+input double   InpMaxLots     = 0.20;       // 6. Max total lot (open EA trades on this symbol)
+input int      InpMaxLegs     = 10;         // 7. Max DCA legs per side
+input bool     InpMart        = true;       // 8. Martingale ON (DCA lot x1.3 from the 2nd DCA leg, max 10x lot)
+input bool     InpHedge       = true;       // 9. Hedge ON (50% of the basket when H1 + H4 turn against it)
+input bool     InpNews        = false;      // 10. News filter: no new trade or DCA 15 min around high-impact USD news
+input ulong    InpMagic       = 721000;     // 11. Magic number (uses +0, +1, +2)
 
 //--- fixed settings (inputs before, same values as the old defaults)
 const bool     InpBuy         = true;       // Allow BUY
@@ -540,6 +547,20 @@ bool CalcTf(int ix)
 double A1()  { return gT[T1M].atr; }
 double A5()  { return gT[T5M].atr; }
 double A15() { return gT[T15M].atr; }
+double DcaUsd() { return gBtc ? InpDcaBtc : InpDcaGold; } // the step input of this chart's symbol (0 = auto)
+double DcaStep() // price distance between DCA legs
+{
+   double s = (DcaUsd() > 0.0) ? DcaUsd() : InpDcaStep * A15();
+   return MathMax(s, 3.0 * (gAsk - gBid)); // never closer than 3 spreads
+}
+bool   DdOn() { return (InpEqStop > 0.0 || InpMaxDDMoney > 0.0); }
+double DdLimit() // equity at which the equity stop fires (the tighter of % and $)
+{
+   double lim = -DBL_MAX;
+   if(InpEqStop > 0.0) lim = gRef * (1.0 - InpEqStop / 100.0);
+   if(InpMaxDDMoney > 0.0) lim = MathMax(lim, gRef - InpMaxDDMoney);
+   return lim;
+}
 
 //+------------------------------------------------------------------+
 //| candle patterns (series arrays)                                   |
@@ -1281,14 +1302,14 @@ void CloseHedge(int ix, string why)
 // equity if price runs to the next zone against this side, with the new order included
 bool ProjectOk(int side, double lot)
 {
-   if(!InpProject || InpEqStop <= 0.0) return true;
+   if(!InpProject || !DdOn()) return true;
    double net = lot;
    for(int i = 0; i < gPn; i++) net += side * gP[i].type * gP[i].lots;
    if(net <= 0.0) return true;
    double px = (side > 0) ? gBid : gAsk;
    double d = NextZoneDist(-side, px, 1.5 * A15(), 0, 6);
    if(d <= 0.0 || d > 6.0 * A15()) d = 3.0 * A15();
-   return (AccountInfoDouble(ACCOUNT_EQUITY) - ValLot(d + ZoneW()) * net > gRef * (1.0 - InpEqStop / 100.0));
+   return (AccountInfoDouble(ACCOUNT_EQUITY) - ValLot(d + ZoneW()) * net > DdLimit());
 }
 
 bool OpenPos(int side, int role, double lot, string why)
@@ -1404,14 +1425,14 @@ void Guard()
    if(day != gDay) { gDay = day; gDayEq = eq; gDayPeak = eq; }
    if(eq > gDayPeak && gNow - gBalAt >= 5000) gDayPeak = eq;
    if(gStopped && InpStopHours > 0 && !gCloseAll && TimeCurrent() >= gStopAt + InpStopHours * 3600) Resume(gPaused);
-   double lim = gRef * (1.0 - InpEqStop / 100.0);
+   double lim = DdLimit();
    // the balance just fell: give a withdrawal 2 s to show up in the history, it is not a loss
    bool wait = (gBalDrop > 0.0 && gNow - gBalAt < 2000 && eq + gBalDrop > lim);
-   if(InpEqStop > 0.0 && !gStopped && eq <= lim) { SyncMoney(); lim = gRef * (1.0 - InpEqStop / 100.0); }
-   if(InpEqStop > 0.0 && !gStopped && !wait && gRef > 0.0 && eq <= lim)
+   if(DdOn() && !gStopped && eq <= lim) { SyncMoney(); lim = DdLimit(); }
+   if(DdOn() && !gStopped && !wait && gRef > 0.0 && eq <= lim)
    {
       gStopped = true; gStopAt = TimeCurrent(); gCloseAll = true;
-      Note("EQUITY STOP: " + DoubleToString(100.0 * (gRef - eq) / gRef, 1) + "% down, closing all EA trades");
+      Note("EQUITY STOP: " + DoubleToString(gRef - eq, 2) + " (" + DoubleToString(100.0 * (gRef - eq) / gRef, 1) + "%) down, closing all EA trades");
       SaveState();
    }
    if(gCloseAll)
@@ -1686,14 +1707,14 @@ void ManageCustom(int ix, bool newBar)
       if(OpenPos(side, ROLE_H, gC[ix].lots * InpHedgePct / 100.0, "bias turned")) return;
    }
    if(!InpDca || gStopped || gPaused || NewsNow() || gC[ix].n >= InpMaxLegs || rej != side) return;
-   double dist = side * (gC[ix].worst - ent), step = InpDcaStep * A15();
+   double dist = side * (gC[ix].worst - ent), step = DcaStep();
    if(dist < step) return;
    string nm = "";
    int z = ZoneAt(m1[0].low, m1[0].high, 0, 6);
    if(z >= 0) nm = gZ[z].nm;
    bool at = (z >= 0) || VwPocAt(m1[0].low, m1[0].high, nm);
    if(!at && SesAt(m1[0].low, m1[0].high)) { at = true; nm = "SESSION"; }
-   if(!at && dist < InpDcaNoZone * step) return;
+   if(!at && DcaUsd() <= 0.0 && dist < InpDcaNoZone * step) return; // a $ step from the inputs counts everywhere
    OpenPos(side, ROLE_D, DcaLot(gC[ix].nD + 1), at ? "zone " + nm : "far step");
 }
 
@@ -2089,11 +2110,11 @@ void Panel()
    Btn("CLOSE", "CLOSE ALL", 108, clrFireBrick);
    Btn("RESUME", "RESUME", 204, gStopped ? clrSeaGreen : clrDimGray);
    color f = clrSilver;
-   Lbl(0, "M1 TREND SCALPER v1.03  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
+   Lbl(0, "M1 TREND SCALPER v1.04  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
    Lbl(1, "Status: " + gStatus, gStopped ? clrTomato : f);
    Lbl(2, "Trend " + DirTxt(gTrend) + " | H1 " + BiasTxt(gT[T1H]) + " | H4 " + BiasTxt(gT[T4H]) + " | M1 " + DirTxt(gSetup), f);
    Lbl(3, "Score " + DirTxt((gBias != 0) ? gBias : gSetup) + " " + IntegerToString(gScore) + "/100", (gScore >= 60) ? clrLimeGreen : f);
-   Lbl(4, "Sideways " + IntegerToString(gVotes) + "/7 | block " + (!InpSideBlock ? "OFF (input)" : ((gSbState == 0) ? "OFF " + IntegerToString(gSbN) + "/30" : ((gSbState == 1) ? "ON" : "TEST " + IntegerToString(gSbN) + "/10"))), f);
+   Lbl(4, "DCA step $" + DoubleToString(DcaStep(), (gBtc ? 0 : 2)) + ((DcaUsd() > 0.0) ? " (input " : " (auto ") + (gBtc ? "BTC" : "GOLD") + ") | ATR M15 $" + DoubleToString(A15(), (gBtc ? 0 : 2)), f);
    for(int i = 0; i < 2; i++)
       Lbl(5 + i, ((i == 0) ? "BUY  " : "SELL ") + IntegerToString(gC[i].n) + " legs " + DoubleToString(gC[i].lots, 2) + " lot" +
           ((gC[i].nH > 0) ? " + hedge " + DoubleToString(gC[i].hlots, 2) : "") + "  " + DoubleToString(gC[i].net, 2), (gC[i].net >= 0.0) ? f : clrTomato);
@@ -2102,7 +2123,8 @@ void Panel()
    for(int i = 0; i < gPn; i++) if(gP[i].sl > 0.0) { lk++; lp += gP[i].net; }
    Lbl(7, "Locked-profit trades " + IntegerToString(lk) + "  " + DoubleToString(lp, 2), (lk > 0) ? clrLimeGreen : f);
    double eq = AccountInfoDouble(ACCOUNT_EQUITY);
-   Lbl(8, "Drawdown " + DoubleToString((gRef > 0.0) ? MathMax(100.0 * (gRef - eq) / gRef, 0.0) : 0.0, 1) + "% of " + DoubleToString(InpEqStop, 0) + "% | today " + DoubleToString(eq - gDayEq, 2), f);
+   Lbl(8, "DD " + DoubleToString(MathMax(gRef - eq, 0.0), 2) + " (" + DoubleToString((gRef > 0.0) ? MathMax(100.0 * (gRef - eq) / gRef, 0.0) : 0.0, 1) + "%) stop at " +
+       (DdOn() ? DoubleToString(MathMax(gRef - DdLimit(), 0.0), 2) : "OFF") + " | today " + DoubleToString(eq - gDayEq, 2), f);
    Lbl(9, "Recovery bank " + DoubleToString(gBank, 2) + " | wins " + IntegerToString(gAllW) + " / " + IntegerToString(gAllW + gAllL), f);
    int bi = -1;
    for(int k = 0; k < NTAG; k++) if(gW[k] + gL[k] >= LEARN_MIN && (bi < 0 || TagWeight(k) > TagWeight(bi))) bi = k;
@@ -2126,7 +2148,7 @@ int OnInit()
    if(InpStartLot <= 0.0 || InpMaxLots < InpStartLot || InpMartMult < 1.0 || InpMaxTrend < 1 || InpMaxLegs < 1 ||
       InpMartFrom < 1 || InpSpacing < 0.0 || InpTrailStart <= 0.0 || InpTrailSpread < 0.0 || InpTrailLoose <= 0.0 || InpTrailNormal <= 0.0 || InpTrailTight <= 0.0 ||
       InpDcaStep <= 0.0 || InpDcaNoZone < 1.0 || InpBasketTP <= 0.0 || InpBeLegs < 2 || InpHedgePct <= 0.0 || InpHedgePct > 100.0 || InpHedgeMin < 0.0 ||
-      InpRecLegs < 1 || InpRecPct < 0.0 || InpRecPct > 100.0 || InpSysStep <= 0.0 || InpSysTarget <= 0.0 || InpEqStop < 0.0 || InpEqStop >= 100.0 ||
+      InpRecLegs < 1 || InpRecPct < 0.0 || InpRecPct > 100.0 || InpSysStep <= 0.0 || InpSysTarget <= 0.0 || InpEqStop < 0.0 || InpEqStop >= 100.0 || InpMaxDDMoney < 0.0 || InpDcaGold < 0.0 || InpDcaBtc < 0.0 ||
       InpStopHours < 0 || InpDayLoss < 0.0 || InpDayLock < 0.0 || InpTrendMode < 0 || InpTrendMode > 1)
    { Print("M1TS: an input value is out of range"); return INIT_PARAMETERS_INCORRECT; }
    gPt = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
@@ -2168,7 +2190,12 @@ int OnInit()
       bool cust = false;
       if(s != _Symbol && SymbolExist(s, cust) && SymbolSelect(s, true)) gSmt = s;
    }
-   if(InpEqStop <= 0.0) Print("M1TS: WARNING, the equity stop is OFF. Nothing limits the loss.");
+   if(!DdOn()) Print("M1TS: WARNING, the equity stop (% and $) is OFF. Nothing limits the loss.");
+   double px0 = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   Print("M1TS: ", gBtc ? "BTC" : "GOLD", " detected, DCA step ", (DcaUsd() > 0.0) ? "$" + DoubleToString(DcaUsd(), 2) + " (input)" : "auto = 1 x ATR M15",
+         ". Suggested: Gold $5, BTC $200 (about 1 x ATR M15; the panel shows the live ATR)");
+   if(DcaUsd() > 0.0 && px0 > 0.0 && (DcaUsd() < px0 * 0.0005 || DcaUsd() > px0 * 0.02))
+      Print("M1TS: WARNING, DCA step $", DoubleToString(DcaUsd(), 2), " looks wrong for ", _Symbol, " at ", DoubleToString(px0, 2), " (Gold and BTC have their own step input)");
    if(gStopped) Print("M1TS: still STOPPED by the equity stop of an earlier run: press RESUME", (InpStopHours > 0) ? " or wait " + IntegerToString(InpStopHours) + " h" : "");
    if(gPaused)  Print("M1TS: still PAUSED from an earlier run: press PAUSE to start");
    Print("M1TS: ready on ", _Symbol, ", balance reference ", DoubleToString(gRef, 2), ", SMT symbol ", (gSmt == "") ? "none" : gSmt);
