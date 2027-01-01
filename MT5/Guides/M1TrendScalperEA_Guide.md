@@ -35,7 +35,7 @@
 | Rejection wick | zone, EMA 21 ya HL/LH pe lambi wick |
 | VWAP / POC | VWAP ya POC pe rejection wick |
 
-**Scalping setups (v1.05, `InpStrat`):** aapki list ke 30 scalping setup ab trade bhi kholte hain, sirf seekhte nahi:
+**Scalping setups (v1.05, andar fix ON):** aapki list ke 30 scalping setup ab trade bhi kholte hain, sirf seekhte nahi:
 
 | Naam | Setup |
 |---|---|
@@ -51,7 +51,7 @@
 | S10 | Range extreme (capped basket) |
 | I1–I20 | 20 institutional setup: Asian sweep, Judas swing, Silver Bullet FVG, CRT D/3D, Turtle Soup, 1M open, macro level, OTE, OB, IFVG, EQH/EQL, mitigation block, Power of 3, BPR, RBS/SBR, inside bar, SMT, NWOG, premium/discount |
 
-- `InpStrat = 1` (default): setup sirf **H1 trend ki taraf** trade kholta hai. `2` = dono taraf (reversal setup bhi). `0` = off, tab setup sirf seekhne aur score ke liye.
+- Setup sirf **H1 trend ki taraf** trade kholta hai (code me `InpStrat = 1`; 2 = dono taraf, 0 = sirf seekhna).
 - Koi setup SL/TP nahi lagata. Exit wahi smart trailing / basket / recovery se.
 - Ek setup ek side me 15 minute me ek hi trade kholta hai.
 - **Learning:** har setup ki jeet-haar yaad rehti hai. 30 trade ke baad koi setup average se bahut kharab nikle to uska sirf har 10vaan signal test ke liye trade hota hai. Panel pe "Best tag" dikhta hai.
@@ -107,11 +107,11 @@
 - Panel pe `DCA step $5.00 (input GOLD) | ATR M15 $5.60` dikhta hai. ATR dekh ke step chhota-bada kar sakte ho. Step bahut chhota rakhoge to legs jaldi-jaldi khulengi aur risk badhega.
 - Ek side me zyada se zyada **10 legs**. News filter on ho to news ke 15 min aas-paas DCA nahi.
 
-**Martingale** (`InpMart`):
+**Martingale** (andar ON):
 - Doosri DCA leg se lot 1.3 guna hota jaata hai: 0.013 → 0.017 → …
 - Ek leg zyada se zyada **0.10** lot.
 
-**Hedge** (`InpHedge`):
+**Hedge** (andar ON):
 - Smart hedge. Price average se kam se kam 1 × ATR (M15) ulta ho, aur H1+H4 basket ke saath na hon, tab:
 
 | Kab | Hedge size |
@@ -148,22 +148,19 @@ PAUSE aur STOP restart ke baad bhi yaad rehte hain.
 
 ---
 
-## 6. Inputs (13)
+## 6. Inputs (sirf 8 main)
 | # | Input | Default | Matlab |
 |---|---|---|---|
 | 1 | InpStartLot | 0.01 | Lot size. DCA legs bhi isi lot se shuru hoti hain |
-| 2 | InpEqStop | 20 | Max DD %. Itna girne pe EA ki saari trades band (0 = off) |
-| 3 | InpMaxDDMoney | 0 | Max DD $. Equity sabse oonche balance se itne $ neeche aaye to sab band (0 = off) |
-| 4 | InpDcaGold | 5 | Gold pe DCA step, price move $ me (0 = auto ATR) |
-| 5 | InpDcaBtc | 200 | BTC pe DCA step, price move $ me (0 = auto ATR) |
-| 6 | InpMaxLots | 0.20 | EA ke kul khule lot ki seema. Lot badhao to ise bhi badhao (jaise lot 0.05 → 1.0) |
-| 7 | InpMaxLegs | 10 | Ek side me zyada se zyada DCA legs |
-| 8 | InpMart | true | Martingale: doosri DCA leg se lot ×1.3, zyada se zyada 10 × lot |
-| 9 | InpHedge | true | H1 + H4 basket ke ulta ho jaayein to 50% hedge |
-| 10 | InpNews | false | USD ki badi news ke 15 min aas-paas nayi trade aur DCA nahi |
-| 11 | InpMagic | 721000 | EA ki pehchan (trend +0, DCA +1, hedge +2) |
-| 12 | InpStrat | 1 | 30 scalping setup trade kholein: 0 = off, 1 = sirf H1 trend ki taraf, 2 = dono taraf |
-| 13 | InpFast | true | Fast mode: trail jaldi, basket 3 legs se thode profit me band, recovery 2 legs se aur 100% profit se |
+| 2 | InpMaxLegs | 10 | Ek side me zyada se zyada DCA legs |
+| 3 | InpEqStop | 20 | Max DD %. Itna girne pe EA ki saari trades band (0 = off) |
+| 4 | InpMaxDDMoney | 0 | Max DD $. Equity sabse oonche balance se itne $ neeche aaye to sab band (0 = off) |
+| 5 | InpDcaGold | 5 | Gold pe DCA step, price move $ me (0 = auto ATR) |
+| 6 | InpDcaBtc | 200 | BTC pe DCA step, price move $ me (0 = auto ATR) |
+| 7 | InpMaxLots | 0.20 | EA ke kul khule lot ki seema. Lot badhao to ise bhi badhao (jaise lot 0.05 → 1.0) |
+| 8 | InpMagic | 721000 | EA ki pehchan (trend +0, DCA +1, hedge +2) |
+
+**Andar fix (ON):** martingale (×1.3, max 10 × lot), smart hedge, 30 scalping setup (sirf H1 trend ki taraf), fast mode. News filter OFF. ATR aur ADX EA khud andar hi calculate karta hai, koi indicator lagana ya input nahi.
 
 Max DD % aur $ dono 0 mat karna, warna loss ki koi seema nahi rahegi.
 
@@ -218,10 +215,12 @@ Trade nahi ho raha to Experts tab me `M1TS: status ...` line aati hai (zyada se 
 ---
 
 ## 8. v1.05 me kya badla
-- 30 scalping setup (MASTER, S1–S10, I1–I20) ab trade kholte hain (`InpStrat`). Learning kharab setup ko kam chalati hai.
+- 30 scalping setup (MASTER, S1–S10, I1–I20) ab trade kholte hain. Learning kharab setup ko kam chalati hai.
 - Smart hedge: level toote to 60%, 8% DD pe 100% freeze, hedge ka profit poora recovery me.
 - Smart trail: bade level ke paas tight.
-- Fast mode (`InpFast`).
+- Fast mode.
+- Recovery ab sirf asli loss wali leg kaat-ti hai (kam se kam 1 × ATR M1 ulta), naya trade jo sirf spread ka minus hai wo nahi.
+- Sirf 8 main input: lot, legs, max DD %, max DD $, DCA $ Gold, DCA $ BTC, max lot, magic.
 - Koi SL/TP nahi, pehle jaisa.
 
 ## v1.04 me kya badla tha

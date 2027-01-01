@@ -66,6 +66,10 @@
 //|   Smart trail: tight near a W / M / 3M / 6M / Y level ahead.      |
 //|   Fast mode: trail from 1.0 ATR, basket target 0.7 ATR M5, small- |
 //|   profit exit from 3 legs, recovery from 2 legs with 100% profit. |
+//|   Recovery cuts only legs that are at least 1 x ATR M1 against.   |
+//|   8 inputs: lot, legs, max DD %, max DD $, DCA $ Gold, DCA $ BTC, |
+//|   max total lot, magic. Martingale, hedge, setups (with trend)    |
+//|   and fast mode are ON, news filter OFF (fixed in the code).      |
 //+------------------------------------------------------------------+
 #property copyright "M1TrendScalper"
 #property version   "1.05"
@@ -91,18 +95,20 @@ enum ENUM_SYS
 };
 
 input double   InpStartLot    = 0.01;       // 1. Lot size (DCA legs start with the same lot)
-input double   InpEqStop      = 20.0;       // 2. Max DD %: close all EA trades at this drop (0 = OFF)
-input double   InpMaxDDMoney  = 0.0;        // 3. Max DD $: close all EA trades when equity is this many $ below the top balance (0 = OFF)
-input double   InpDcaGold     = 5.0;        // 4. DCA step on Gold: price move in $ (0 = auto, 1 x ATR M15)
-input double   InpDcaBtc      = 200.0;      // 5. DCA step on BTC: price move in $ (0 = auto, 1 x ATR M15)
-input double   InpMaxLots     = 0.20;       // 6. Max total lot (open EA trades on this symbol)
-input int      InpMaxLegs     = 10;         // 7. Max DCA legs per side
-input bool     InpMart        = true;       // 8. Martingale ON (DCA lot x1.3 from the 2nd DCA leg, max 10x lot)
-input bool     InpHedge       = true;       // 9. Hedge ON (50% of the basket when H1 + H4 turn against it)
-input bool     InpNews        = false;      // 10. News filter: no new trade or DCA 15 min around high-impact USD news
-input ulong    InpMagic       = 721000;     // 11. Magic number (uses +0, +1, +2)
-input int      InpStrat       = 1;          // 12. Scalping strategies (30 setups) open trades: 0 = OFF, 1 = only with the H1 trend, 2 = both sides
-input bool     InpFast        = true;       // 13. Fast mode: earlier trail, faster recovery and basket exit
+input int      InpMaxLegs     = 10;         // 2. Max DCA legs per side
+input double   InpEqStop      = 20.0;       // 3. Max DD %: close all EA trades at this drop (0 = OFF)
+input double   InpMaxDDMoney  = 0.0;        // 4. Max DD $: close all EA trades when equity is this many $ below the top balance (0 = OFF)
+input double   InpDcaGold     = 5.0;        // 5. DCA step on Gold: price move in $ (0 = auto, 1 x ATR M15)
+input double   InpDcaBtc      = 200.0;      // 6. DCA step on BTC: price move in $ (0 = auto, 1 x ATR M15)
+input double   InpMaxLots     = 0.20;       // 7. Max total lot (open EA trades on this symbol)
+input ulong    InpMagic       = 721000;     // 8. Magic number (uses +0, +1, +2)
+
+//--- fixed (inputs before v1.05 final; change here in the code if needed)
+const bool     InpMart        = true;       // Martingale ON (DCA lot x1.3 from the 2nd DCA leg, max 10x lot)
+const bool     InpHedge       = true;       // Smart hedge ON
+const bool     InpNews        = false;      // News filter: no new trade or DCA 15 min around high-impact USD news
+const int      InpStrat       = 1;          // Scalping setups open trades: 0 = OFF, 1 = only with the H1 trend, 2 = both sides
+const bool     InpFast        = true;       // Fast mode: earlier trail, faster recovery and basket exit
 
 //--- fixed settings (inputs before, same values as the old defaults)
 const bool     InpBuy         = true;       // Allow BUY
@@ -919,7 +925,7 @@ int CalcVotes()
 }
 
 //+------------------------------------------------------------------+
-//| the 30 strategies: signals only, never a trade                    |
+//| the 30 strategies: signals (they open trades when InpStrat > 0)   |
 //+------------------------------------------------------------------+
 void Sig(int k, int dir)
 {
@@ -1769,6 +1775,7 @@ void Recover()
    for(int i = 0; i < gPn; i++)
    {
       if(gP[i].role == ROLE_H || gP[i].sl > 0.0 || gP[i].net >= 0.0) continue;
+      if(gP[i].pts > -A1()) continue; // only a real loser (1 x ATR M1 against), not a new trade that only pays the spread
       int c = Ix(gP[i].side);
       if(gC[c].nH == 0 && gC[c].n < RecLegs()) continue;
       if(best < 0 || gP[i].id < gP[best].id) best = i;
