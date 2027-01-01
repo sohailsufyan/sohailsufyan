@@ -1,4 +1,4 @@
-# M1TrendScalperEA v1.04 – Poori Guide (Gold aur BTC)
+# M1TrendScalperEA v1.05 – Poori Guide (Gold aur BTC)
 
 **Pehle yeh padhein**
 - Is EA me **SL nahi hai**. Loss wali trade ko DCA, martingale aur hedge se sambhalta hai. Ek taraf lamba move sab legs ko nuksaan deta hai. Martingale isko aur tez karta hai. Gap aaye to equity stop se neeche bhi ja sakta hai.
@@ -35,6 +35,28 @@
 | Rejection wick | zone, EMA 21 ya HL/LH pe lambi wick |
 | VWAP / POC | VWAP ya POC pe rejection wick |
 
+**Scalping setups (v1.05, `InpStrat`):** aapki list ke 30 scalping setup ab trade bhi kholte hain, sirf seekhte nahi:
+
+| Naam | Setup |
+|---|---|
+| MASTER | HLOC zone + sweep + FVG + MSS + rejection |
+| S1 | EMA pullback continuation |
+| S2 | Session liquidity sweep + reversal |
+| S4 | VWAP mean reversion |
+| S5 | Bollinger squeeze breakout |
+| S6 | RSI divergence micro-reversal |
+| S7 | RBS / SBR role reversal (M5) |
+| S8 | ATR expansion momentum |
+| S9 | H1 zone + M1 trigger (sniper) |
+| S10 | Range extreme (capped basket) |
+| I1–I20 | 20 institutional setup: Asian sweep, Judas swing, Silver Bullet FVG, CRT D/3D, Turtle Soup, 1M open, macro level, OTE, OB, IFVG, EQH/EQL, mitigation block, Power of 3, BPR, RBS/SBR, inside bar, SMT, NWOG, premium/discount |
+
+- `InpStrat = 1` (default): setup sirf **H1 trend ki taraf** trade kholta hai. `2` = dono taraf (reversal setup bhi). `0` = off, tab setup sirf seekhne aur score ke liye.
+- Koi setup SL/TP nahi lagata. Exit wahi smart trailing / basket / recovery se.
+- Ek setup ek side me 15 minute me ek hi trade kholta hai.
+- **Learning:** har setup ki jeet-haar yaad rehti hai. 30 trade ke baad koi setup average se bahut kharab nikle to uska sirf har 10vaan signal test ke liye trade hota hai. Panel pe "Best tag" dikhta hai.
+- Experts tab me likha aata hai: `BUY 0.01 T strategy S1 ...`.
+
 **Seemayein:**
 - Ek candle me ek side se ek hi trade.
 - Ek side me zyada se zyada **3** trend trades (`InpMaxTrend`). Jin trades ka profit lock ho chuka hai, wo nahi gini jaati.
@@ -48,7 +70,7 @@
 ## 3. Profit kaise book hota hai (exit)
 ### Single trade: smart trailing
 - Entry pe SL aur TP nahi lagta.
-- Trade **1.5 × ATR (M1)** aur kam se kam **3 spread** jitne profit me aaye, tab broker pe SL lagta hai. Wo SL hamesha profit me rehta hai: entry + commission/swap + thoda aur.
+- Trade **1.5 × ATR (M1)** (fast mode me **1.0 × ATR**) aur kam se kam **3 spread** jitne profit me aaye, tab broker pe SL lagta hai. Wo SL hamesha profit me rehta hai: entry + commission/swap + thoda aur.
 - Phir SL price ke peeche chalta hai:
 
 | Market | SL ki doori |
@@ -56,16 +78,18 @@
 | Strong trend (M1 aur H1+H4 saath, EMA faasla badh raha) | 2 × ATR (`InpTrailLoose`) |
 | Normal | 1.2 × ATR (`InpTrailNormal`) |
 | Trend palatne laga | 0.4 × ATR (`InpTrailTight`) |
+| Aage W / M / 3M / 6M / Y level paas ho (Gold $1.5, BTC $150) | 0.4 × ATR, taaki level pe palatne se pehle profit lock ho |
 
 - Price palat ke SL chhuye to trade **profit me band**. Yahi booking hai.
 - Partial booking (aadha lot pehle band karna) is EA me **nahi** hai.
 
 ### Basket (jab DCA ya hedge laga ho)
-- Basket ka kul profit **1 × ATR (M5)** (× lot) tak aaye to profit ke peeche trail lagta hai. Peak se neeche aane pe **poora basket band** hota hai. Target ka kam se kam 30% bachta hai.
-- Basket me **5 ya zyada legs** hon to target ka 20% profit aate hi band (`InpBeLegs`).
+- Basket ka kul profit **1 × ATR (M5)** (fast mode me 0.7 ×) (× lot) tak aaye to profit ke peeche trail lagta hai. Peak se neeche aane pe **poora basket band** hota hai. Target ka kam se kam 30% bachta hai.
+- Basket me **5 ya zyada legs** (fast mode me **3**) hon to target ka 20% profit aate hi band.
 
 ### Smart recovery
-- 3 ya zyada legs hon (ya hedge laga ho), to band hui profit wali trades ka **50%** jama hota hai.
+- 3 ya zyada legs (fast mode me **2**) hon, ya hedge laga ho, to band hui profit wali trades ka **50%** (fast mode me **100%**) jama hota hai.
+- Hedge ka profit hamesha **100%** jama hota hai.
 - Us jama paise se sabse purani loss wali leg poori ya thodi-thodi band hoti hai.
 
 ---
@@ -88,10 +112,19 @@
 - Ek leg zyada se zyada **0.10** lot.
 
 **Hedge** (`InpHedge`):
-- H1 aur H4 dono basket ke ulta ho jaayein, aur price average se 1 × ATR (M15) aage chala jaaye, tab basket ke lot ka **50%** ulti trade khulti hai.
+- Smart hedge. Price average se kam se kam 1 × ATR (M15) ulta ho, aur H1+H4 basket ke saath na hon, tab:
+
+| Kab | Hedge size |
+|---|---|
+| H1 aur H4 dono basket ke ulta ho jaayein | basket ke lot ka 50% |
+| M5 ki strong candle W / M / 3M / 6M / Y level ko basket ke ulta tod ke band ho | 60% |
+| Account sabse oonche balance se 8% neeche (har agla freeze 2% aur girne pe) | 100% (freeze) |
+
 - Hedge band hota hai jab:
   - trend wapas basket ki taraf aa jaaye, ya
-  - hedge profit me ho aur M1 pe basket ki taraf palatne wali candle bane.
+  - hedge profit me ho aur M1 pe basket ki taraf palatne wali candle bane, ya
+  - hedge profit me ho aur price kisi zone pe basket ki taraf wick de.
+- Hedge ka poora profit recovery me jaata hai aur sabse purani loss wali leg kaat-ta hai.
 - Hedge laga ho to DCA nahi hota. Hedge band hone ke baad 30 minute tak naya hedge nahi.
 
 ---
@@ -115,7 +148,7 @@ PAUSE aur STOP restart ke baad bhi yaad rehte hain.
 
 ---
 
-## 6. Inputs (11)
+## 6. Inputs (13)
 | # | Input | Default | Matlab |
 |---|---|---|---|
 | 1 | InpStartLot | 0.01 | Lot size. DCA legs bhi isi lot se shuru hoti hain |
@@ -129,6 +162,8 @@ PAUSE aur STOP restart ke baad bhi yaad rehte hain.
 | 9 | InpHedge | true | H1 + H4 basket ke ulta ho jaayein to 50% hedge |
 | 10 | InpNews | false | USD ki badi news ke 15 min aas-paas nayi trade aur DCA nahi |
 | 11 | InpMagic | 721000 | EA ki pehchan (trend +0, DCA +1, hedge +2) |
+| 12 | InpStrat | 1 | 30 scalping setup trade kholein: 0 = off, 1 = sirf H1 trend ki taraf, 2 = dono taraf |
+| 13 | InpFast | true | Fast mode: trail jaldi, basket 3 legs se thode profit me band, recovery 2 legs se aur 100% profit se |
 
 Max DD % aur $ dono 0 mat karna, warna loss ki koi seema nahi rahegi.
 
@@ -182,7 +217,14 @@ Trade nahi ho raha to Experts tab me `M1TS: status ...` line aati hai (zyada se 
 
 ---
 
-## 8. v1.04 me kya badla
+## 8. v1.05 me kya badla
+- 30 scalping setup (MASTER, S1–S10, I1–I20) ab trade kholte hain (`InpStrat`). Learning kharab setup ko kam chalati hai.
+- Smart hedge: level toote to 60%, 8% DD pe 100% freeze, hedge ka profit poora recovery me.
+- Smart trail: bade level ke paas tight.
+- Fast mode (`InpFast`).
+- Koi SL/TP nahi, pehle jaisa.
+
+## v1.04 me kya badla tha
 - Max DD **$ me** bhi (`InpMaxDDMoney`).
 - DCA step **$ me**, Gold aur BTC ke alag input. EA chart dekh ke sahi wala khud leta hai. 0 = auto (ATR).
 - Panel pe DCA step, ATR M15, aur DD $ + % dono dikhte hain.
@@ -204,4 +246,5 @@ Trade nahi ho raha to Experts tab me `M1TS: status ...` line aati hai (zyada se 
 - EA ki galti se ek bhi broker reject nahi, aur crash ya memory ki koi galti nahi mili.
 - Purane niyam (mode 0) pe nateeja v1.02 jaisa hi aaya.
 - v1.04: DCA step 0 (auto) pe nateeja bilkul pehle jaisa. Gold $5 / $3, BTC $200 / $50 / auto chalaye. Max DD $150 aur $300 pe equity stop theek $150 pe laga aur sab trades band hui.
+- v1.05: Gold aur BTC, $80 se $10000, setups 1 aur 2, fast on/off, restart aur partial fill ke saath chalaya. Setup trade khol rahe hain, smart hedge ke teeno tareeke chale. Ek level-touch setup har minute trade khol raha tha aur 8% freeze hedge baar-baar khul raha tha, dono theek kiye.
 - Simulator ka market banawati hai, uska P/L kuch nahi batata.

@@ -257,6 +257,8 @@ double   gDayOpen = 0.0, gWeekOpen = 0.0, gMonOpen = 0.0, gWeekPrevC = 0.0;
 //--- strategy memory
 datetime gSig[NSTR][2];
 int      gStSkip[NSTR];
+datetime gStLast[NSTR][2];
+double   gHedgeDd[2];
 datetime gMajT[2];
 double   gMajLvl[2];
 datetime gSwT[NSW][2];
@@ -1709,7 +1711,7 @@ void ManageCustom(int ix, bool newBar)
    if(gC[ix].n == 0)
    {
       if(gC[ix].nH > 0) CloseHedge(ix, "basket is gone");
-      gPeak[ix] = 0.0; gLegAlert[ix] = 0;
+      gPeak[ix] = 0.0; gLegAlert[ix] = 0; gHedgeDd[ix] = 0.0;
       return;
    }
    double px = (side > 0) ? gBid : gAsk, ent = (side > 0) ? gAsk : gBid;
@@ -1738,12 +1740,12 @@ void ManageCustom(int ix, bool newBar)
    if(InpHedge && !gPaused && gBias != side && side * (gC[ix].avg - px) >= InpHedgeMin * A15() && (double)gBar >= gHedgeCool[ix])
    {
       bool lvl = (Fresh(gMajT[Ix(-side)], 10 * 60) && side * (gMajLvl[Ix(-side)] - px) > 0.0);
-      bool deep = (DdNow() >= 0.08);
+      bool deep = (DdNow() >= MathMax(0.08, gHedgeDd[ix] + 0.02)); // a new freeze only after 2% more drawdown
       string hw = (gBias == -side) ? "bias turned" : (lvl ? "level broken" : (deep ? "drawdown 8%: freeze" : ""));
       if(hw != "")
       {
          double pct = deep ? 100.0 : (lvl ? 60.0 : InpHedgePct);
-         if(OpenPos(side, ROLE_H, gC[ix].lots * pct / 100.0, hw)) return;
+         if(OpenPos(side, ROLE_H, gC[ix].lots * pct / 100.0, hw)) { gHedgeDd[ix] = MathMax(gHedgeDd[ix], DdNow()); return; }
       }
    }
    if(!InpDca || gStopped || gPaused || NewsNow() || gC[ix].n >= InpMaxLegs || rej != side) return;
@@ -1986,8 +1988,9 @@ void StratEntries()
          if(gSig[k][s] == 0 || gSig[k][s] != m1[0].time) continue;
          int d = Sd(s);
          if(InpStrat == 1 && d != gTrend) continue;
+         if(Fresh(gStLast[k][s], SIG_LIFE)) continue; // one trade per setup and side in 15 minutes (a level touch fires on every candle)
          if(TagWeight(k) < 0.5 && (++gStSkip[k]) % 10 != 0) continue; // learned: this setup loses here, only every 10th signal as a test
-         TryEntry(d, "strategy " + TAGN[k]);
+         if(TryEntry(d, "strategy " + TAGN[k])) gStLast[k][s] = m1[0].time;
       }
 }
 
@@ -2260,7 +2263,9 @@ void ZeroState() // globals survive a change of inputs or timeframe
 {
    for(int i = 0; i < NTF; i++) { gT[i].ok = false; gT[i].bar = 0; }
    for(int k = 0; k < NSTR; k++) { gSig[k][0] = 0; gSig[k][1] = 0; }
-   gMajT[0] = 0; gMajT[1] = 0; gMajLvl[0] = 0.0; gMajLvl[1] = 0.0; ArrayInitialize(gStSkip, 0);
+   gMajT[0] = 0; gMajT[1] = 0; gHedgeDd[0] = 0.0; gHedgeDd[1] = 0.0;
+   for(int k = 0; k < NSTR; k++) { gStLast[k][0] = 0; gStLast[k][1] = 0; }
+   gMajLvl[0] = 0.0; gMajLvl[1] = 0.0; ArrayInitialize(gStSkip, 0);
    for(int k = 0; k < NSW; k++) { gSwT[k][0] = 0; gSwT[k][1] = 0; }
    for(int i = 0; i < 2; i++)
    {
