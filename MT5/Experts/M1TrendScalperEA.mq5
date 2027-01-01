@@ -56,9 +56,19 @@
 //|   Added: Max DD in $, and a DCA step in $ for Gold and for BTC.   |
 //|   The EA sees the chart's symbol and uses the matching step       |
 //|   (0 = auto, 1 x ATR M15). The panel shows the step and the ATR.  |
+//| v1.05                                                             |
+//|   The 30 scalping setups (MASTER, S1-S10, I1-I20) open trades,    |
+//|   not only teach: 1 = with the H1 trend, 2 = both sides. A setup  |
+//|   that the learning shows losing trades only every 10th signal.   |
+//|   Smart hedge: also on a strong M5 close through a W+ level (60%) |
+//|   or at 8% drawdown (100% freeze); never while the bias is with   |
+//|   the basket; hedge profit goes in full to the recovery bank.     |
+//|   Smart trail: tight near a W / M / 3M / 6M / Y level ahead.      |
+//|   Fast mode: trail from 1.0 ATR, basket target 0.7 ATR M5, small- |
+//|   profit exit from 3 legs, recovery from 2 legs with 100% profit. |
 //+------------------------------------------------------------------+
 #property copyright "M1TrendScalper"
-#property version   "1.04"
+#property version   "1.05"
 #property description "1-minute trend scalper for Gold and BTC: EMA 7/21 + structure, zones, smart trailing."
 #property description "No stop loss: DCA, martingale, hedge and recovery, each with its own inputs. Hedging account only."
 
@@ -91,6 +101,8 @@ input bool     InpMart        = true;       // 8. Martingale ON (DCA lot x1.3 fr
 input bool     InpHedge       = true;       // 9. Hedge ON (50% of the basket when H1 + H4 turn against it)
 input bool     InpNews        = false;      // 10. News filter: no new trade or DCA 15 min around high-impact USD news
 input ulong    InpMagic       = 721000;     // 11. Magic number (uses +0, +1, +2)
+input int      InpStrat       = 1;          // 12. Scalping strategies (30 setups) open trades: 0 = OFF, 1 = only with the H1 trend, 2 = both sides
+input bool     InpFast        = true;       // 13. Fast mode: earlier trail, faster recovery and basket exit
 
 //--- fixed settings (inputs before, same values as the old defaults)
 const bool     InpBuy         = true;       // Allow BUY
@@ -244,6 +256,9 @@ double   gDayOpen = 0.0, gWeekOpen = 0.0, gMonOpen = 0.0, gWeekPrevC = 0.0;
 
 //--- strategy memory
 datetime gSig[NSTR][2];
+int      gStSkip[NSTR];
+datetime gMajT[2];
+double   gMajLvl[2];
 datetime gSwT[NSW][2];
 datetime gFvgT[2], gMssT[2];
 double   gFvgTop[2], gFvgBot[2], gMssLvl[2];
@@ -561,6 +576,13 @@ double DdLimit() // equity at which the equity stop fires (the tighter of % and 
    if(InpMaxDDMoney > 0.0) lim = MathMax(lim, gRef - InpMaxDDMoney);
    return lim;
 }
+//--- fast mode: the same rules, quicker
+double TrailStartM() { return InpFast ? 1.0 : InpTrailStart; }     // trail starts at this profit (x ATR M1)
+double BasketTPm()   { return InpFast ? 0.7 : InpBasketTP; }       // basket trail starts at this profit (x ATR M5)
+int    BeLegs()      { return InpFast ? 3 : InpBeLegs; }           // from this many legs: close at a small profit
+int    RecLegs()     { return InpFast ? 2 : InpRecLegs; }          // recovery from this many legs
+double RecPct()      { return InpFast ? 100.0 : InpRecPct; }       // part of new profit that closes old losers
+double DdNow()       { return (gRef > 0.0) ? (gRef - AccountInfoDouble(ACCOUNT_EQUITY)) / gRef : 0.0; }
 
 //+------------------------------------------------------------------+
 //| candle patterns (series arrays)                                   |
@@ -980,6 +1002,13 @@ void Detect(bool newM5)
             if(gZ[i].tier < 4) continue;
             if(s5 * (m5[0].close - gZ[i].px) > 0.0 && s5 * (m5[1].close - gZ[i].px) <= 0.0)
             { gBrkT[Ix(s5)] = now; gBrkLvl[Ix(s5)] = gZ[i].px; break; }
+         }
+      if(s5 != 0) // strong M5 close through a W / M / 3M / 6M / Y level (smart hedge)
+         for(int i = 0; i < gZn; i++)
+         {
+            if(gZ[i].tier > 4) continue;
+            if(s5 * (m5[0].close - gZ[i].px) > 0.0 && s5 * (m5[1].close - gZ[i].px) <= 0.0)
+            { gMajT[Ix(s5)] = now; gMajLvl[Ix(s5)] = gZ[i].px; break; }
          }
       // accumulation: 12 quiet M5 candles
       double h = m5[0].high, l = m5[0].low;
@@ -1546,7 +1575,7 @@ void LearnLoad()
 }
 bool Trouble()
 {
-   for(int i = 0; i < 2; i++) if(gC[i].nH > 0 || gC[i].n >= InpRecLegs) return true;
+   for(int i = 0; i < 2; i++) if(gC[i].nH > 0 || gC[i].n >= RecLegs()) return true;
    return false;
 }
 void LearnClosed(long id) // a position of this EA is fully closed
@@ -1584,7 +1613,7 @@ void LearnClosed(long id) // a position of this EA is fully closed
    bool skim = (InpSystem == SYS_5 || InpSystem == SYS_MASTER);
    if(pl > 0.0 && Trouble())
    {
-      if(InpSystem == SYS_CUSTOM && InpRecov && role != ROLE_D) gBank += pl * InpRecPct / 100.0;
+      if(InpSystem == SYS_CUSTOM && InpRecov && role != ROLE_D) gBank += pl * ((role == ROLE_H) ? 100.0 : RecPct()) / 100.0; // hedge profit prunes old losers in full
       if(skim && role == ROLE_H) gBank += pl;
    }
    LearnSave();
@@ -1634,6 +1663,8 @@ double TrailMult(int side) // loose / normal / tight
 {
    double g0 = side * (aE7[0] - aE21[0]), g3 = side * (aE7[3] - aE21[3]);
    if(gT[T1M].st == -side || g0 < 0.0) return InpTrailTight;
+   double px = (side > 0) ? gBid : gAsk, nd = NextZoneDist(side, px, 0.0, 0, 4); // W / M / 3M / 6M / Y level just ahead
+   if(nd > 0.0 && nd <= MathMax(gBtc ? 150.0 : 1.5, ZoneW())) return InpTrailTight;
    if(gT[T1M].st == side && g0 > g3 && gBias == side) return InpTrailLoose;
    return InpTrailNormal;
 }
@@ -1641,7 +1672,7 @@ void TrailOne(int i, double mult)
 {
    int d = gP[i].type;
    double px = (d > 0) ? gBid : gAsk, sp = gAsk - gBid, a = A1();
-   double start = MathMax(InpTrailStart * a, InpTrailSpread * MathMax(sp, gSpAvg));
+   double start = MathMax(TrailStartM() * a, InpTrailSpread * MathMax(sp, gSpAvg));
    if(gP[i].sl <= 0.0 && gP[i].pts < start) return;
    double cost = (ValLot(1.0) > 0.0) ? (gCommLot * gP[i].lots + MathMax(-PositionSwap(gP[i].tk), 0.0)) / (ValLot(1.0) * gP[i].lots) : 0.0;
    double lock = gP[i].open + d * (cost + 0.1 * a);          // never below this profit
@@ -1684,8 +1715,8 @@ void ManageCustom(int ix, bool newBar)
    double px = (side > 0) ? gBid : gAsk, ent = (side > 0) ? gAsk : gBid;
    if(basket)
    {
-      double tgt = ValLot(InpBasketTP * A5()) * gC[ix].lots, net = gC[ix].net;
-      if(gC[ix].n >= InpBeLegs && net >= 0.2 * tgt) { CloseCycle(ix, "small-profit exit"); return; }
+      double tgt = ValLot(BasketTPm() * A5()) * gC[ix].lots, net = gC[ix].net;
+      if(gC[ix].n >= BeLegs() && net >= 0.2 * tgt) { CloseCycle(ix, "small-profit exit"); return; }
       if(net >= tgt || gPeak[ix] > 0.0)
       {
          gPeak[ix] = MathMax(gPeak[ix], net);
@@ -1700,11 +1731,20 @@ void ManageCustom(int ix, bool newBar)
    {
       if(gBias == side) CloseHedge(ix, "bias is back");
       else if(gC[ix].netH > 0.0 && gT[T1M].st == side && rej == side) CloseHedge(ix, "reversal, hedge in profit");
+      else if(gC[ix].netH > 0.0 && rej == side && ZoneAt(m1[0].low, m1[0].high, 0, 6) >= 0) CloseHedge(ix, "hedge in profit at a zone");
       return; // no DCA while hedged
    }
-   if(InpHedge && !gPaused && gBias == -side && side * (gC[ix].avg - px) >= InpHedgeMin * A15() && (double)gBar >= gHedgeCool[ix])
+   //--- smart hedge: bias turned, a W+ level broken against the basket, or a deep drawdown (never while the bias is with the basket)
+   if(InpHedge && !gPaused && gBias != side && side * (gC[ix].avg - px) >= InpHedgeMin * A15() && (double)gBar >= gHedgeCool[ix])
    {
-      if(OpenPos(side, ROLE_H, gC[ix].lots * InpHedgePct / 100.0, "bias turned")) return;
+      bool lvl = (Fresh(gMajT[Ix(-side)], 10 * 60) && side * (gMajLvl[Ix(-side)] - px) > 0.0);
+      bool deep = (DdNow() >= 0.08);
+      string hw = (gBias == -side) ? "bias turned" : (lvl ? "level broken" : (deep ? "drawdown 8%: freeze" : ""));
+      if(hw != "")
+      {
+         double pct = deep ? 100.0 : (lvl ? 60.0 : InpHedgePct);
+         if(OpenPos(side, ROLE_H, gC[ix].lots * pct / 100.0, hw)) return;
+      }
    }
    if(!InpDca || gStopped || gPaused || NewsNow() || gC[ix].n >= InpMaxLegs || rej != side) return;
    double dist = side * (gC[ix].worst - ent), step = DcaStep();
@@ -1728,7 +1768,7 @@ void Recover()
    {
       if(gP[i].role == ROLE_H || gP[i].sl > 0.0 || gP[i].net >= 0.0) continue;
       int c = Ix(gP[i].side);
-      if(gC[c].nH == 0 && gC[c].n < InpRecLegs) continue;
+      if(gC[c].nH == 0 && gC[c].n < RecLegs()) continue;
       if(best < 0 || gP[i].id < gP[best].id) best = i;
    }
    if(best < 0) return;
@@ -1937,6 +1977,20 @@ bool TryEntry(int side, string why)
    return true;
 }
 
+// the 30 scalping setups (MASTER, S1-S10, I1-I20) that fired on the candle that just closed
+void StratEntries()
+{
+   for(int k = 0; k < NSTR; k++)
+      for(int s = 0; s < 2; s++)
+      {
+         if(gSig[k][s] == 0 || gSig[k][s] != m1[0].time) continue;
+         int d = Sd(s);
+         if(InpStrat == 1 && d != gTrend) continue;
+         if(TagWeight(k) < 0.5 && (++gStSkip[k]) % 10 != 0) continue; // learned: this setup loses here, only every 10th signal as a test
+         TryEntry(d, "strategy " + TAGN[k]);
+      }
+}
+
 string BarSignal(int d) // re-entry patterns on the candle that just closed
 {
    double a = A1(), c = m1[0].close;
@@ -2110,10 +2164,10 @@ void Panel()
    Btn("CLOSE", "CLOSE ALL", 108, clrFireBrick);
    Btn("RESUME", "RESUME", 204, gStopped ? clrSeaGreen : clrDimGray);
    color f = clrSilver;
-   Lbl(0, "M1 TREND SCALPER v1.04  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
+   Lbl(0, "M1 TREND SCALPER v1.05  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
    Lbl(1, "Status: " + gStatus, gStopped ? clrTomato : f);
    Lbl(2, "Trend " + DirTxt(gTrend) + " | H1 " + BiasTxt(gT[T1H]) + " | H4 " + BiasTxt(gT[T4H]) + " | M1 " + DirTxt(gSetup), f);
-   Lbl(3, "Score " + DirTxt((gBias != 0) ? gBias : gSetup) + " " + IntegerToString(gScore) + "/100", (gScore >= 60) ? clrLimeGreen : f);
+   Lbl(3, "Score " + DirTxt((gBias != 0) ? gBias : gSetup) + " " + IntegerToString(gScore) + "/100 | setups " + ((InpStrat == 0) ? "OFF" : ((InpStrat == 1) ? "with trend" : "both sides")) + " | fast " + (InpFast ? "ON" : "OFF"), (gScore >= 60) ? clrLimeGreen : f);
    Lbl(4, "DCA step $" + DoubleToString(DcaStep(), (gBtc ? 0 : 2)) + ((DcaUsd() > 0.0) ? " (input " : " (auto ") + (gBtc ? "BTC" : "GOLD") + ") | ATR M15 $" + DoubleToString(A15(), (gBtc ? 0 : 2)), f);
    for(int i = 0; i < 2; i++)
       Lbl(5 + i, ((i == 0) ? "BUY  " : "SELL ") + IntegerToString(gC[i].n) + " legs " + DoubleToString(gC[i].lots, 2) + " lot" +
@@ -2148,7 +2202,7 @@ int OnInit()
    if(InpStartLot <= 0.0 || InpMaxLots < InpStartLot || InpMartMult < 1.0 || InpMaxTrend < 1 || InpMaxLegs < 1 ||
       InpMartFrom < 1 || InpSpacing < 0.0 || InpTrailStart <= 0.0 || InpTrailSpread < 0.0 || InpTrailLoose <= 0.0 || InpTrailNormal <= 0.0 || InpTrailTight <= 0.0 ||
       InpDcaStep <= 0.0 || InpDcaNoZone < 1.0 || InpBasketTP <= 0.0 || InpBeLegs < 2 || InpHedgePct <= 0.0 || InpHedgePct > 100.0 || InpHedgeMin < 0.0 ||
-      InpRecLegs < 1 || InpRecPct < 0.0 || InpRecPct > 100.0 || InpSysStep <= 0.0 || InpSysTarget <= 0.0 || InpEqStop < 0.0 || InpEqStop >= 100.0 || InpMaxDDMoney < 0.0 || InpDcaGold < 0.0 || InpDcaBtc < 0.0 ||
+      InpRecLegs < 1 || InpRecPct < 0.0 || InpRecPct > 100.0 || InpSysStep <= 0.0 || InpSysTarget <= 0.0 || InpEqStop < 0.0 || InpEqStop >= 100.0 || InpMaxDDMoney < 0.0 || InpDcaGold < 0.0 || InpDcaBtc < 0.0 || InpStrat < 0 || InpStrat > 2 ||
       InpStopHours < 0 || InpDayLoss < 0.0 || InpDayLock < 0.0 || InpTrendMode < 0 || InpTrendMode > 1)
    { Print("M1TS: an input value is out of range"); return INIT_PARAMETERS_INCORRECT; }
    gPt = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
@@ -2206,6 +2260,7 @@ void ZeroState() // globals survive a change of inputs or timeframe
 {
    for(int i = 0; i < NTF; i++) { gT[i].ok = false; gT[i].bar = 0; }
    for(int k = 0; k < NSTR; k++) { gSig[k][0] = 0; gSig[k][1] = 0; }
+   gMajT[0] = 0; gMajT[1] = 0; gMajLvl[0] = 0.0; gMajLvl[1] = 0.0; ArrayInitialize(gStSkip, 0);
    for(int k = 0; k < NSW; k++) { gSwT[k][0] = 0; gSwT[k][1] = 0; }
    for(int i = 0; i < 2; i++)
    {
@@ -2271,6 +2326,7 @@ void OnTick()
          if(why != "") TryEntry(go, why);
       }
       if(nb) gPrevGo = go;
+      if(nb && InpStrat > 0) StratEntries();
       if(go != 0 && InpContin && ((go > 0) ? gBid > m1[0].high : gBid < m1[0].low)) TryEntry(go, "candle break");
    }
    if(gNow - gSaveMs > 30000) { gSaveMs = gNow; SaveState(); }
