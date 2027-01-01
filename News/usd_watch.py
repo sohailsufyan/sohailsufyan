@@ -24,6 +24,8 @@ WORDS = re.compile(
 # name: (Yahoo symbols, first one that works; XAUT is a gold token), percent move in 30 minutes
 MOVES = {"BTC": (("BTC-USD",), 1.0), "GOLD": (("GC=F", "XAUT-USD"), 0.5), "DXY": (("DX-Y.NYB",), 0.3),
          "US CRUDE OIL": (("CL=F", "BZ=F"), 2.0), "US 10Y YIELD": (("%5ETNX",), 1.0)}
+# forum threads, broker and system pages of ForexFactory and Myfxbook
+FORUM = re.compile(r"\| Page \d|Trading Profile|Review And Rating|Trading System|\bbrokers?\b|\?\s+- Myfxbook", re.I)
 # told at once, without waiting for a price move
 MAJOR = re.compile(r"\b(iran\w*|tehran|hormuz|cuba|havana)\b|\bfed (raises|hikes|cuts|holds)\b|\bemergency (rate|meeting)\b", re.I)
 REACT = ("GOLD", "BTC", "DXY")
@@ -52,6 +54,26 @@ def rss(url):
         if len(f) == 3 and not re.match(r"(Image|Video|Quote) post from", f["title"]):
             t = parsedate_to_datetime(f["pubDate"])
             out.append((t if t.tzinfo else t.replace(tzinfo=timezone.utc), f["title"][:600], f["link"]))
+    return out
+
+
+def calendar(state, now):
+    """ForexFactory red USD events (and weekly jobless claims): one line about 10 minutes before, one right after the release."""
+    if now.timestamp() - state.get("cal_at", 0) > 3600:  # the feed allows only a few requests
+        state["cal_at"] = now.timestamp() - 3000  # if the feed fails, try again in 10 minutes
+        rows = json.loads(n.get("https://nfs.faireconomy.media/ff_calendar_thisweek.json"))
+        state["cal"] = [[datetime.fromisoformat(e["date"]).timestamp(), e["title"], e["forecast"] or "-", e["previous"] or "-"] for e in rows
+                        if e["country"] == "USD" and (e["impact"] == "High" or e["title"] == "Unemployment Claims")]
+        state["cal_at"] = now.timestamp()
+    out = []
+    for t, title, forecast, previous in state.get("cal", []):
+        left = t - now.timestamp()
+        kind = "SOON" if 60 < left <= 660 else "OUT NOW, find the actual" if -900 <= left <= -45 else ""
+        key = f"{kind} {t} {title}"
+        if kind and key not in state["seen"]:
+            state["seen"].append(key)
+            when = n.ist(datetime.fromtimestamp(t, timezone.utc))
+            out.append(f"CALENDAR {kind} | {when} IST | {title} | forecast {forecast} | previous {previous}")
     return out
 
 
@@ -125,6 +147,8 @@ def main():
     sources = {f"TELEGRAM {c}": (telegram, c) for c in TELEGRAM}
     sources["TRUMP POST"] = (rss, "https://www.trumpstruth.org/feed")
     sources["HEADLINE"] = (rss, "https://news.google.com/rss/search?q=" + n.QUERY + "1h&hl=en-US&gl=US&ceid=US:en")
+    for site in ("forexfactory.com", "myfxbook.com"):
+        sources[site.upper()] = (rss, f"https://news.google.com/rss/search?q=site:{site}%20when:3h&hl=en-US&gl=US&ceid=US:en")
     end = time.time() + a.minutes * 60
     while True:
         began, now, out, bars_of = time.time(), datetime.now(timezone.utc), [], {}
@@ -147,7 +171,7 @@ def main():
                 if link in state["seen"]:
                     continue
                 state["seen"].append(link)
-                if now - t > MAX_AGE or (name != "TRUMP POST" and not WORDS.search(text)) or repeat(text, state["told"]):
+                if now - t > MAX_AGE or FORUM.search(text) or (name != "TRUMP POST" and not WORDS.search(text)) or repeat(text, state["told"]):
                     continue
                 state["told"].append(sorted(words(text)))
                 if not first and MAJOR.search(text):
@@ -155,6 +179,10 @@ def main():
                 elif not first:
                     state["pending"].append([t.timestamp(), f"{name} | {n.ist(t)} IST | {text} | {link}"])
         first = False
+        try:
+            out += calendar(state, now)
+        except Exception as e:
+            print(f"calendar failed: {type(e).__name__}: {e}", file=sys.stderr)
         if bars_of:
             out += moves(bars_of, state, now)
             waiting = []
