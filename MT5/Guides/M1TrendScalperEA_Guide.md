@@ -1,4 +1,4 @@
-# M1TrendScalperEA v1.05 – Poori Guide (Gold aur BTC)
+# M1TrendScalperEA v1.06 – Poori Guide (Gold aur BTC)
 
 **Pehle yeh padhein**
 - Is EA me **SL nahi hai**. Loss wali trade ko DCA, martingale aur hedge se sambhalta hai. Ek taraf lamba move sab legs ko nuksaan deta hai. Martingale isko aur tez karta hai. Gap aaye to equity stop se neeche bhi ja sakta hai.
@@ -107,9 +107,10 @@
 - Panel pe `DCA step $5.00 (input GOLD) | ATR M15 $5.60` dikhta hai. ATR dekh ke step chhota-bada kar sakte ho. Step bahut chhota rakhoge to legs jaldi-jaldi khulengi aur risk badhega.
 - Ek side me zyada se zyada **10 legs**. News filter on ho to news ke 15 min aas-paas DCA nahi.
 
-**Martingale** (andar ON):
-- Doosri DCA leg se lot 1.3 guna hota jaata hai: 0.013 → 0.017 → …
-- Ek leg zyada se zyada **0.10** lot.
+**Martingale / DCA increment** (input 3, 4):
+- **Increment 0 (default):** pehli DCA leg = DCA lot, doosri leg se 1.3 guna: 0.01 → 0.01 → 0.02 → 0.02 → 0.03 … Ek leg zyada se zyada 10 × DCA lot.
+- **Increment > 0:** har leg pe utna lot judta hai, martingale band. Jaise DCA lot 0.01, increment 0.02 → 0.01, 0.03, 0.05, 0.07 …
+- Dono me Max total lot (input 9) ke upar DCA nahi lagti.
 
 **Hedge** (andar ON):
 - Smart hedge. Price average se kam se kam 1 × ATR (M15) ulta ho, aur H1+H4 basket ke saath na hon, tab:
@@ -148,17 +149,21 @@ PAUSE aur STOP restart ke baad bhi yaad rehte hain.
 
 ---
 
-## 6. Inputs (sirf 8 main)
+## 6. Inputs (10)
 | # | Input | Default | Matlab |
 |---|---|---|---|
-| 1 | InpStartLot | 0.01 | Lot size. DCA legs bhi isi lot se shuru hoti hain |
+| 1 | InpStartLot | 0.01 | Trend trade ka lot |
 | 2 | InpMaxLegs | 10 | Ek side me zyada se zyada DCA legs |
-| 3 | InpEqStop | 20 | Max DD %. Itna girne pe EA ki saari trades band (0 = off) |
-| 4 | InpMaxDDMoney | 0 | Max DD $. Equity sabse oonche balance se itne $ neeche aaye to sab band (0 = off) |
-| 5 | InpDcaGold | 5 | Gold pe DCA step, price move $ me (0 = auto ATR) |
-| 6 | InpDcaBtc | 200 | BTC pe DCA step, price move $ me (0 = auto ATR) |
-| 7 | InpMaxLots | 0.20 | EA ke kul khule lot ki seema. Lot badhao to ise bhi badhao (jaise lot 0.05 → 1.0) |
-| 8 | InpMagic | 721000 | EA ki pehchan (trend +0, DCA +1, hedge +2) |
+| 3 | InpDcaLot | 0.01 | Pehli DCA leg ka lot (0 = trend lot jitna) |
+| 4 | InpDcaAdd | 0.00 | Har agli DCA leg pe itna lot jodo. 0 = martingale ×1.3 (max 10 × DCA lot) |
+| 5 | InpEqStop | 20 | Max DD %. Itna girne pe EA ki saari trades band (0 = off) |
+| 6 | InpMaxDDMoney | 0 | Max DD $. Equity sabse oonche balance se itne $ neeche aaye to sab band (0 = off) |
+| 7 | InpDcaGold | 5 | Gold pe DCA step, price move $ me (0 = auto ATR) |
+| 8 | InpDcaBtc | 200 | BTC pe DCA step, price move $ me (0 = auto ATR) |
+| 9 | InpMaxLots | 0.20 | EA ke kul khule lot ki seema. Isse upar DCA nahi lagti |
+| 10 | InpMagic | 721000 | EA ki pehchan (trend +0, DCA +1, hedge +2) |
+
+**DCA lot example:** DCA lot 0.02, increment 0.01 → legs 0.02, 0.03, 0.04, 0.05 ... 10 legs ka kul lot = 0.65 + trend lot. Max total lot isse kam ho to DCA pehle ruk jaati hai. EA chart pe lagte hi Experts tab me poora hisaab likh deta hai: `DCA lots 0.02 0.03 ...` aur `NOTE, max total lot ...`. Panel ki line 4 me DCA lot aur increment dikhta hai.
 
 **Andar fix (ON):** martingale (×1.3, max 10 × lot), smart hedge, 30 scalping setup (sirf H1 trend ki taraf), fast mode. News filter OFF. ATR aur ADX EA khud andar hi calculate karta hai, koi indicator lagana ya input nahi.
 
@@ -214,13 +219,14 @@ Trade nahi ho raha to Experts tab me `M1TS: status ...` line aati hai (zyada se 
 
 ---
 
-## 8. v1.05 me kya badla
+## 8. v1.06 me kya badla
 - 30 scalping setup (MASTER, S1–S10, I1–I20) ab trade kholte hain. Learning kharab setup ko kam chalati hai.
 - Smart hedge: level toote to 60%, 8% DD pe 100% freeze, hedge ka profit poora recovery me.
 - Smart trail: bade level ke paas tight.
 - Fast mode.
 - Recovery ab sirf asli loss wali leg kaat-ti hai (kam se kam 1 × ATR M1 ulta), naya trade jo sirf spread ka minus hai wo nahi.
-- Sirf 8 main input: lot, legs, max DD %, max DD $, DCA $ Gold, DCA $ BTC, max lot, magic.
+- 10 input: lot, legs, DCA lot, DCA increment, max DD %, max DD $, DCA $ Gold, DCA $ BTC, max lot, magic.
+- v1.06: DCA lot aur DCA increment input (increment 0 = purana martingale ×1.3).
 - Koi SL/TP nahi, pehle jaisa.
 
 ## v1.04 me kya badla tha

@@ -67,14 +67,16 @@
 //|   Fast mode: trail from 1.0 ATR, basket target 0.7 ATR M5, small- |
 //|   profit exit from 3 legs, recovery from 2 legs with 100% profit. |
 //|   Recovery cuts only legs that are at least 1 x ATR M1 against.   |
-//|   8 inputs: lot, legs, max DD %, max DD $, DCA $ Gold, DCA $ BTC, |
-//|   max total lot, magic. Martingale, hedge, setups (with trend)    |
-//|   and fast mode are ON, news filter OFF (fixed in the code).      |
+//| v1.06                                                             |
+//|   Inputs: lot, legs, DCA lot, DCA increment, max DD %, max DD $,  |
+//|   DCA $ Gold, DCA $ BTC, max total lot, magic. DCA increment 0 =  |
+//|   martingale x1.3 (max 10 x DCA lot); above 0 = DCA lot + n x add.|
+//|   Hedge, setups (with trend) and fast mode ON, news OFF (fixed).  |
 //+------------------------------------------------------------------+
 #property copyright "M1TrendScalper"
-#property version   "1.05"
+#property version   "1.06"
 #property description "1-minute trend scalper for Gold and BTC: EMA 7/21 + structure, zones, smart trailing."
-#property description "No stop loss: DCA, martingale, smart hedge and recovery (fixed ON). 8 inputs. Hedging account only."
+#property description "No stop loss: DCA (own lot + increment), smart hedge and recovery. 10 inputs. Hedging account only."
 
 #include <Trade/Trade.mqh>
 
@@ -94,14 +96,16 @@ enum ENUM_SYS
    SYS_MASTER = 11  // MASTER (HLOC level DCA + level hedge)
 };
 
-input double   InpStartLot    = 0.01;       // 1. Lot size (DCA legs start with the same lot)
+input double   InpStartLot    = 0.01;       // 1. Lot size (trend trades)
 input int      InpMaxLegs     = 10;         // 2. Max DCA legs per side
-input double   InpEqStop      = 20.0;       // 3. Max DD %: close all EA trades at this drop (0 = OFF)
-input double   InpMaxDDMoney  = 0.0;        // 4. Max DD $: close all EA trades when equity is this many $ below the top balance (0 = OFF)
-input double   InpDcaGold     = 5.0;        // 5. DCA step on Gold: price move in $ (0 = auto, 1 x ATR M15)
-input double   InpDcaBtc      = 200.0;      // 6. DCA step on BTC: price move in $ (0 = auto, 1 x ATR M15)
-input double   InpMaxLots     = 0.20;       // 7. Max total lot (open EA trades on this symbol)
-input ulong    InpMagic       = 721000;     // 8. Magic number (uses +0, +1, +2)
+input double   InpDcaLot      = 0.01;       // 3. DCA lot: lot of the 1st DCA leg (0 = same as lot size)
+input double   InpDcaAdd      = 0.00;       // 4. DCA increment: add this lot on every next DCA leg (0 = martingale x1.3)
+input double   InpEqStop      = 20.0;       // 5. Max DD %: close all EA trades at this drop (0 = OFF)
+input double   InpMaxDDMoney  = 0.0;        // 6. Max DD $: close all EA trades when equity is this many $ below the top balance (0 = OFF)
+input double   InpDcaGold     = 5.0;        // 7. DCA step on Gold: price move in $ (0 = auto, 1 x ATR M15)
+input double   InpDcaBtc      = 200.0;      // 8. DCA step on BTC: price move in $ (0 = auto, 1 x ATR M15)
+input double   InpMaxLots     = 0.20;       // 9. Max total lot (open EA trades on this symbol)
+input ulong    InpMagic       = 721000;     // 10. Magic number (uses +0, +1, +2)
 
 //--- fixed (inputs before v1.05 final; change here in the code if needed)
 const bool     InpMart        = true;       // Martingale ON (DCA lot x1.3 from the 2nd DCA leg, max 10x lot)
@@ -1700,10 +1704,12 @@ void TrailOne(int i, double mult)
 }
 double PositionSwap(ulong tk) { return PositionSelectByTicket(tk) ? PositionGetDouble(POSITION_SWAP) : 0.0; }
 
+double DcaBase() { return (InpDcaLot > 0.0) ? InpDcaLot : InpStartLot; }
 double DcaLot(int k) // k = number of this DCA leg (1, 2, ...)
 {
-   double l = InpStartLot;                                    // DCA lot = start lot
-   if(InpMart && k >= InpMartFrom) l = MathMin(InpStartLot * MathPow(InpMartMult, k - InpMartFrom + 1), 10.0 * InpStartLot);
+   double b = DcaBase(), l = b;
+   if(InpDcaAdd > 0.0) l = b + InpDcaAdd * (k - 1);          // 1st leg b, 2nd b + add, 3rd b + 2 x add ...
+   else if(InpMart && k >= InpMartFrom) l = MathMin(b * MathPow(InpMartMult, k - InpMartFrom + 1), 10.0 * b);
    return NormLot(l);
 }
 
@@ -2174,11 +2180,11 @@ void Panel()
    Btn("CLOSE", "CLOSE ALL", 108, clrFireBrick);
    Btn("RESUME", "RESUME", 204, gStopped ? clrSeaGreen : clrDimGray);
    color f = clrSilver;
-   Lbl(0, "M1 TREND SCALPER v1.05  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
+   Lbl(0, "M1 TREND SCALPER v1.06  " + _Symbol + "  " + (gBtc ? "BTC" : "GOLD"), clrGold);
    Lbl(1, "Status: " + gStatus, gStopped ? clrTomato : f);
    Lbl(2, "Trend " + DirTxt(gTrend) + " | H1 " + BiasTxt(gT[T1H]) + " | H4 " + BiasTxt(gT[T4H]) + " | M1 " + DirTxt(gSetup), f);
    Lbl(3, "Score " + DirTxt((gBias != 0) ? gBias : gSetup) + " " + IntegerToString(gScore) + "/100 | setups " + ((InpStrat == 0) ? "OFF" : ((InpStrat == 1) ? "with trend" : "both sides")) + " | fast " + (InpFast ? "ON" : "OFF"), (gScore >= 60) ? clrLimeGreen : f);
-   Lbl(4, "DCA step $" + DoubleToString(DcaStep(), (gBtc ? 0 : 2)) + ((DcaUsd() > 0.0) ? " (input " : " (auto ") + (gBtc ? "BTC" : "GOLD") + ") | ATR M15 $" + DoubleToString(A15(), (gBtc ? 0 : 2)), f);
+   Lbl(4, "DCA lot " + DoubleToString(DcaLot(1), 2) + ((InpDcaAdd > 0.0) ? " +" + DoubleToString(InpDcaAdd, 2) : " x1.3") + " | step $" + DoubleToString(DcaStep(), (gBtc ? 0 : 2)) + ((DcaUsd() > 0.0) ? " input" : " auto") + " | ATR15 $" + DoubleToString(A15(), (gBtc ? 0 : 2)), f);
    for(int i = 0; i < 2; i++)
       Lbl(5 + i, ((i == 0) ? "BUY  " : "SELL ") + IntegerToString(gC[i].n) + " legs " + DoubleToString(gC[i].lots, 2) + " lot" +
           ((gC[i].nH > 0) ? " + hedge " + DoubleToString(gC[i].hlots, 2) : "") + "  " + DoubleToString(gC[i].net, 2), (gC[i].net >= 0.0) ? f : clrTomato);
@@ -2212,7 +2218,7 @@ int OnInit()
    if(InpStartLot <= 0.0 || InpMaxLots < InpStartLot || InpMartMult < 1.0 || InpMaxTrend < 1 || InpMaxLegs < 1 ||
       InpMartFrom < 1 || InpSpacing < 0.0 || InpTrailStart <= 0.0 || InpTrailSpread < 0.0 || InpTrailLoose <= 0.0 || InpTrailNormal <= 0.0 || InpTrailTight <= 0.0 ||
       InpDcaStep <= 0.0 || InpDcaNoZone < 1.0 || InpBasketTP <= 0.0 || InpBeLegs < 2 || InpHedgePct <= 0.0 || InpHedgePct > 100.0 || InpHedgeMin < 0.0 ||
-      InpRecLegs < 1 || InpRecPct < 0.0 || InpRecPct > 100.0 || InpSysStep <= 0.0 || InpSysTarget <= 0.0 || InpEqStop < 0.0 || InpEqStop >= 100.0 || InpMaxDDMoney < 0.0 || InpDcaGold < 0.0 || InpDcaBtc < 0.0 || InpStrat < 0 || InpStrat > 2 ||
+      InpRecLegs < 1 || InpRecPct < 0.0 || InpRecPct > 100.0 || InpSysStep <= 0.0 || InpSysTarget <= 0.0 || InpEqStop < 0.0 || InpEqStop >= 100.0 || InpMaxDDMoney < 0.0 || InpDcaGold < 0.0 || InpDcaBtc < 0.0 || InpDcaLot < 0.0 || InpDcaAdd < 0.0 || InpStrat < 0 || InpStrat > 2 ||
       InpStopHours < 0 || InpDayLoss < 0.0 || InpDayLock < 0.0 || InpTrendMode < 0 || InpTrendMode > 1)
    { Print("M1TS: an input value is out of range"); return INIT_PARAMETERS_INCORRECT; }
    gPt = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
@@ -2260,6 +2266,12 @@ int OnInit()
          ". Suggested: Gold $5, BTC $200 (about 1 x ATR M15; the panel shows the live ATR)");
    if(DcaUsd() > 0.0 && px0 > 0.0 && (DcaUsd() < px0 * 0.0005 || DcaUsd() > px0 * 0.02))
       Print("M1TS: WARNING, DCA step $", DoubleToString(DcaUsd(), 2), " looks wrong for ", _Symbol, " at ", DoubleToString(px0, 2), " (Gold and BTC have their own step input)");
+   double plan = InpStartLot;
+   string legs = "";
+   for(int k = 1; k <= InpMaxLegs; k++) { plan += DcaLot(k); if(k <= 5) legs += DoubleToString(DcaLot(k), 2) + " "; }
+   Print("M1TS: DCA lots ", legs, (InpMaxLegs > 5) ? "..." : "", " | one side with all ", InpMaxLegs, " legs = ", DoubleToString(plan, 2), " lot");
+   if(plan > InpMaxLots + 1e-9)
+      Print("M1TS: NOTE, max total lot ", DoubleToString(InpMaxLots, 2), " stops DCA before leg ", InpMaxLegs, " (all legs need ", DoubleToString(plan, 2), ")");
    if(gStopped) Print("M1TS: still STOPPED by the equity stop of an earlier run: press RESUME", (InpStopHours > 0) ? " or wait " + IntegerToString(InpStopHours) + " h" : "");
    if(gPaused)  Print("M1TS: still PAUSED from an earlier run: press PAUSE to start");
    Print("M1TS: ready on ", _Symbol, ", balance reference ", DoubleToString(gRef, 2), ", SMT symbol ", (gSmt == "") ? "none" : gSmt);
