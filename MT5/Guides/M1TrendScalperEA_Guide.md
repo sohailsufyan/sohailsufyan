@@ -1,35 +1,186 @@
-# M1TrendScalperEA v1.03 – Guide (Gold aur BTC)
+# M1TrendScalperEA v1.03 – Poori Guide (Gold aur BTC)
 
-**Pehle yeh padhein:** is EA me SL nahi hai. DCA, martingale aur hedge hain. Ek taraf lamba move sab legs ko nuksaan deta hai. Profit ka koi promise nahi. Pehle demo par chalayein. Hedging account chahiye.
+**Pehle yeh padhein**
+- Is EA me **SL nahi hai**. Loss wali trade ko DCA, martingale aur hedge se sambhalta hai. Ek taraf lamba move sab legs ko nuksaan deta hai. Martingale isko aur tez karta hai. Gap aaye to equity stop se neeche bhi ja sakta hai.
+- Hedge loss ko rokta hai, khatam nahi karta.
+- Profit ka koi promise nahi. **Pehle demo par chalayein.**
+- Sirf **XAUUSD/GOLD** aur **BTCUSD** pe chalta hai, aur **hedging account** chahiye.
 
-## v1.03 me kya badla (trade kyun nahi le raha tha)
-- **Trend ki shart aasaan:** pehle H1, H4 aur M1 structure teeno ek taraf hone chahiye the. Asli Gold data (23–31 Dec) pe kuch din ye 0–1% samay hi milta tha, isliye trade hi nahi hota tha.
-- **Ab (InpTrendMode = 1):** H1 ka trend side tay karta hai. Entry tab hoti hai jab M1 ki EMA 7/21 bhi usi taraf ho. Usi data pe ye har din lagbhag 50% samay milta hai.
-- Purana niyam chahiye to `InpTrendMode = 0`.
-- **Chhota account:** "agle zone tak loss" wala check ab pehli trade nahi rokta. DCA aur martingale pe ye check pehle jaisa lagta hai.
-- **Sideways block** (seekha hua) ab default me band hai: `InpSideBlock = false`.
-- **Equity stop** ke baad EA 24 ghante me khud dobara shuru hota hai (`InpStopHours = 24`). 0 rakhoge to RESUME dabana padega.
-- **Wajah likhta hai:** trade nahi ho raha to Experts tab me `M1TS: status ...` line aati hai (zyada se zyada minute me ek baar).
-- **Bug fix:** Algo Trading band ho to EA broker ko order ya close ki request nahi bhejta (pehle har 2 second bhejta tha). Hedge band na ho paaye to har tick pe log line nahi likhta. Basket system 2 me SELL basket ek kone ke case me bina wajah band ho sakta tha, wo theek kiya.
+---
 
-## Lagana
-1. `M1TrendScalperEA.mq5` ko `MQL5/Experts` me daalein, MetaEditor me **F7** dabayein.
-2. XAUUSD ya BTCUSD ka M1 chart kholein, EA lagayein, Algo Trading ON karein.
-3. Panel ki doosri line me `Trend UP/DOWN` dikhega. Status line batati hai ki trade kyun ruka hai.
+## 1. Lagana
+1. `M1TrendScalperEA.mq5` ko `MQL5/Experts` me daalein, MetaEditor me kholkar **F7** dabayein (0 error aana chahiye).
+2. XAUUSD ya BTCUSD ka chart kholein. Timeframe koi bhi chalega, EA khud M1 pe kaam karta hai.
+3. EA chart pe lagayein. Common tab me "Allow Algo Trading" on karein, aur upar ka **Algo Trading** button bhi on karein.
+4. Gold aur BTC dono chalane hain to dono ke alag chart pe EA lagayein. Magic number same rakh sakte hain, kyunki EA symbol se alag pehchanta hai.
 
-## Panel status
-| Status | Matlab |
+---
+
+## 2. Trade kab leta hai (entry)
+**Trend (InpTrendMode = 1, default):**
+- **H1 ka trend** side tay karta hai: BUY ya SELL.
+  - H1 ka structure (HH/HL ya LH/LL) aur EMA 7/21 dono dekhe jaate hain.
+  - Dono alag baat kahein to sirf EMA 7/21 maana jaata hai.
+- Entry tab hoti hai jab **M1 ki EMA 7/21 bhi usi taraf** ho. Isse EA girte hue price me BUY nahi karta.
+- Chart pe lagate hi, agar dono ek taraf hain, to pehle tick pe trade le leta hai.
+- Purana sakht niyam (H1 + H4 + M1 structure) code me hai (`InpTrendMode = 0`), par ab input nahi hai.
+
+**Dobara entry (re-entry)**, jab tak trend bana rahe:
+
+| Tareeka | Kab |
 |---|---|
-| WAITING: M1 EMA 7/21 AGAINST THE H1 TREND | M1 abhi trend ke ulta hai, thodi der me trade lega |
-| MAX OPEN TREND TRADES | ek side me `InpMaxTrend` (3) trades khule hain |
-| BASKET IN RECOVERY | us side me DCA/hedge chal raha hai, nayi trend trade nahi |
-| LOSS AT NEXT ZONE TOO BIG | DCA/doosri trade balance ke hisaab se zyada risky hai (`InpProject = false` se hat jaata hai, risk badhega) |
-| NOT ENOUGH MARGIN | margin kam hai |
-| STOPPED BY EQUITY STOP | 20% DD hua, sab band. RESUME dabayein ya 24 ghante rukein |
-| PAUSED | PAUSE button dabaya hua hai |
+| Candle break | price pichhli M1 candle ka high (BUY) / low (SELL) tode |
+| EMA pullback | price EMA 7–21 tak wapas aake trend ki taraf band ho |
+| Retracement | pichhle move ka 38–62% wapas aake palte |
+| Rejection wick | zone, EMA 21 ya HL/LH pe lambi wick |
+| VWAP / POC | VWAP ya POC pe rejection wick |
 
-## Simulator check (bug ke liye, profit ke liye nahi)
-- Gold aur BTC, 2–5 din, broker ke stops/freeze level, requote, partial fill, restart ke saath chalaya. Basket system 1–10 aur MASTER bhi chalaye. EA ki galti se ek bhi broker reject nahi. ASan saaf.
-- `InpTrendMode = 0` pe nateeja v1.02 jaisa hi nikla.
-- $60 aur $80 ke account pe bhi trade khule.
+**Seemayein:**
+- Ek candle me ek side se ek hi trade.
+- Ek side me zyada se zyada **3** trend trades (`InpMaxTrend`). Jin trades ka profit lock ho chuka hai, wo nahi gini jaati.
+- Do trades ke beech kam se kam **1 × ATR (M1)** ki doori. Strong trend me aadhi.
+- Kisi side me DCA ya hedge chal raha ho to us side nayi trend trade nahi.
+
+**Zones:** pichhle saal, 6 mahine, 3 mahine, mahine, hafte, 3 din aur din ka High / Low / Open / Close.
+
+---
+
+## 3. Profit kaise book hota hai (exit)
+### Single trade: smart trailing
+- Entry pe SL aur TP nahi lagta.
+- Trade **1.5 × ATR (M1)** aur kam se kam **3 spread** jitne profit me aaye, tab broker pe SL lagta hai. Wo SL hamesha profit me rehta hai: entry + commission/swap + thoda aur.
+- Phir SL price ke peeche chalta hai:
+
+| Market | SL ki doori |
+|---|---|
+| Strong trend (M1 aur H1+H4 saath, EMA faasla badh raha) | 2 × ATR (`InpTrailLoose`) |
+| Normal | 1.2 × ATR (`InpTrailNormal`) |
+| Trend palatne laga | 0.4 × ATR (`InpTrailTight`) |
+
+- Price palat ke SL chhuye to trade **profit me band**. Yahi booking hai.
+- Partial booking (aadha lot pehle band karna) is EA me **nahi** hai.
+
+### Basket (jab DCA ya hedge laga ho)
+- Basket ka kul profit **1 × ATR (M5)** (× lot) tak aaye to profit ke peeche trail lagta hai. Peak se neeche aane pe **poora basket band** hota hai. Target ka kam se kam 30% bachta hai.
+- Basket me **5 ya zyada legs** hon to target ka 20% profit aate hi band (`InpBeLegs`).
+
+### Smart recovery
+- 3 ya zyada legs hon (ya hedge laga ho), to band hui profit wali trades ka **50%** jama hota hai.
+- Us jama paise se sabse purani loss wali leg poori ya thodi-thodi band hoti hai.
+
+---
+
+## 4. Loss wali trade ka kya hota hai
+**DCA** (`InpDca`):
+- Price aakhri leg se kam se kam **1 × ATR (M15)** ulta jaaye, aur M1 pe palatne wali candle bane, tab nayi leg lagti hai.
+- Zone, VWAP, POC ya session level pe ho to turant. Warna 2 step (2 × ATR M15) ulta jaane ke baad.
+- Ek side me zyada se zyada **10 legs**. News filter on ho to news ke 15 min aas-paas DCA nahi.
+
+**Martingale** (`InpMart`):
+- Doosri DCA leg se lot 1.3 guna hota jaata hai: 0.013 → 0.017 → …
+- Ek leg zyada se zyada **0.10** lot.
+
+**Hedge** (`InpHedge`):
+- H1 aur H4 dono basket ke ulta ho jaayein, aur price average se 1 × ATR (M15) aage chala jaaye, tab basket ke lot ka **50%** ulti trade khulti hai.
+- Hedge band hota hai jab:
+  - trend wapas basket ki taraf aa jaaye, ya
+  - hedge profit me ho aur M1 pe basket ki taraf palatne wali candle bane.
+- Hedge laga ho to DCA nahi hota. Hedge band hone ke baad 30 minute tak naya hedge nahi.
+
+---
+
+## 5. Suraksha (protection)
+
+| Input | Default | Kya karta hai |
+|---|---|---|
+| `InpEqStop` | 20% | Equity sabse oonche balance se 20% gire to EA ki saari trades band aur EA ruk jaata hai. Deposit/withdrawal ko loss nahi maanta |
+| (fix) | 24 ghante | Equity stop ke 24 ghante baad khud dobara shuru, ya pehle RESUME dabao |
+| `InpMaxLots` | 0.20 | EA ke is symbol pe kul lot ki seema. Hedge isme nahi rukta |
+| zone-loss check (fix) | on | DCA / doosri trade se pehle dekhta hai ki price agle zone tak ulta gaya to equity stop to nahi lagega. Pehli trade ko nahi rokta |
+
+Panel buttons:
+- **PAUSE**: nayi trade band / chalu. Khuli trades ko EA sambhalta rehta hai.
+- **CLOSE ALL**: EA ki saari trades band aur EA ruk jaata hai.
+- **RESUME**: equity stop ke baad dobara chalu.
+
+PAUSE aur STOP restart ke baad bhi yaad rehte hain.
+
+---
+
+## 6. Inputs (sirf 8)
+| # | Input | Default | Matlab |
+|---|---|---|---|
+| 1 | InpStartLot | 0.01 | Lot size. DCA legs bhi isi lot se shuru hoti hain |
+| 2 | InpEqStop | 20 | Max DD %. Itna girne pe EA ki saari trades band (0 = off, mat karna) |
+| 3 | InpMaxLots | 0.20 | EA ke kul khule lot ki seema. Lot badhao to ise bhi badhao (jaise lot 0.05 → 1.0) |
+| 4 | InpMaxLegs | 10 | Ek side me zyada se zyada DCA legs |
+| 5 | InpMart | true | Martingale: doosri DCA leg se lot ×1.3, zyada se zyada 10 × lot |
+| 6 | InpHedge | true | H1 + H4 basket ke ulta ho jaayein to 50% hedge |
+| 7 | InpNews | false | USD ki badi news ke 15 min aas-paas nayi trade aur DCA nahi |
+| 8 | InpMagic | 721000 | EA ki pehchan (trend +0, DCA +1, hedge +2) |
+
+**Baaki sab andar fix hai** (purane default wahi):
+- Trend mode 1 (H1 trend + M1 EMA), basket system CUSTOM.
+- Saari re-entry on, ek side me 3 trend trades, spacing 1 × ATR.
+- Trailing 1.5 / 2.0 / 1.2 / 0.4.
+- DCA step 1 × ATR M15, basket target 1 × ATR M5, 5 legs pe thode profit me band.
+- Hedge 50%, recovery 50%.
+- Equity stop ke baad 24 ghante me khud shuru.
+- Zone-loss check on, spread/weekend/score/sideways filter off.
+- Alert on.
+
+**Basket systems** (code me `InpSystem`, ab input nahi, default CUSTOM). Neeche sirf jaankari ke liye hai.
+
+| # | Naam | Seedhi baat |
+|---|---|---|
+| CUSTOM | Zone DCA + smart trailing | Upar likha hua (default) |
+| 1 | Fixed-dollar step DCA | Har $3 (BTC $250) pe nayi leg, 4 legs pe hedge |
+| 2 | Dual-side straddle | BUY aur SELL ek saath |
+| 3 | Zone recovery | Zone ke andar BUY/SELL badal-badal ke bada lot |
+| 4 | Expanding gap + partial hedge | Step badhta jaata hai, 3 DCA ke baad 60% hedge |
+| 5 | Profit-skim hedge | Ulte spike pe chhota hedge, profit lekar band |
+| 6 | Candle-close confirmed DCA | Wick confirm hone pe hi DCA |
+| 7 | Breakout lock + pullback adds | Range ulta toote to lock, pullback pe add |
+| 8 | Split buy / sell baskets | Dono basket alag, dono ka profit mila ke band |
+| 9 | Delta-neutral hedge | 4 lot hone pe poora lock |
+| 10 | Micro step + account guard | Chhote step, 8% loss pe poora hedge |
+| MASTER | HLOC level DCA + level hedge | Zone pe DCA, level toote to hedge |
+
+
+---
+
+## 7. Panel ka status (trade kyun nahi ho raha)
+Trade nahi ho raha to Experts tab me `M1TS: status ...` line aati hai (zyada se zyada minute me ek baar).
+
+| Status | Matlab / kya karein |
+|---|---|
+| WAITING: M1 EMA 7/21 AGAINST THE H1 TREND | M1 trend ke ulta hai. Kuch minute me khud lega |
+| NO H1 TREND | H1 pe trend nahi (bahut kam hota hai) |
+| MAX OPEN TREND TRADES | Ek side me 3 trend trades khuli hain |
+| BASKET IN RECOVERY | Us side DCA/hedge chal raha hai |
+| LOSS AT NEXT ZONE TOO BIG: NO ORDER | DCA/doosri trade balance ke hisaab se risky hai. Lot chhota karo ya balance badhao |
+| MAX TOTAL LOT REACHED | `InpMaxLots` poora ho gaya |
+| NOT ENOUGH MARGIN | Margin kam hai |
+| ALGO TRADING IS OFF | Algo Trading button on karein |
+| PAUSED | PAUSE (START) button dabayein |
+| STOPPED BY EQUITY STOP | RESUME dabayein ya 24 ghante rukein |
+
+---
+
+## 8. v1.03 me kya badla
+- **Trend ki shart aasaan:** pehle H1 + H4 + M1 structure teeno chahiye the. Asli Gold data (23–31 Dec) pe kuch din ye 0–1% samay hi milta tha. Ab H1 trend + M1 EMA lagbhag har din 50% samay milta hai.
+- Pehli trade zone-loss check se nahi rukti, isliye chhote account pe bhi trade khulti hai.
+- Sideways block default me band hai.
+- Equity stop ke 24 ghante baad khud shuru hota hai.
+- Trade na hone ki wajah Experts tab me likhta hai.
+- **Sirf 8 inputs:** lot, max DD, max lot, max legs, martingale, hedge, news, magic.
+- **Bug fix:**
+  - Algo Trading band ho to broker ko koi request nahi bhejta.
+  - Hedge band na ho paaye to har tick pe log nahi likhta.
+  - System 2 me SELL basket ka bina wajah band hona theek kiya.
+
+## 9. Simulator check (bug ke liye, profit ke liye nahi)
+- Gold aur BTC, 2–5 din, broker ke stops/freeze level, requote, partial fill, timeout aur restart ke saath chalaya. Saare 11 basket system aur $60–$10000 ke account bhi chalaye.
+- EA ki galti se ek bhi broker reject nahi, aur crash ya memory ki koi galti nahi mili.
+- Purane niyam (mode 0) pe nateeja v1.02 jaisa hi aaya. 8 input wale version ka nateeja default pe pehle jaisa hi raha.
 - Simulator ka market banawati hai, uska P/L kuch nahi batata.

@@ -49,6 +49,9 @@
 //|   tab (at most once a minute). No order or close request is sent  |
 //|   while algo trading is off, and a hedge that cannot close yet no |
 //|   longer writes a log line on every tick.                         |
+//|   Only 8 inputs: lot, max DD %, max total lot, max DCA legs,      |
+//|   martingale, hedge, news filter, magic. The rest is fixed at the |
+//|   old defaults (DCA lot = lot, max martingale leg = 10 x lot).    |
 //+------------------------------------------------------------------+
 #property copyright "M1TrendScalper"
 #property version   "1.03"
@@ -73,79 +76,68 @@ enum ENUM_SYS
    SYS_MASTER = 11  // MASTER (HLOC level DCA + level hedge)
 };
 
-input group "General"
-input ulong    InpMagic       = 721000;     // Magic number (uses +0, +1, +2)
-input double   InpStartLot    = 0.01;       // Start lot
-input bool     InpBuy         = true;       // Allow BUY
-input bool     InpSell        = true;       // Allow SELL
-input ENUM_SYS InpSystem      = SYS_CUSTOM; // Basket system
-input int      InpTrendMode   = 1;          // Trend: 1 = H1 trend + M1 EMA 7/21 same side, 0 = old H1 + H4 + M1 structure
+input double   InpStartLot    = 0.01;       // 1. Lot size (DCA legs start with the same lot)
+input double   InpEqStop      = 20.0;       // 2. Max DD %: close all EA trades at this drop (0 = OFF)
+input double   InpMaxLots     = 0.20;       // 3. Max total lot (open EA trades on this symbol)
+input int      InpMaxLegs     = 10;         // 4. Max DCA legs per side
+input bool     InpMart        = true;       // 5. Martingale ON (DCA lot x1.3 from the 2nd DCA leg, max 10x lot)
+input bool     InpHedge       = true;       // 6. Hedge ON (50% of the basket when H1 + H4 turn against it)
+input bool     InpNews        = false;      // 7. News filter: no new trade or DCA 15 min around high-impact USD news
+input ulong    InpMagic       = 721000;     // 8. Magic number (uses +0, +1, +2)
 
-input group "Entries"
-input bool     InpContin      = true;       // Re-entry: break of the last candle
-input bool     InpPullback    = true;       // Re-entry: EMA 7-21 pullback
-input bool     InpRetrace     = true;       // Re-entry: 38-62% retracement
-input bool     InpReject      = true;       // Re-entry: rejection wick at zone / EMA21 / HL
-input bool     InpVwapPoc     = true;       // Re-entry: rejection wick at VWAP / POC
-input int      InpMaxTrend    = 3;          // Max open trend trades per side without locked profit
-input double   InpSpacing     = 1.0;        // Min gap between trades (x ATR M1; half in a strong trend)
+//--- fixed settings (inputs before, same values as the old defaults)
+const bool     InpBuy         = true;       // Allow BUY
+const bool     InpSell        = true;       // Allow SELL
+const ENUM_SYS InpSystem      = SYS_CUSTOM; // Basket system
+const int      InpTrendMode   = 1;          // Trend: 1 = H1 trend + M1 EMA 7/21 same side, 0 = old H1 + H4 + M1 structure
 
-input group "Smart trailing"
-input bool     InpTrail       = true;       // Smart trailing ON
-input double   InpTrailStart  = 1.5;        // Start: profit (x ATR M1)
-input double   InpTrailSpread = 3.0;        // Start: and at least this many spreads
-input double   InpTrailLoose  = 2.0;        // Strong trend: loose distance (x ATR M1)
-input double   InpTrailNormal = 1.2;        // Normal distance (x ATR M1)
-input double   InpTrailTight  = 0.4;        // Trend turned: tight distance (x ATR M1)
+const bool     InpContin      = true;       // Re-entry: break of the last candle
+const bool     InpPullback    = true;       // Re-entry: EMA 7-21 pullback
+const bool     InpRetrace     = true;       // Re-entry: 38-62% retracement
+const bool     InpReject      = true;       // Re-entry: rejection wick at zone / EMA21 / HL
+const bool     InpVwapPoc     = true;       // Re-entry: rejection wick at VWAP / POC
+const int      InpMaxTrend    = 3;          // Max open trend trades per side without locked profit
+const double   InpSpacing     = 1.0;        // Min gap between trades (x ATR M1; half in a strong trend)
 
-input group "DCA"
-input bool     InpDca         = true;       // DCA ON
-input double   InpDcaStep     = 1.0;        // Min distance from the last leg (x ATR M15)
-input double   InpDcaNoZone   = 2.0;        // Without a zone: this many steps needed
-input int      InpMaxLegs     = 10;         // Max legs per side
-input double   InpDcaLot      = 0.01;       // DCA lot
-input double   InpBasketTP    = 1.0;        // Basket profit that starts its trail (x ATR M5)
-input int      InpBeLegs      = 5;          // From this many legs: close at a small profit
+const bool     InpTrail       = true;       // Smart trailing ON
+const double   InpTrailStart  = 1.5;        // Start: profit (x ATR M1)
+const double   InpTrailSpread = 3.0;        // Start: and at least this many spreads
+const double   InpTrailLoose  = 2.0;        // Strong trend: loose distance (x ATR M1)
+const double   InpTrailNormal = 1.2;        // Normal distance (x ATR M1)
+const double   InpTrailTight  = 0.4;        // Trend turned: tight distance (x ATR M1)
 
-input group "Martingale"
-input bool     InpMart        = true;       // Martingale ON (needs a reversal candle)
-input double   InpMartMult    = 1.3;        // Lot multiplier
-input int      InpMartFrom    = 2;          // From which DCA leg
-input double   InpMartMaxLot  = 0.10;       // Max lot of one leg
+const bool     InpDca         = true;       // DCA ON
+const double   InpDcaStep     = 1.0;        // Min distance from the last leg (x ATR M15)
+const double   InpDcaNoZone   = 2.0;        // Without a zone: this many steps needed
+const double   InpBasketTP    = 1.0;        // Basket profit that starts its trail (x ATR M5)
+const int      InpBeLegs      = 5;          // From this many legs: close at a small profit
 
-input group "Hedging"
-input bool     InpHedge       = true;       // Hedge ON (when the bias turns against the basket)
-input double   InpHedgePct    = 50.0;       // Hedge size (% of the basket lots)
-input double   InpHedgeMin    = 1.0;        // Only if price is this far beyond the average (x ATR M15)
+const double   InpMartMult    = 1.3;        // Lot multiplier
+const int      InpMartFrom    = 2;          // From which DCA leg
 
-input group "Smart recovery"
-input bool     InpRecov       = true;       // Recovery ON (new profit closes old losers)
-input int      InpRecLegs     = 3;          // From this many legs (or when hedged)
-input double   InpRecPct      = 50.0;       // Part of new profit used (%)
+const double   InpHedgePct    = 50.0;       // Hedge size (% of the basket lots)
+const double   InpHedgeMin    = 1.0;        // Only if price is this far beyond the average (x ATR M15)
 
-input group "Basket systems 1-10 and MASTER"
-input double   InpSysStep     = 1.0;        // Dollar step multiplier
-input double   InpSysTarget   = 1.0;        // Dollar target / trail multiplier
+const bool     InpRecov       = true;       // Recovery ON (new profit closes old losers)
+const int      InpRecLegs     = 3;          // From this many legs (or when hedged)
+const double   InpRecPct      = 50.0;       // Part of new profit used (%)
 
-input group "Protection"
-input double   InpEqStop      = 20.0;       // Equity stop: close all at this drop % (0 = OFF)
-input int      InpStopHours   = 24;         // After the equity stop: start again after hours (0 = RESUME button)
-input double   InpMaxLots     = 0.20;       // Max total lot (open EA trades on this symbol)
-input bool     InpProject     = true;       // Check the loss at the next zone before each order
-input double   InpDayLoss     = 0.0;        // Max daily loss %: no new trades (0 = OFF)
-input double   InpDayLock     = 0.0;        // Daily profit % to lock: no new trades after giving back 30% (0 = OFF)
+const double   InpSysStep     = 1.0;        // Dollar step multiplier
+const double   InpSysTarget   = 1.0;        // Dollar target / trail multiplier
 
-input group "Filters (OFF by default)"
-input bool     InpSpreadGuard = false;      // No new trade when the spread is 2x normal
-input bool     InpNews        = false;      // No new trade or DCA 15 min around high-impact USD news
-input bool     InpWeekend     = false;      // Gold: no new trade in the last 2 hours of Friday
-input bool     InpScoreLot    = false;      // Smaller lot when the score is weak
-input bool     InpSideBlock   = false;      // Learned sideways block (skips sideways markets after 30 losing trades)
+const int      InpStopHours   = 24;         // After the equity stop: start again after hours (0 = RESUME button)
+const bool     InpProject     = true;       // Check the loss at the next zone before each order
+const double   InpDayLoss     = 0.0;        // Max daily loss %: no new trades (0 = OFF)
+const double   InpDayLock     = 0.0;        // Daily profit % to lock: no new trades after giving back 30% (0 = OFF)
 
-input group "Display and alerts"
-input bool     InpDraw        = true;       // Draw zones, VWAP, POC and the panel
-input bool     InpPush        = true;       // Alert + phone push (equity stop, hedge, 5 legs)
-input int      InpTesterGmt   = 2;          // Strategy Tester only: server time minus GMT (hours)
+const bool     InpSpreadGuard = false;      // No new trade when the spread is 2x normal
+const bool     InpWeekend     = false;      // Gold: no new trade in the last 2 hours of Friday
+const bool     InpScoreLot    = false;      // Smaller lot when the score is weak
+const bool     InpSideBlock   = false;      // Learned sideways block (skips sideways markets after 30 losing trades)
+
+const bool     InpDraw        = true;       // Draw zones, VWAP, POC and the panel
+const bool     InpPush        = true;       // Alert + phone push (equity stop, hedge, 5 legs)
+const int      InpTesterGmt   = 2;          // Strategy Tester only: server time minus GMT (hours)
 
 //--- constants
 #define NTF     8
@@ -1650,8 +1642,8 @@ double PositionSwap(ulong tk) { return PositionSelectByTicket(tk) ? PositionGetD
 
 double DcaLot(int k) // k = number of this DCA leg (1, 2, ...)
 {
-   double l = InpDcaLot;
-   if(InpMart && k >= InpMartFrom) l = MathMin(InpDcaLot * MathPow(InpMartMult, k - InpMartFrom + 1), InpMartMaxLot);
+   double l = InpStartLot;                                    // DCA lot = start lot
+   if(InpMart && k >= InpMartFrom) l = MathMin(InpStartLot * MathPow(InpMartMult, k - InpMartFrom + 1), 10.0 * InpStartLot);
    return NormLot(l);
 }
 
@@ -2131,7 +2123,7 @@ int OnInit()
    { Print("M1TS: only for Gold (XAUUSD / GOLD) and Bitcoin (BTCUSD)"); return INIT_PARAMETERS_INCORRECT; }
    if(AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
    { Print("M1TS: this EA needs a HEDGING account"); return INIT_FAILED; }
-   if(InpStartLot <= 0.0 || InpDcaLot <= 0.0 || InpMaxLots < InpStartLot || InpMartMult < 1.0 || InpMartMaxLot <= 0.0 || InpMaxTrend < 1 || InpMaxLegs < 1 ||
+   if(InpStartLot <= 0.0 || InpMaxLots < InpStartLot || InpMartMult < 1.0 || InpMaxTrend < 1 || InpMaxLegs < 1 ||
       InpMartFrom < 1 || InpSpacing < 0.0 || InpTrailStart <= 0.0 || InpTrailSpread < 0.0 || InpTrailLoose <= 0.0 || InpTrailNormal <= 0.0 || InpTrailTight <= 0.0 ||
       InpDcaStep <= 0.0 || InpDcaNoZone < 1.0 || InpBasketTP <= 0.0 || InpBeLegs < 2 || InpHedgePct <= 0.0 || InpHedgePct > 100.0 || InpHedgeMin < 0.0 ||
       InpRecLegs < 1 || InpRecPct < 0.0 || InpRecPct > 100.0 || InpSysStep <= 0.0 || InpSysTarget <= 0.0 || InpEqStop < 0.0 || InpEqStop >= 100.0 ||
