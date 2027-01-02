@@ -40,7 +40,7 @@
 //| Needs a hedging account. Not financial advice, use a demo first. |
 //+------------------------------------------------------------------+
 #property copyright "TrendCatcherEA"
-#property version   "1.00"
+#property version   "1.01"
 #property description "4H trend EA: four trend ideas, DCA, trailing, recovery when the trend turns. No SL at the entry. Test on demo first."
 
 #include <Trade/Trade.mqh>
@@ -121,6 +121,7 @@ bool     g_exit[BASKETS];    // the trend has turned: close it
 string   g_exitWhy[BASKETS];
 double   g_best[BASKETS];    // best price since the first entry or the last DCA, 0 = unknown
 datetime g_bestFor[BASKETS]; // entry time it belongs to
+bool     g_bestRead[BASKETS];// the candles since that entry were read
 datetime g_modWait[BASKETS];
 datetime g_lastClose=0;
 datetime g_lastOut[BASKETS]; // last exit in the history
@@ -133,6 +134,11 @@ int      g_wins=0;
 datetime g_statTime=0;
 datetime g_statUntil=0;
 datetime g_ddSince=0;
+datetime g_begin=0;          // first price after the start
+datetime g_lowSince=0;       // since when trades or history are incomplete, 0 = complete
+bool     g_ready=false;      // trades and history were complete once since the start
+datetime g_doneBar=0;        // last candle whose exits are done
+long     g_login=0;
 
 string   g_block="";         // not empty = this chart must not trade
 datetime g_blockTime=0;
@@ -143,6 +149,9 @@ string   g_prefix="TC4_";
 string   g_gvStart="";
 string   g_gvPeak="";
 string   g_gvHalt="";
+string   g_gvSeen="";        // own open positions + own exits, this number never gets smaller
+string   g_gvClosed="";
+string   g_gvBar="";
 
 //+------------------------------------------------------------------+
 int OnInit()
@@ -164,13 +173,9 @@ int OnInit()
    if(InpNextLots<0.0 || (InpNextLots>0.0 && InpNextLots<vmin-0.00000001) || (vmax>0.0 && InpNextLots>vmax))
      { PrintFormat("Invalid input: lot size of the DCA / pullback entries must be 0 or %g to %g on this symbol",vmin,vmax); return(INIT_PARAMETERS_INCORRECT); }
 
-   trade.SetTypeFillingBySymbol(_Symbol);
-   string id=g_prefix+IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))+"_"+_Symbol;
-   g_gvStart=id+"_start";
-   g_gvPeak=id+"_peak";
-   g_gvHalt=id+"_halt";
+   SetNames();
    if(MQLInfoInteger(MQL_TESTER))     // every test starts without notes of an earlier one
-      GlobalVariablesDeleteAll(id+"_");
+      DeleteNotes();
 
    g_lastBar=0;
    g_lastTry=0;
@@ -179,6 +184,10 @@ int OnInit()
    g_statTime=0;
    g_statUntil=0;
    g_ddSince=0;
+   g_begin=0;
+   g_lowSince=0;
+   g_ready=false;
+   g_doneBar=0;
    g_first=true;
    g_sign=0;
    g_block="";
@@ -193,6 +202,7 @@ int OnInit()
       g_exit[b]=false;
       g_best[b]=0.0;
       g_bestFor[b]=0;
+      g_bestRead[b]=false;
       g_lastOut[b]=0;
      }
    // no drawing in a non-visual test, it only slows it down
@@ -216,31 +226,82 @@ void OnDeinit(const int reason)
    EventKillTimer();
    ObjectsDeleteAll(0,g_prefix);
    if(reason==REASON_REMOVE && g_block=="")   // taken off the chart: the counting starts again next time
-     {
-      GlobalVariableDel(g_gvStart);
-      GlobalVariableDel(g_gvPeak);
-      GlobalVariableDel(g_gvHalt);
-     }
+      DeleteNotes();
+  }
+//+------------------------------------------------------------------+
+//| Notes that survive a restart belong to one account and symbol    |
+//+------------------------------------------------------------------+
+void SetNames()
+  {
+   g_login=AccountInfoInteger(ACCOUNT_LOGIN);
+   string id=g_prefix+IntegerToString(g_login)+"_"+_Symbol;
+   g_gvStart=id+"_start";
+   g_gvPeak=id+"_peak";
+   g_gvHalt=id+"_halt";
+   g_gvSeen=id+"_seen";
+   g_gvClosed=id+"_closed";
+   g_gvBar=id+"_bar";
+  }
+//+------------------------------------------------------------------+
+void DeleteNotes()
+  {
+   GlobalVariableDel(g_gvStart);
+   GlobalVariableDel(g_gvPeak);
+   GlobalVariableDel(g_gvHalt);
+   GlobalVariableDel(g_gvSeen);
+   GlobalVariableDel(g_gvClosed);
+   GlobalVariableDel(g_gvBar);
+  }
+//+------------------------------------------------------------------+
+bool Connected()
+  {
+   return(MQLInfoInteger(MQL_TESTER) || TerminalInfoInteger(TERMINAL_CONNECTED));
+  }
+//+------------------------------------------------------------------+
+bool TradeAllowed()
+  {
+   return(MQLInfoInteger(MQL_TESTER) || (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED)));
   }
 //+------------------------------------------------------------------+
 void OnTimer()
   {
+   ReadBaskets();
    DrawPanel();
   }
 //+------------------------------------------------------------------+
 void OnTick()
   {
    datetime now=TimeCurrent();
+   if(AccountInfoInteger(ACCOUNT_LOGIN)!=g_login)      // it was not known yet at the start
+     {
+      SetNames();
+      g_begin=0;
+      g_ready=false;
+      g_lastBar=0;
+      g_doneBar=0;
+      g_statTime=0;
+     }
+   if(g_begin==0)
+      g_begin=now;
    if(now-g_blockTime>=2)
       CheckBlock();
    if(g_block!="")
      {
+      ReadBaskets();
       if(now-g_lastDraw>=2)
          DrawPanel();
       return;
      }
    ReadBaskets();
    Statistics();
+   if(!g_ready)
+     {
+      // after a terminal start the trades can show up later than the first prices
+      g_status="Loading the trades and the history of this EA";
+      if(now-g_lastDraw>=2)
+         DrawPanel();
+      return;
+     }
    datetime bar=iTime(_Symbol,PERIOD_H4,0);
    bool     newBar=false;
    if(bar!=0 && bar!=g_lastBar && now!=g_lastTry)
@@ -275,6 +336,17 @@ void OnTick()
            }
      }
    CloseMarked();
+   if(g_lastBar!=0 && g_doneBar!=g_lastBar)
+     {
+      bool pending=false;
+      for(int b=0; b<BASKETS; b++)
+         pending=(pending || (g_exit[b] && g_legs[b]>0));
+      if(!pending)
+        {
+         g_doneBar=g_lastBar;
+         GlobalVariableSet(g_gvBar,(double)(long)g_lastBar);
+        }
+     }
    if(!halted && g_lastBar!=0)
       for(int b=0; b<BASKETS; b++)
          if(g_fill[b]>=0 && !g_exit[b])
@@ -473,7 +545,7 @@ void Statistics()
       return;
    if(!GlobalVariableCheck(g_gvStart))
      {
-      if(!TerminalInfoInteger(TERMINAL_CONNECTED))
+      if(!Connected() || (now-g_begin<5 && !MQLInfoInteger(MQL_TESTER)))
          return;
       datetime start=now;
       for(int b=0; b<BASKETS; b++)
@@ -489,6 +561,7 @@ void Statistics()
    int    slots[];
    double money[];
    int    n=0;
+   int    seen=0;
    double sum=0.0,today=0.0;
    int    total=HistoryDealsTotal();
    ArrayResize(ids,total);
@@ -521,8 +594,38 @@ void Statistics()
       money[k]+=p;
       if(when>=day)
          today+=p;
+      if(out)
+         seen++;
       if(out && when>g_lastOut[slots[k]/10])
          g_lastOut[slots[k]/10]=when;
+     }
+   // a position that is gone must have an exit in the history, otherwise something is not loaded yet
+   for(int b=0; b<BASKETS; b++)
+      seen+=g_legs[b];
+   int known=(GlobalVariableCheck(g_gvSeen) ? (int)GlobalVariableGet(g_gvSeen) : 0);
+   if(seen<known)
+     {
+      if(g_lowSince==0)
+         g_lowSince=now;
+      g_statUntil=now+10;
+      if(now-g_lowSince<60)
+         return;
+      g_ready=true;                          // go on trading, with the last known result
+      if(GlobalVariableCheck(g_gvClosed))
+         g_closed=GlobalVariableGet(g_gvClosed);
+      if(now-g_lowSince<3600)
+         return;
+      Print("The history of this EA is shorter than before, it goes on with what is there");
+      if(GlobalVariableCheck(g_gvPeak) && GlobalVariableCheck(g_gvClosed))
+         GlobalVariableSet(g_gvPeak,GlobalVariableGet(g_gvPeak)+sum-GlobalVariableGet(g_gvClosed));
+     }
+   g_lowSince=0;
+   g_ready=true;
+   if(seen!=known)
+     {
+      GlobalVariableSet(g_gvSeen,seen);
+      GlobalVariableSet(g_gvClosed,sum);
+      GlobalVariablesFlush();                // also there after a crash of the terminal
      }
    g_closed=sum;
    g_today=today;
@@ -559,7 +662,7 @@ double Floating()
 //+------------------------------------------------------------------+
 double Drawdown()
   {
-   if(!GlobalVariableCheck(g_gvPeak))
+   if(!g_ready || !GlobalVariableCheck(g_gvPeak))
       return(0.0);
    double lost=MathMax(0.0,GlobalVariableGet(g_gvPeak)-g_closed);
    double base=AccountInfoDouble(ACCOUNT_BALANCE)+AccountInfoDouble(ACCOUNT_CREDIT)+lost;
@@ -580,13 +683,14 @@ void CheckDrawdown()
       return;
    if(!Halted())
      {
-      if(Drawdown()<InpMaxDDPct)
+      if((g_lowSince!=0 && TimeCurrent()-g_lowSince<60) || Drawdown()<InpMaxDDPct)
         { g_ddSince=0; return; }
       if(g_ddSince==0)
          g_ddSince=TimeCurrent();
       if(TimeCurrent()-g_ddSince<5)
          return;                             // a trade that just closed can be missing in the history
       GlobalVariableSet(g_gvHalt,InpMaxDDPct);
+      GlobalVariablesFlush();
       PrintFormat("Max drawdown %.1f%% reached: closing all trades of this EA, no new trades",InpMaxDDPct);
      }
    g_status=StringFormat("STOPPED: max drawdown %.1f%% reached. To go on, remove the EA from the chart and attach it again",InpMaxDDPct);
@@ -649,11 +753,23 @@ bool Analyse(const datetime bar)
    go[1]=(k0>2.5 && k1<=2.5 && mom==1 ? 1 : k0<-2.5 && k1>=-2.5 && mom==-1 ? -1 : 0);
    go[2]=(st[i]>0 && st[i-1]<0 && mom==1 ? 1 : st[i]<0 && st[i-1]>0 && mom==-1 ? -1 : 0);
    go[3]=b150;
-   g_state[0]=(m0>0.5 ? 1 : m0<-0.5 ? -1 : 0);
-   g_state[1]=(k0>0.0 && mom==1 ? 1 : k0<0.0 && mom==-1 ? -1 : 0);
-   g_state[2]=(st[i]==mom ? mom : 0);
-   g_state[3]=mom;
+   for(int w=0; w<IDEAS; w++)
+      g_state[w]=State(w,r,ema,st,i);
    g_score=g_state[0]+g_state[1]+g_state[2]+g_state[3];
+   // candles that closed while the EA was off: when did the trend turn against BUY / SELL?
+   datetime turn[2];
+   turn[0]=0;
+   turn[1]=0;
+   datetime done=(GlobalVariableCheck(g_gvBar) ? (datetime)(long)GlobalVariableGet(g_gvBar) : bar);
+   for(int q=i-1; q>=260 && r[q+1].time>done; q--)
+     {
+      int sum=State(0,r,ema,st,q)+State(1,r,ema,st,q)+State(2,r,ema,st,q)+State(3,r,ema,st,q);
+      int brk=Break(r,q,20);
+      if(sum<=-3 && brk==-1 && turn[0]==0)
+         turn[0]=r[q+1].time;
+      if(sum>=3 && brk==1 && turn[1]==0)
+         turn[1]=r[q+1].time;
+     }
    double s0=Average(r,i,300);
    double s1=Average(r,i-30,300);
    g_day=(c>s0 && s0>s1 ? 1 : c<s0 && s0<s1 ? -1 : 0);
@@ -675,7 +791,7 @@ bool Analyse(const datetime bar)
          g_fill[b]=-1;                       // an entry of the candle before is out of date
       if(g_legs[b]>0)
         {
-         if(d*g_score<=-3 && b20==-d && g_firstTime[b]<bar)
+         if((d*g_score<=-3 && b20==-d && g_firstTime[b]<bar) || (d*g_score<0 && turn[b%2]>g_firstTime[b]))
            { g_exit[b]=true; g_exitWhy[b]="the 4H trend has turned"; }
          else
             if(g_pullback==d && g_fill[b]<0 && g_entries[b]<InpEntries && g_lastTime[b]<bar && d*(c-g_avg[b])>0.0)
@@ -696,6 +812,24 @@ bool Analyse(const datetime bar)
      }
    g_status=(taken=="" ? string("Waiting for a setup, next check at the next 4H candle") : "New setup: "+taken);
    return(true);
+  }
+//+------------------------------------------------------------------+
+//| Where idea w points at candle i: 1, -1 or 0                      |
+//+------------------------------------------------------------------+
+int State(const int w,const MqlRates &r[],const double &ema[],const int &st[],const int i)
+  {
+   double c=r[i].close;
+   int    mom=(c>r[i-100].close ? 1 : c<r[i-100].close ? -1 : 0);
+   if(w==0)
+     {
+      double m=Momentum(r,i);
+      return(m>0.5 ? 1 : m<-0.5 ? -1 : 0);
+     }
+   if(w==1)
+      return(c>ema[i] && mom==1 ? 1 : c<ema[i] && mom==-1 ? -1 : 0);
+   if(w==2)
+      return(st[i]==mom ? mom : 0);
+   return(mom);
   }
 //+------------------------------------------------------------------+
 //| 1 = the close of candle i is above the `count` candles before it |
@@ -760,11 +894,19 @@ void Protect(const int b)
       // after a first entry, a DCA or a restart: candles that began after that entry
       g_best[b]=tk.bid;
       g_bestFor[b]=g_deepTime[b];
+      g_bestRead[b]=false;
+     }
+   if(!g_bestRead[b])
+     {
       MqlRates r[];
-      int n=CopyRates(_Symbol,PERIOD_M15,g_deepTime[b]+1,TimeCurrent(),r);
+      ArraySetAsSeries(r,false);
+      datetime now=TimeCurrent();
+      int n=CopyRates(_Symbol,PERIOD_M15,g_deepTime[b]+1,now,r);
       for(int i=0; i<n; i++)
          if(r[i].time>g_deepTime[b])
             g_best[b]=(dir>0 ? MathMax(g_best[b],r[i].high) : MathMin(g_best[b],r[i].low));
+      // right after a terminal start the candles can be missing: then it is read again
+      g_bestRead[b]=(now-g_deepTime[b]<900 || (n>0 && r[n-1].time>now-900));
      }
    g_best[b]=(dir>0 ? MathMax(g_best[b],tk.bid) : MathMin(g_best[b],tk.bid));
    if(g_atr<=0.0 || TimeCurrent()<g_modWait[b])
@@ -886,13 +1028,14 @@ void SendMissing(const int b)
    int need=InpLegs-Sent(b,entry,entry==0 ? g_lastBar : g_firstTime[b]);
    if(need<=0)
      { g_fill[b]=-1; return; }
-   if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED) || !TerminalInfoInteger(TERMINAL_CONNECTED))
+   if(!TradeAllowed() || !Connected())
       return;
    int  dir=Dir(b);
    long mode=SymbolInfoInteger(_Symbol,SYMBOL_TRADE_MODE);
    if(mode!=SYMBOL_TRADE_MODE_FULL && mode!=(dir>0 ? SYMBOL_TRADE_MODE_LONGONLY : SYMBOL_TRADE_MODE_SHORTONLY))
      { g_status="The broker does not allow this trade on this symbol"; g_wait[b]=now+60; return; }
    string name="TC4 "+IdeaName(b/2)+(entry==0 ? (g_fillHigh[b] ? string(" high") : string("")) : (g_fillPull[b] ? string(" pullback ") : string(" DCA "))+IntegerToString(entry+1));
+   trade.SetTypeFillingBySymbol(_Symbol);
    trade.SetExpertMagicNumber(MAGIC+b*10+entry);
    trade.SetDeviationInPoints((ulong)MathMax(50.0,MathRound(0.25*g_atr/_Point)));    // the entry matters more than the price
    g_wait[b]=now+10;                         // time for the terminal to show the new positions
@@ -922,6 +1065,7 @@ void CloseMarked()
   {
    if(TimeCurrent()-g_lastClose<5)
       return;
+   trade.SetTypeFillingBySymbol(_Symbol);
    for(int i=PositionsTotal()-1; i>=0; i--)
      {
       ulong t=PositionGetTicket(i);
@@ -1010,7 +1154,7 @@ color MoneyColor(const double value)
 //+------------------------------------------------------------------+
 string Setting(const double value,const string zero)
   {
-   return(value>0.0 ? "$"+DoubleToString(value,_Digits) : zero);
+   return(value>0.0 ? StringFormat("$%g",value) : zero);
   }
 //+------------------------------------------------------------------+
 void DrawPanel()
@@ -1034,7 +1178,7 @@ void DrawPanel()
    Box("back",x,y,BOX_WIDTH,424,BACK,LINE);
    Box("head",x,y,BOX_WIDTH,34,C'33,43,70',LINE);
 
-   bool   allowed=(TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED));
+   bool   allowed=TradeAllowed();
    string state="RUNNING";
    color  clr=GOOD;
    if(g_block!="")
@@ -1046,7 +1190,7 @@ void DrawPanel()
          if(!allowed)
            { state="ALGO TRADING IS OFF"; clr=BAD; }
          else
-            if(!TerminalInfoInteger(TERMINAL_CONNECTED))
+            if(!Connected())
               { state="NO CONNECTION"; clr=BAD; }
             else
                if(g_lastBar==0)
@@ -1136,7 +1280,7 @@ void DrawPanel()
    int ty=dy+47;
    Text("t1",x+18,ty,StringFormat("BUY %g   SELL %g   Orders %d   SL in profit %d",NormalizeDouble(buy,8),NormalizeDouble(sell,8),open,locked),clrWhite,9,false);
    Text("t1r",end-4,ty,g_deals>0 ? StringFormat("Won %d of %d",g_wins,g_deals) : string(" "),GREY,9,true);
-   Text("t2",x+18,ty+18,StringFormat("Entries %d   DCA ",InpEntries)+Setting(InpDcaStep,"auto")+(InpDcaPlus>0.0 ? " +"+DoubleToString(InpDcaPlus,_Digits) : string(""))+"   BE "+Setting(InpBreakeven,"off")+"   Trail "+Setting(InpTrailStart,"auto"),GREY,9,false);
+   Text("t2",x+18,ty+18,StringFormat("Entries %d  DCA ",InpEntries)+Setting(InpDcaStep,"auto")+(InpDcaPlus>0.0 ? StringFormat(" +%g",InpDcaPlus) : string(""))+"  BE "+Setting(InpBreakeven,"off")+"  Trail "+Setting(InpTrailStart,"auto"),GREY,9,false);
 
    // a long status goes on in the next line
    string rest=g_status;

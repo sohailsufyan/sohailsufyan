@@ -466,7 +466,7 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 
 ---
 
-# TrendCatcherEA v1.00 (`Experts/TrendCatcherEA.mq5`) – 4H trend, 4 setup, DCA + pullback
+# TrendCatcherEA v1.01 (`Experts/TrendCatcherEA.mq5`) – 4H trend, 4 setup, DCA + pullback
 - Momentum, Keltner, Supertrend, Donchian 150: har setup ki apni BUY aur SELL trade, naya setup turant trade leta hai (purani trade loss me ho tab bhi), spread ki shart nahi
 - Ek trade me 4 entry (input 1-10): DCA (step + increment) ya EMA20 pullback. High probability setup par lot x X
 - **Entry par SL / TP nahi.** Exit: breakeven, trailing (sirf profit me), 4H trend palatne par band (loss me bhi), Max drawdown %

@@ -1,4 +1,4 @@
-# TrendCatcherEA v1.00 – Guide (4H trend, 4 setup)
+# TrendCatcherEA v1.01 – Guide (4H trend, 4 setup)
 
 **Pehle yeh padhein:** Is EA me entry par **SL nahi** lagta (aapne SL / TP mana kiya tha). Breakeven ya trailing shuru hone se pehle, trade ka loss sirf do cheezein rokti hain: 4H trend palatne par exit, aur Max Drawdown %. Terminal ya VPS band ho to tab tak kuch nahi rokta. Sirf demo par chalayein, chhote lot se.
 
@@ -110,6 +110,15 @@ TradingView ke daam par meri virtual test (gold 2006-2026, BTC 2014-2026; kharch
 3. Lagate hi, agar aakhri band 4H candle par setup tha, to trade turant aa sakti hai. Warna agli 4H candle ka intezaar.
 4. Max DD lag jaye to EA hatakar dobara lagayein: ginti naye sire se shuru hoti hai.
 
+## Restart aur PC band hone par
+
+- **Terminal khulte hi** EA pehle apni trades aur history poori load hone deti hai (kam se kam 5 second, dikkat ho to 60 second tak). Tab tak dashboard par "LOADING" rehta hai.
+- **PC band rehte 4H trend palat gaya** aur abhi bhi ulta hai: wapas aate hi trade band hoti hai. Par band rehne ke dauran ka loss EA nahi rok sakti. VPS behtar hai.
+- Band rehne ke dauran ke purane setup baad me nahi liye jaate, sirf aakhri band candle ka.
+- Ek account par EA ek hi jagah chalayein (PC **ya** VPS), dono par nahi.
+
+**v1.01 me theek hua** (trade ke niyam wahi hain): restart ke baad dobara entry, restart ke baad galat drawdown, crash ke baad "STOPPED" ka kho jaana, PC band rehte palte trend par trade khuli reh jaana, trailing ka adhura best price, broker data se pehle start hone par order type, dashboard ki lambi line.
+
 ## Jaanch
 
-MetaEditor: 0 error, 0 warning. MT5 jaise simulation me 7 setting ke 836 orders ek alag Python program se bilkul mile. Restart, order fail, timeout, der se aane wali history, broker stop level, Max DD, netting, do chart aur 90 random chhed-chhaad test pass. MT5 Strategy Tester aur live account par nahi chalayi gayi. Yeh financial advice nahi hai.
+MetaEditor: 0 error, 0 warning. MT5 jaise simulation me 7 setting ke 913 orders ek alag Python program se bilkul mile. Restart, order fail, timeout, der se aane wali history, broker stop level, Max DD, netting, do chart aur 90 random chhed-chhaad test pass. Har 8 candle par restart, der se aane wali trades aur history ke saath bhi result wahi raha. MT5 Strategy Tester aur live account par nahi chalayi gayi. Yeh financial advice nahi hai.

@@ -1,4 +1,4 @@
-; TrendCatcherEA v1.00 - BTCUSD, any chart timeframe (signals: H4)
+; TrendCatcherEA v1.01 - BTCUSD, any chart timeframe (signals: H4)
 ; NO SL at the entry. Test on demo first. 0 = automatic, breakeven 0 = off
 ; example in price $ (4H candle about 950): step 1900, increment 1000, breakeven 1900, trailing start 2000
 ; light setting: InpHighX=1, InpEntries=1

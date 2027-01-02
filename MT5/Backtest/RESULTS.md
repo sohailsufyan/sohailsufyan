@@ -281,7 +281,7 @@ About 200 variants were tried, so the good rows are partly luck.
 
 Not tested: volume profile, cup and handle, wedges, VWAP, 1-minute scalp, pairs, mean reversion. Grid and martingale were left out on purpose.
 
-# TrendCatcherEA 1.00 – 4H trend, virtual trades in Pine (TradingView Deep Backtesting, not the MT5 Strategy Tester)
+# TrendCatcherEA 1.01 – 4H trend, virtual trades in Pine (TradingView Deep Backtesting, not the MT5 Strategy Tester)
 
 - OANDA:XAUUSD 4h 2006-2026, BITSTAMP:BTCUSD 4h 2014-2026, cost 0.04% per entry + 4% a year holding, split 1 Jan 2020
 - Sums in % of the value of one normal entry. Four ideas, each with its own BUY and SELL trade, lot x 2 on high probability, no SL at the entry, exit when the 4H trend turns
