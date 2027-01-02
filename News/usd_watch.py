@@ -31,8 +31,8 @@ LOCAL = re.compile(r"\b(gaza|palestinian\w*|ukrain\w*|russian? (attacks?|army|ki
 # told at once, without waiting for a price move: news of a kind that usually moves gold, BTC or the dollar
 MAJOR = re.compile(
     r"\b(iran\w*|tehran|hormuz|cuba|havana)\b"
-    r"|(?=.*\b(dubai|abu dhabi|uae|emirates|qatar|doha|kuwait|bahrain|saudi|riyadh|aramco|baghdad|iraq|jordan)\b)"
-    r"(?=.*\b(blasts?|explosions?|missiles?|drones?|struck|strikes?|attack\w*|intercept\w*|sirens?|shelter\w*|airspace|airport|refiner\w*)\b)"
+    r"|(?=.*\b(dubai|abu dhabi|uae|emirates|qatar|doha|kuwait|bahrain|saudi|riyadh|aramco|baghdad|iraq|jordan|oman|dammam|khobar|dhahran|abqaiq|ras tanura|kharj)\b)"
+    r"(?=.*\b(blasts?|explosions?|missiles?|drones?|struck|strikes?|attack\w*|intercept\w*|sirens?|shelter\w*|airspace|airport|refiner\w*|danger|threat\w*|alert)\b)"
     r"|\btrump\b.*\b(tariffs?|fed|warsh|rates?|dollar|china|war|strikes?|troops|ceasefire|sanctions?|gold|bitcoin|crypto|oil)\b"
     r"|\bfed(eral reserve)?('s)?\b.*\b(rais\w+|hik\w+|cut\w*|holds?|rates?|inflation)\b|\b(warsh|fomc)\b|\bemergency (rate|meeting)\b"
     r"|\b(us|u\.s\.) (core )?(cpi|pce|ppi|ism|gdp|nonfarm|payrolls?|unemployment|jobless|initial|retail sales)\b", re.I)
@@ -165,9 +165,14 @@ def words(s):
     return {w for w in re.findall(r"[a-z0-9%.]+", s.lower()) if len(w) > 3}
 
 
+PLACES = set("dubai dhabi uae liwa minhad qatar doha udeid kuwait bahrain saudi riyadh aramco dammam khobar dhahran abqaiq tanura kharj "
+             "baghdad iraq jordan oman tehran fordow natanz isfahan bushehr kharg farsi hormuz haifa".split())
+
+
 def repeat(text, old):
+    """Same news as one already told; a place not named there makes it new."""
     a = words(text)
-    return any(a and len(a & set(b)) / max(1, min(len(a), len(b))) >= 0.6 for b in old)
+    return any(a and (a & PLACES) <= set(b) and len(a & set(b)) / max(1, min(len(a), len(b))) >= 0.6 for b in old)
 
 
 def main():
