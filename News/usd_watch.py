@@ -218,7 +218,7 @@ def main():
                 if link in state["seen"]:
                     continue
                 state["seen"].append(link)
-                if now - t > MAX_AGE or FORUM.search(text) or (name != "TRUMP POST" and not WORDS.search(text)) or LOCAL.search(text) and not MAJOR.search(text) or repeat(text, state["told"]):
+                if now - t > MAX_AGE or FORUM.search(text) or (name != "TRUMP POST" and not (WORDS.search(text) or MAJOR.search(text))) or LOCAL.search(text) and not MAJOR.search(text) or repeat(text, state["told"]):
                     continue
                 state["told"].append(sorted(words(text)))
                 if not first and MAJOR.search(text):
