@@ -280,3 +280,24 @@ About 200 variants were tried, so the good rows are partly luck.
 | Engulfing, 2R | 0.83 / 0.80 | 0.96 / 1.29 | 0.95 |
 
 Not tested: volume profile, cup and handle, wedges, VWAP, 1-minute scalp, pairs, mean reversion. Grid and martingale were left out on purpose.
+
+# TrendCatcherEA 1.00 – 4H trend, virtual trades in Pine (TradingView Deep Backtesting, not the MT5 Strategy Tester)
+
+- OANDA:XAUUSD 4h 2006-2026, BITSTAMP:BTCUSD 4h 2014-2026, cost 0.04% per entry + 4% a year holding, split 1 Jan 2020
+- Sums in % of the value of one normal entry. Four ideas, each with its own BUY and SELL trade, lot x 2 on high probability, no SL at the entry, exit when the 4H trend turns
+- Trail 3.5 ATR from 4 ATR profit on. "DCA 2/6/10" = steps in ATR
+
+| Variant | Gold sum / largest drawdown | Gold PF before / after 2020 | BTC sum / largest drawdown | BTC PF before / after 2020 |
+|---|---|---|---|---|
+| Entries 1, lot x 1 | 368 / 121 | - | 2454 / 386 | - |
+| 2 entries, DCA only | 940 / 393 | 1.13 / 1.45 | 5366 / 1166 | 1.77 / 1.38 |
+| 4 entries, DCA only, 2/2/2 | 1036 / 612 | 1.10 / 1.47 | 5490 / 1931 | 1.49 / 1.39 |
+| 4 entries, DCA 2/2/2 + pullback | 1555 / 668 | 1.12 / 1.42 | 9733 / 2831 | 1.70 / 1.39 |
+| 4 entries, DCA 2/3/4 + pullback | 1753 / 487 | 1.16 / 1.48 | 10689 / 2366 | 1.75 / 1.55 |
+| **4 entries, DCA 2/6/10 + pullback (default)** | **1640 / 495** | **1.16 / 1.45** | **12124 / 1615** | **2.35 / 1.51** |
+| DCA 2/3/4, breakeven after 2 ATR, no pullback | 1608 / 240 | 1.59 / 1.55 | 5264 / 1559 | 2.13 / 1.26 |
+| DCA 2/3/4, trail 1 ATR from 1 ATR, no pullback | 21 / 990 | 0.92 / 1.19 | 1239 / 2357 | 1.03 / 1.22 |
+
+- Default by side, before / after 2020: gold BUY +1070 / +1016, SELL -348 / -97; BTC BUY +7131 / +3391, SELL +919 / +683
+- Without any loss exit (no SL, no exit on the trend turn) the open loss on gold reached -2825: that is why the exit exists
+- About 30 variants were compared, so the chosen values can be partly luck

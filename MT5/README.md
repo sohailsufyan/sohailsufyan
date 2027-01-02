@@ -463,3 +463,13 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
 - **Test (TradingView, 2018-2026, purane / naye saal): Gold PF 1.30 / 1.32, BTC 1.54 / 1.54, win rate 23-35%, hafte me lagbhag 1 trade. Gold ki SELL trades loss me rahi (0.56 / 0.75). Swap nahi gina. Pehle demo.**
 - Magic 281500, presets: `Presets/PureSwing/`
 - Guide: `Guides/PureSwingEA_Guide.md`, book: `Guides/PureSwing_Book_Hinglish.pdf`
+
+---
+
+# TrendCatcherEA v1.00 (`Experts/TrendCatcherEA.mq5`) – 4H trend, 4 setup, DCA + pullback
+- Momentum, Keltner, Supertrend, Donchian 150: har setup ki apni BUY aur SELL trade, naya setup turant trade leta hai (purani trade loss me ho tab bhi), spread ki shart nahi
+- Ek trade me 4 entry (input 1-10): DCA (step + increment) ya EMA20 pullback. High probability setup par lot x X
+- **Entry par SL / TP nahi.** Exit: breakeven, trailing (sirf profit me), 4H trend palatne par band (loss me bhi), Max drawdown %
+- Sirf apne chart ke symbol aur apne magic (283000-283079) ki trades; hedging account zaroori; dashboard; 10 inputs, 0 = automatic
+- **Test (TradingView virtual, purane / naye saal): Gold PF 1.16 / 1.45, BTC 2.35 / 1.51. Gold SELL loss me. Girawat badi: 0.01 lot gold par lagbhag $18,000, BTC par $7,700 (default setting). Pehle demo.**
+- Presets: `Presets/TrendCatcher/`, guide: `Guides/TrendCatcherEA_Guide.md`, book: `Guides/TrendCatcher_Book_Hinglish.pdf`
