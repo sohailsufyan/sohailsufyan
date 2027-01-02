@@ -31,8 +31,8 @@ LOCAL = re.compile(r"\b(gaza|palestinian\w*|ukrain\w*|russian? (attacks?|army|ki
 # told at once, without waiting for a price move: news of a kind that usually moves gold, BTC or the dollar
 MAJOR = re.compile(
     r"\b(iran\w*|tehran|hormuz|cuba|havana)\b"
-    r"|(?=.*\b(dubai|abu dhabi|uae|emirates|qatar|doha|kuwait|bahrain|saudi|riyadh|aramco|baghdad|iraq)\b)"
-    r"(?=.*\b(blasts?|explosions?|missiles?|drones?|struck|strikes?|attack\w*|intercept\w*)\b)"
+    r"|(?=.*\b(dubai|abu dhabi|uae|emirates|qatar|doha|kuwait|bahrain|saudi|riyadh|aramco|baghdad|iraq|jordan)\b)"
+    r"(?=.*\b(blasts?|explosions?|missiles?|drones?|struck|strikes?|attack\w*|intercept\w*|sirens?|shelter\w*|airspace|airport|refiner\w*)\b)"
     r"|\btrump\b.*\b(tariffs?|fed|warsh|rates?|dollar|china|war|strikes?|troops|ceasefire|sanctions?|gold|bitcoin|crypto|oil)\b"
     r"|\bfed(eral reserve)?('s)?\b.*\b(rais\w+|hik\w+|cut\w*|holds?|rates?|inflation)\b|\b(warsh|fomc)\b|\bemergency (rate|meeting)\b"
     r"|\b(us|u\.s\.) (core )?(cpi|pce|ppi|ism|gdp|nonfarm|payrolls?|unemployment|jobless|initial|retail sales)\b", re.I)
