@@ -1,0 +1,11 @@
+; GoldBreakoutFibEA - BTCUSD H1
+InpMagic=281227
+InpMode=0
+InpSide=0
+InpMinLegATR=3.0
+InpFibSL=0.786
+InpFibTP=2.618
+InpRiskPercent=0.5
+InpDailyLossPct=3.0
+InpMaxDDPct=20.0
+InpShowZones=true

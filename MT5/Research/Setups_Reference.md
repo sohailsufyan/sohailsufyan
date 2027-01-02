@@ -290,6 +290,438 @@ Rule 2 lagega: pehle Strategy Tester me alag se test, kamzor nikle to SMCTrendHe
 
 **Status (18a–18e):** ✅ user ke kehne pe SMCTrendHedgeEA v1.12 me jod diye (tags 1C, SESS, ORB, CCT, LQB, SBO), har ek ka ON/OFF input, recovery hedge ke saath. Rule 2: jo tag loss de use OFF karna. 18a–18d ke alag EA bhi repo me hain (SL/TP wale).
 
+### 18f. MODULE 28 – Pure Price-Action AMD Range Reclaim (Accumulation → Manipulation → Distribution)
+Source: Discount Trader ("The Accumulation, Manipulation & Distribution Strategy").
+Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Long + Short dono, koi bhi timeframe / instrument.
+Entry signal me koi lagging indicator nahi (ATR sirf range / tolerance / buffer naapne ke liye).
+
+1. **Accumulation (range box):**
+   - Pichhle `InpAccLookback` bars (default 20–40) ka sideways box: `AccHigh`, `AccLow`.
+   - Height compressed: `AccHigh - AccLow <= InpMaxRangeATR * ATR(14)` (ya tight channel).
+   - `InpMinTouches` (2+) milte-julte highs `AccHigh` ke paas (BSL) aur/ya 2+ lows `AccLow` ke paas (SSL),
+     tolerance `InpTouchTolATR * ATR(14)`.
+   - Box lock, `BSL = AccHigh`, `SSL = AccLow`. **Box ke andar koi entry nahi.**
+2. **Manipulation (sweep):**
+   - **Bullish:** price `AccLow` ke neeche kam se kam `InpMinSweepPts` / `InpMinSweepATR * ATR(14)` jaye;
+     sabse neecha low = `ManipLow`.
+   - **Bearish:** price `AccHigh` ke upar utna hi jaye; sabse uncha high = `ManipHigh`.
+   - Sweep candle range ke bahar close ho aur rejection / reclaim na ho → us candle pe entry nahi.
+   - **Invalid (asli breakout):** `InpMaxSweepBars` (8–12) se zyada bars bahar rahe, ya box height ke
+     `InpMaxSweepDepthRatio` (1.0–1.5x) se zyada door jaye bina reclaim ke.
+3. **Entry (reclaim → distribution):**
+   - **BUY:** sweep pichhle `InpMaxSweepBars` ke andar + confirmed bullish candle wapas `AccLow` ke **upar close**.
+   - **SELL:** sweep pichhle `InpMaxSweepBars` ke andar + confirmed bearish candle wapas `AccHigh` ke **neeche close**.
+   - Optional strong body: `body >= InpMinBodyRatio * candle range`.
+   - Entry candle close pe, ya optional limit retest (`AccLow` / `AccHigh`).
+   - **Ek box = zyada se zyada 1 trade.**
+4. **SL:** Long `ManipLow - InpSLBufferPts`, Short `ManipHigh + InpSLBufferPts` (spread / ATR buffer).
+5. **TP (mode select):**
+   - **A `RR_FIXED` (default):** `InpTargetRR` 3.0–4.5 (chart example ~3.27R–4.6R).
+   - **B `RANGE_EXPANSION`:** Long `AccHigh + height * InpDistMult`, Short `AccLow - height * InpDistMult`;
+     optional TP1 50% partial + break-even jab price opposite boundary pe pahunche.
+6. **Lot:** `InpRiskPercent` (default 1.0% equity / balance) ÷ SL distance; min / max lot limit + spread filter.
+7. **Visuals (MQL5 + Pine):** shaded Accumulation box, dashed liquidity line, sweep zone marker, Entry/SL/TP boxes,
+   phase label (`ACCUMULATION` / `MANIPULATION` / `DISTRIBUTION`).
+
+**Banate waqt tay karna (prompt me khula hai):**
+- Touches: "aur/ya" likha hai – dono side 2+ chahiye, ya sirf sweep wali side?
+- Range default wali values (lookback, sweep bars, depth ratio, RR) ke exact default; `InpMaxRangeATR`,
+  `InpTouchTolATR`, `InpMinSweep*`, `InpMinBodyRatio`, `InpDistMult`, `InpSLBufferPts` ke default prompt me nahi hain.
+- Sweep candle khud hi wapas andar close kare to usi pe entry? (Prompt sirf bahar close wali candle ko mana karta hai.)
+
+**Status (18f):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
+### 18g. MODULE 29 – 200 EMA Trend Pullback Breakout (3 mode + optional retest, stop orders)
+Source: TRADING RUSH ("I TESTED Trend Breakout Strategy 100 TIMES and this happened…").
+Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Source ka test: EURJPY M30, RR 1.5:1 (break-even win rate 40%).
+
+1. **Trend filter:** `InpTrendEMAPeriod` = 200 EMA (Close). Price strictly upar → sirf BUY, strictly neeche → sirf SELL.
+   Optional: EMA slope bhi usi taraf (flat market hatane ke liye). Range me immediate breakout nahi, chaho to Retest mode.
+2. **Swing + pullback:** pivot `InpSwingLeft` 5 / `InpSwingRight` 5 (confirmed).
+   - **BUY:** EMA ke upar valid `SwingHigh`, phir uske neeche pullback, price EMA ke upar hi rahe → `SwingHigh` = breakout level.
+   - **SELL:** mirror – EMA ke neeche `SwingLow`, upar pullback, price EMA ke neeche hi rahe → `SwingLow` = breakout level.
+   - Pullback kam se kam `InpMinPullbackBars` (2) bars aur depth `>= InpMinPullbackATR * ATR(14)`.
+   - **Ek swing level = ek hi trade.**
+3. **Entry + SL (`InpBreakoutMode`):**
+
+| Mode | Entry | SL (Long; Short mirror) | Source win rate |
+|---|---|---|---|
+| **1 `IMMEDIATE_TIGHT_SL`** (default) | `BUY_STOP` `SwingHigh + InpEntryBufferPts` / `SELL_STOP` `SwingLow - InpEntryBufferPts` | `SwingHigh - InpSLBufferPts` (broker StopLevel + spread guard) | ~52% |
+| **2 `IMMEDIATE_CANDLE_SL`** | Chalti candle pe live breakout | `EntryCandleLow - InpSLBufferPts` | ~40% |
+| **3 `CLOSE_CONFIRM_LEVEL_SL`** | Breakout candle level ke paar **close** → market | `SwingHigh - InpSLBufferPts` | ~39% |
+| **4 `BREAKOUT_RETEST`** (optional) | Paar close → level ka retest + rejection confirmation | prompt me nahi diya | – |
+
+   - Mode 1 pending order cancel: price 200 EMA cross kare, ya naya lower Swing High (BUY) / higher Swing Low (SELL) bane.
+   - **Mode 1 backtest sirf "Every tick based on real ticks"** (Pine me Bar Magnifier) – SL candle ki body ke andar aa sakta hai.
+4. **TP / risk:** `InpTargetRR` 1.5 (entry–SL distance x 1.5). Optional: SL distance `> InpMaxSLATR * ATR(14)` ho to trade skip.
+   Lot `InpRiskPercent` 1.0% ÷ SL distance. Spread filter `Spread <= InpMaxSpreadPts`.
+5. **Visuals:** 200 EMA, active swing ray, pending entry line, SL/TP zones, label: trend (`BULL`/`BEAR`), mode (`M1`/`M2`/`M3`/`RETEST`), `SwingLevel`.
+
+**Claude ki tippani (source ke number se hisaab, spread / commission se pehle):**
+- Expectancy per trade = WR x 1.5 - (1 - WR): Mode 1 = **+0.30R**, Mode 2 = **0R**, Mode 3 = **-0.025R**.
+  Yaani Mode 2 / 3 cost ke baad loss me; Rule 2 ke hisaab se default OFF, jab tak apna test achha na nikle.
+- Mode 1 ka SL chhota hai, isliye spread / slippage R ka bada hissa kha sakta hai (Gold / BTC pe khaas check).
+- Source ka test EURJPY M30 ka hai; Gold / BTC pe ye win rate maan ke nahi chalna.
+
+**Banate waqt tay karna (prompt me khula hai):**
+- Mode 2 ka SL: entry ke waqt candle bani nahi hoti. Us pal tak ka low, ya candle close hone pe SL update?
+- Mode 4 ka SL aur retest kitne bars tak valid.
+- Swing 5 bars baad confirm hota hai; tab tak level toot chuka ho to skip (default yahi rakhna)?
+- Default nahi diye: `InpMinPullbackATR`, `InpEntryBufferPts`, `InpSLBufferPts`, `InpMaxSLATR`, `InpMaxSpreadPts`.
+
+**Status (18g):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
+### 18h. MODULE 30 – Fakeout + Breakout + Fibonacci Golden Zone retracement
+Source: TradingLab ("How to Avoid False Breakouts (Avoid The Trap)").
+Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Source ne win rate nahi diya.
+
+1. **Definitions:** pivot `InpSwingLeft` / `InpSwingRight` 5/5 se `PriorHigh`, `PriorLow`.
+   - **Fakeout (wick):** neeche – `Low < PriorLow` aur `Close > PriorLow` → `FakeoutLow`. Upar – `High > PriorHigh` aur
+     `Close < PriorHigh` → `FakeoutHigh`.
+   - **Asli breakout (body close):** `Close > PriorHigh` ya `Close < PriorLow`.
+   - **Anti-chase:** sirf fakeout candle pe entry nahi, breakout candle ke close pe bhi entry nahi.
+2. **Sequence (dono confluence zaroori):**
+   - **BUY:** `PriorLow` pe fakeout → `InpMaxBreakoutBars` (20) ke andar, `FakeoutLow` ke neeche close hue bina, `PriorHigh` ke
+     upar close → `BreakoutHigh` track (retrace shuru hone tak update).
+   - **SELL:** mirror – `PriorHigh` pe fakeout → `PriorLow` ke neeche close → `BreakoutLow` track.
+3. **Fib golden zone:** 1.0 = fakeout extreme, 0.0 = breakout extreme; levels 0.618 / 0.706 / 0.79.
+   - Long: `GZ = BreakoutHigh - level * (BreakoutHigh - FakeoutLow)`.
+   - Short: `GZ = BreakoutLow + level * (FakeoutHigh - BreakoutLow)`.
+4. **Entry (`InpGZEntryMode`):**
+   - `LIMIT_706` (default): 0.706 pe Buy Limit / Sell Limit.
+   - `ZONE_TOUCH_618`: 0.618 touch hote hi entry.
+   - `ZONE_REJECTION_CLOSE`: candle 0.618–0.79 me jaye aur trade direction me close kare → market.
+   - **Cancel:** entry se pehle `FakeoutLow` / `FakeoutHigh` ke paar close, ya `InpSetupExpiryBars` (30) poore.
+5. **SL / TP / risk:** SL `FakeoutLow - InpSLBufferPts` (Long), `FakeoutHigh + InpSLBufferPts` (Short).
+   TP = 0.0 level (`BreakoutHigh` / `BreakoutLow`). Optional `InpMinRR` 1.8 se kam ho to skip.
+   Lot `InpRiskPercent` 1.0% ÷ SL distance. Ek fakeout–breakout leg = ek trade.
+6. **Visuals:** PriorHigh / PriorLow lines, `FAKEOUT` aur `BOS` markers, shaded golden zone + dashed 0.706, SL/TP lines,
+   state label (`WAIT` / `FAKEOUT` / `BREAKOUT` / `IN_GOLDEN_ZONE`).
+
+**Claude ki tippani (hisaab, SL buffer / spread se pehle):**
+
+| Entry level | RR (TP 0.0, SL 1.0) | Break-even win rate |
+|---|---|---|
+| 0.618 | 1.62R | 38.2% |
+| 0.706 | 2.40R | 29.4% |
+| 0.79 | 3.76R | 21.0% |
+
+- **Takraav:** `ZONE_TOUCH_618` sirf 1.62R deta hai, isliye `InpMinRR = 1.8` ON ho to is mode ki **har trade skip** hogi.
+  1.8R ke liye entry kam se kam 0.643 retracement pe chahiye. `ZONE_REJECTION_CLOSE` me bhi 0.643 se pehle close = skip.
+
+**Banate waqt tay karna (prompt me khula hai):**
+- `InpMinRR` default ON ya OFF; ON ho to `ZONE_TOUCH_618` ke liye alag limit?
+- "Retrace shuru" kab maana jaye (`BreakoutHigh` lock)? Sujhaav: 0.618 touch tak update, limit order bhi saath me move.
+- `InpSetupExpiryBars` breakout candle se gine ya aakhri `BreakoutHigh` se?
+- `InpSLBufferPts` ka default nahi diya.
+
+**Status (18h):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
+### 18i. VIDEO – Range Liquidity Fade / ping-pong ("The Only Liquidity Guide You'll EVER NEED")
+Source: TradingLab, 27 Oct 2025, https://www.youtube.com/watch?v=9REzGB3R6HU (7:53). Sirf transcript padha gaya hai, video ke
+chart nahi dekhe. Video me win rate, timeframe, SL ya exact settings **nahi** bataye gaye.
+
+**Video ke rules:**
+1. **Liquidity** = jahan bahut saare stop loss / orders pade hon: range ke equal highs ke upar aur equal lows ke neeche.
+2. **Range:** strong move ke baad price sideways ho jaye (fair value) → range ka High aur Low mark karo.
+3. **Entry (ulti direction):** price range High ke upar nikle → **SELL**; range Low ke neeche nikle → **BUY**.
+   Wajah: breakout traders trap hote hain aur unke stop loss price ko wapas dhakelte hain.
+4. **TP:** range ka opposite side (paas wali liquidity, door wali nahi).
+5. **Ping-pong:** opposite side tootne pe TP, phir wahin se ulti trade – jab tak range chale.
+6. **Entry wahan rakho jahan dusre SL rakhte hain** (David Paul ka idea).
+7. Video khud kehta hai: kabhi price range tod ke usi taraf chalta rehta hai, isliye liquidity **akela signal nahi** –
+   supply/demand, order flow, FVG ya indicator ke saath jodo.
+
+**Claude ki tippani:**
+- **18f (Module 28 AMD) se takraav:** dono range sweep ko fade karte hain. Video break hote hi entry leta hai; 18f break pe entry
+  mana karta hai aur range me wapas close (reclaim) ka wait karta hai. 18f me SL aur asli breakout ka filter bhi hai.
+- **Sabse bada risk:** SL nahi bataya. Asli breakout me ye trade trend ke khilaf phansti hai; bina SL ke nahi banana.
+- **Sujhaav:** alag EA ke bajay 18f me option: entry `RECLAIM` (default) ya `IMMEDIATE_SWEEP`, TP `OPPOSITE_RANGE`,
+  aur ping-pong ON/OFF (default OFF). 18f ka "ek box = 1 trade" ping-pong ON hone pe badalna padega.
+
+**Banate waqt tay karna:**
+- Alag EA ya 18f ka option? SL kahan (sweep extreme + buffer, ya box height ka hissa)?
+- Ping-pong me ek box pe zyada se zyada kitni trade, aur kitne loss ke baad box band?
+
+**Status (18i):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
+### 18j. MODULE 31 – Fixed-Range Volume Profile (POC / VAH / VAL / HVN / LVN) mean reversion
+Source: TradingLab ("The Secret To Using The Volume Profile").
+Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Source ne win rate nahi diya.
+
+1. **Volume Profile engine:**
+   - `InpVPTimeframe` (HTF bias ke liye H4 / D1 / W1, ya chart TF). Anchor: sabse naya major swing Low → High (ya High → Low),
+     `InpVPMinBars`–`InpVPMaxBars` 50–200 bars, `InpVPBins` 60.
+   - Har bar ka volume (MT5 `TickVolume`, Pine `volume`) uske Low–High wale bins me proportion se baanto.
+   - **POC** = sabse zyada volume wale bin ka midpoint. **VAH / VAL** = POC se bahar badho (upar / neeche ke padosi bin ka
+     volume compare karke) jab tak `InpValueAreaPct` 70% volume andar aa jaye.
+   - **HVN** `>= InpHVNMult` (1.5) x average bin volume = strong S&R. **LVN** `<= InpLVNMult` (0.5) x average = khaali zone, price tez.
+2. **Entry:**
+   - **BUY ("sasta"):** `Low <= VAL + InpZoneTolATR * ATR(14)`.
+   - **SELL ("mehnga"):** `High >= VAH - InpZoneTolATR * ATR(14)`.
+   - `InpRequireSDConfluence` (ON/OFF): VAL pe / thoda neeche unmitigated demand; VAH pe / thoda upar supply.
+   - `InpRequireTriggerCandle` (ON/OFF): engulfing, lambi wick pin bar, ya VAL ke upar / VAH ke neeche wapas close.
+   - Optional `InpEnablePOCBounce`: HTF uptrend me price VAH ke upar se POC tak aaye + bullish rejection → BUY, target VAH / prior high.
+   - Optional LVN boost: entry → POC ke raaste me LVN ho to priority.
+   - **Cooldown:** VAL / VAH ke ek excursion pe 1 trade, jab tak price POC pe na laute ya naya swing leg profile reset na kare.
+3. **SL:** Long `SwingLow - InpSLBufferATR * ATR(14)` (rejection low / demand ke neeche); Short `SwingHigh + ...`.
+4. **TP (2 stage):** TP1 = POC pe `InpTP1ClosePct` 50% close + baaki ka SL break-even (`Entry + InpBEOffsetPts`).
+   TP2 = opposite side (Long VAH, Short VAL).
+5. **Risk:** TP2 distance ÷ SL distance `< InpMinRR` (1.5) → skip. Lot `InpRiskPercent` 1.0%.
+6. **Visuals:** histogram (HVN / LVN alag), shaded value area, red POC, dashed VAH / VAL, label: `ProfileTF`,
+   zone (`CHEAP < VAL` / `FAIR VALUE` / `EXPENSIVE > VAH`), POC, VAH, VAL.
+
+**Claude ki tippani:**
+- **`InpMinRR` asli RR se bada dikhta hai:** gate TP2 dekhta hai, par aadhi position POC pe hi band hoti hai. Maan lo POC beech me hai
+  aur TP2 = 1.5R: poori jeet = 0.5 x 0.75R + 0.5 x 1.5R = **1.125R**; TP1 ke baad break-even = **0.375R**; loss = -1R.
+  Sirf poori jeet / poora loss ginein to bhi break-even win rate ~47%. Sujhaav: gate blended RR pe lagao.
+- **Trend filter nahi:** strong downtrend me VAL ke neeche BUY baar-baar SL kha sakta hai. Sujhaav: HTF trend ke khilaf trade OFF
+  ka option, aur `InpRequireTriggerCandle` default ON.
+- **Volume asli nahi:** forex / Gold CFD me tick volume broker ka hota hai, isliye POC / VAH / VAL broker ke hisaab se badlenge,
+  aur MT5 / TradingView ke levels alag aa sakte hain.
+
+**Banate waqt tay karna (prompt me khula hai):**
+- Trade khulne ke baad profile badle to TP1 / TP2 entry wale levels pe lock rahein ya update hon? (Sujhaav: lock.)
+- "Major swing" ka pivot size; swing sirf confirm hone ke baad anchor ho (repaint se bachne ke liye).
+- Dono confluence ke default ON/OFF; `InpZoneTolATR`, `InpSLBufferATR`, `InpBEOffsetPts` ke default nahi diye.
+- POC bounce sirf BUY ke liye likha hai; SELL mirror bhi chahiye? Iska SL bhi nahi diya.
+
+**Status (18j):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
+### 18k. MODULE 32 – Weekly Lateral Box Breakout Swing (20-MA + MACD trail)
+Source: Financial Wisdom ("The Only Swing Trading Strategy You Need | Weekly Breakout Strategy").
+Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Mool roop se stocks ki strategy. Prompt me win rate nahi diya.
+
+1. **Timeframe + trend filter:** `InpBoxTimeframe` default W1 (D1 / H4 bhi). Sirf BUY (`InpAllowShorts = false`; SELL optional).
+   - Breakout candle `Close > MA(20)` aur MACD (12, 26, 9) `MACD Line > Signal Line`.
+   - Optional `InpRequireMultiYearHigh` (OFF; stocks ke liye): close `InpHighLookbackBars` 520 weekly bars (10 saal) ke high ke upar.
+2. **Box:** breakout se theek pehle kam se kam `InpMinBoxBars` 6 candles range me; height `<= InpMaxBoxHeightPct` 20%.
+3. **Breakout candle (sab zaroori):**
+   - Close `BoxHigh` se kam se kam `InpMinBreakoutPct` (1–3%) upar.
+   - `(Close - Low) / (High - Low) >= InpMinClosePos` (0.50).
+   - `Volume >= InpBreakoutVolMult` (1.2) x SMA(Volume, 20).
+   - `BreakoutScore >= 65` (breakout %, close high ke kitne paas, volume) aur `RiskScore >= 60` (SL jitna tight, score utna zyada).
+4. **Entry (agle bar pe, breakout close pe nahi):**
+   - Buy Stop `BreakoutClose + InpEntryBufferPts`.
+   - Naya week `BreakoutClose` ke upar gap se khule aur risk `<= InpMaxSLPct` ho → market entry (`InpAllowGapEntry = true`).
+   - Cancel: `InpPendingExpiryBars` 1 bar me trigger na ho, ya price `BoxMid` ke neeche jaye.
+5. **SL:** `BoxLow + InpSLBoxPosRatio (0.40–0.50) * (BoxHigh - BoxLow)`. SL distance `> InpMaxSLPct` → trade skip
+   (stocks 20%, FX / Gold 2–5%).
+6. **Exit:** fixed TP nahi. W1 `MACD Line` signal ke neeche close pe cross → band. Optional: +1R / +2R pe break-even,
+   ya weekly close 20-MA ke neeche → band.
+7. **Lot:** `InpRiskPercent` 1–2% ÷ SL distance.
+8. **Visuals:** shaded box, 20-MA, Buy Stop line, SL line, panel: `BoxBars`, `SL%`, `BreakoutScore`, `RiskScore`, MACD trail status.
+
+**Claude ki tippani:**
+- **Gold / FX pe box aur SL cap ka takraav:** SL box ke 45% pe, isliye 20% ka box ~10–12% SL deta hai, jo 2–5% cap se skip hoga.
+  Breakout 1% upar ho to 5% cap ke liye box zyada se zyada ~7.9%, 2% cap ke liye ~1.9%. Gold / FX pe
+  `InpMaxBoxHeightPct` aur `InpMinBreakoutPct` dono chhote karne honge (ya ATR se naapna).
+- **MACD MT5 aur TradingView me alag:** MT5 ke built-in `iMACD` ki signal line SMA hai, TradingView ki EMA. Dono me same
+  signal chahiye to EA me signal line EMA se khud nikalni hogi. Entry aur exit dono isi pe hain.
+- **Bahut kam trade:** W1 pe ek symbol pe saal me shayad gine-chune hi signal (andaza). Ek symbol ka test 30 trade tak nahi pahunchega;
+  kai symbols, ya D1 / H4 pe bhi test karna.
+- **Lamba hold:** hafto–mahino ka swap aur weekend gap ka risk (gap me SL slip ho sakta hai). Volume CFD me sirf tick volume.
+
+**Banate waqt tay karna (prompt me khula hai):**
+- `BreakoutScore` / `RiskScore` ka exact formula aur weights nahi diye. Pehle version me OFF rakh ke sirf seedhe rules test karein?
+- Kaunse symbols (Gold / BTC / stocks CFD) aur kaunsa timeframe?
+- Range wali values ke exact default: `InpMinBreakoutPct`, `InpSLBoxPosRatio`, `InpRiskPercent`, `InpMaxSLPct`; `InpEntryBufferPts` diya hi nahi.
+
+**Status (18k):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
+### 18l. MODULE 33 – Level-to-Level (LCE) Set-and-Forget Supply & Demand
+Source: Tradewriter ("Why I stopped trading price action & now make $1k/day"). Title ka $1k/day sirf daawa hai; prompt me
+win rate ya backtest nahi diya. Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6).
+
+**L-C-E = Levels → Conditions → Execution.** Candlestick pattern nahi. Levels ke beech (no-man's land) koi entry nahi.
+
+1. **L – Levels:**
+   - Supply / Demand zone = base candle / cluster jahan se displacement `>= InpImpulseATR` (1.8) x ATR(14) nikla **aur**
+     origin / breakout volume `>= InpVolSurgeMult` (1.5) x SMA(Volume, 20).
+   - Unmitigated zones ki ladder: upar `NextSupplyLow` / `NextSupplyHigh`, neeche `NextDemandHigh` / `NextDemandLow`.
+   - Setup tabhi check ho jab price zone ko touch kare.
+2. **C – Conditions:**
+   - **BUY (sirf demand se):** price `InpTrendEMA` (50 ya 200) ke upar **aur** momentum positive (RSI(14) > 50 ya MACD > Signal).
+   - **SELL (sirf supply se):** price EMA ke neeche **aur** momentum negative.
+   - Session (ON/OFF): jaise 09:30–11:30 New York; `InpSessionStartHr` / `InpSessionEndHr`.
+   - **RR gate:** next opposing level tak distance ÷ zone invalidation tak distance `< InpMinRR` (2.0) → skip.
+3. **E – Execution:**
+   - Zone tap pe turant: BUY `NextDemandHigh`, SELL `NextSupplyLow`. Confirmation candle ka wait nahi.
+   - SL: `NextDemandLow - InpSLBufferPts` / `NextSupplyHigh + InpSLBufferPts`.
+   - TP: `NextSupplyLow - InpTPBufferPts` / `NextDemandHigh + InpTPBufferPts`.
+   - **`InpSetAndForget = true`:** trade khulne ke baad sirf TP ya SL; beech me koi exit nahi. Risk `InpRiskPercent` 1.0%.
+4. **Visuals:** supply (red) / demand (green) boxes, `ENTRY LEVEL`, `INVALIDATION SL`, `TARGET LEVEL` lines; panel: `Bias`,
+   `Active Level`, `Next Opposing Level`, `Calculated R:R`, `Set-and-Forget Lock: ON`.
+
+**Claude ki tippani:**
+- **Momentum filter entry se takraata hai:** BUY demand tak girne pe hota hai, aur tab chart TF ka RSI aksar 50 ke neeche aur MACD
+  signal ke neeche hota hai. Same TF pe filter lagaya to achhe pullback bhi skip honge. Sujhaav: trend / momentum HTF pe
+  (jaise entry M15, filter H1 / H4), zone tap chart TF pe.
+- **2R pe break-even win rate 33.3%** (kharche se pehle). RR gate me buffer aur spread wala asli entry / SL / TP lena, sirf zone distance nahi.
+- **Bina confirmation tap entry:** tez news move zone ke aar-paar ja sakta hai. News filter ka option rakhna; NY 10:00 ke US data
+  is session window ke andar aate hain.
+- **Set-and-forget ka matlab** break-even, trailing aur recovery hedge bhi OFF. Isliye ise hedge / DCA wale EA me mix nahi karna;
+  alag EA ya alag magic.
+- **Server time:** 09:30–11:30 New York = 16:30–18:30 (18b wale Vantage GMT+2/+3 hisaab se). Code me sirf ghante (`Hr`) nahi,
+  minute bhi chahiye, warna 09:30 set nahi ho sakta.
+
+**Banate waqt tay karna (prompt me khula hai):**
+- `InpTrendEMA` 50 ya 200? Momentum RSI ya MACD? Kaunsa timeframe?
+- Opposing level na mile (naya high / low) to: skip ya fixed RR? (Sujhaav: skip.)
+- Zone kab mitigated: pehle touch pe ya paar close pe? Ek zone = ek trade? (Sujhaav: ek touch, ek trade.)
+- Base cluster kitni candles ka, zone kitna purana chalega, zone ki max height; `InpSLBufferPts`, `InpTPBufferPts` ke default nahi diye.
+
+**Status (18l):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
+### 18m. MODULE 34 – 3-Step A+ Supply & Demand + 6 Keys + Close-Only Trail
+Source: Trade with Pat ("The 3 Step A+ Supply & Demand Strategy (That Actually Works)").
+Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Prompt me win rate / backtest nahi diya.
+
+**Step 1 – Zone:**
+- Session London + New York (filter ON/OFF). Optional: NY 9:30 ka 15-min (3 x M5) ORB direction filter.
+- Base se `InpMinImpulseBars` 3+ lagatar strong candles, kam se kam ek FVG. **Key 6:** us leg se BOS zaroori, warna zone reject.
+- Zone size: origin candle badi (`Body >= InpLargeCandleATR * ATR(14)`) → sirf **body**; chhoti (ya 2–3 chhoti base candles) → **wick-to-wick**.
+
+**Step 2 – Trend (3 layer):**
+- Execution TF: HH/HL + bullish BOS (BUY), LH/LL + bearish BOS (SELL).
+- `InpTrendEMA` 50 ke sahi side + doori `|Close - EMA| >= InpMinEMAGapATR * ATR(14)`. Pichhle 20 bars me EMA cross
+  `>= InpMaxEMACrosses` (3) → pause.
+- HTF (`InpHTF`) structure same direction: H1 entry → H4, M5 entry → H1.
+
+**Step 3 – Entry aur 6 keys:**
+
+| Key | Rule |
+|---|---|
+| 1 Fresh | Sirf **pehla touch**; use hua zone hamesha ke liye khatam |
+| 2 Close / wick | Wick andar ya thoda paar + wapas andar close = valid. Far edge ke paar **close** = zone turant delete |
+| 3 Confluence | Zone + purana S/R flip aur/ya Trend EMA = A+ (score ya optional gate) |
+| 4 Extreme | Ek leg me kai zone → sabse neecha demand / sabse uncha supply (`InpPreferExtremeZone`) |
+| 5 Discount / premium | Swing Low–High fib: demand 50% ke neeche, supply 50% ke upar |
+| 6 BOS | Step 1 dekho |
+
+- **Slow approach:** pullback me kam se kam 1 ulti-rang candle aur approach body `<= InpMaxApproachBodyATR * ATR(14)`. Seedha tez girta price → no entry.
+- **Trigger:** valid tap ke baad pehli sahi rang ki candle ke **close** pe entry (demand pe bullish, supply pe bearish).
+
+**SL / exit:**
+- SL demand zone / sweep wick ke neeche (EMA paas ho to uske bhi peeche); supply ke upar.
+- `InpExitMode` A `RECENT_STRUCTURE_RR`: recent swing high / low, `InpMinRR` 1.4 (1.4R–1.85R).
+- `InpExitMode` B `CLOSE_ONLY_TRAIL`: ATR / SuperTrend line; wick pe exit nahi, sirf candle **close** line ke paar ho tab.
+- Risk `InpRiskPercent` 1.0%.
+
+**Visuals:** `FRESH` / `A+ STACK` zone boxes, 50% line, Trend EMA, pink trail line, 6-key checklist HUD.
+
+**Claude ki tippani:**
+- **Rules ka takraav:** Key 5 gehra pullback (50% se neeche) aur Key 3 zone EMA ke paas maangta hai, jabki Step 2 entry pe price ko EMA se
+  **door** aur sahi side chahta hai. Entry ke waqt naapa to A+ setups hi skip honge. Sujhaav: EMA doori impulse / BOS ke waqt naapo,
+  entry ke waqt sirf HTF trend.
+- **Close-only trail ke saath broker pe hard SL hamesha rahe.** Warna news candle close hone tak loss SL se kaafi bada ho sakta hai.
+- **RR kam:** 1.4R pe break-even win rate 41.7%, 1.85R pe 35.1% (kharche se pehle).
+- **Bahut saare filter (~12):** trade kam aur overfit ka risk. Har filter ka alag ON/OFF; pehle zone + BOS + fresh + trigger
+  test, phir ek-ek filter jod ke dekho kaunsa sach me madad karta hai.
+- **18l (Module 33) ke saath:** dono supply / demand. 18l tap pe turant entry, 18m reaction candle ka wait. Zone engine ek hi
+  banake dono entry modes option me de sakte hain.
+
+**Banate waqt tay karna (prompt me khula hai):**
+- Exit mode A ya B default?
+- Tap ke baad reaction candle ka kitni candles tak wait? Tap ke baad entry na mile to zone khatam (Key 1)?
+- ORB filter chahiye ya OFF?
+- Default nahi diye: `InpLargeCandleATR`, `InpMinEMAGapATR`, `InpMaxApproachBodyATR`, trail ka ATR period / multiplier, SL buffer.
+
+**Status (18m):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
+### 18n. MODULE 35 – 3 Order-Flow Tricks (Delta Absorption + Volume-Void FVG + CVD Divergence)
+Source: Fabervaale ENG ("3 Order-flow Trading Tricks Exposed!").
+Banana hai: MT5 EA (tick / intrabar delta proxy) + TradingView (Pine Script v6, intrabar / CVD proxy). Win rate nahi diya.
+
+1. **Delta / CVD engine:** har bar ka buy volume, sell volume, `Delta = Buy - Sell`, total volume, aur session pe reset hone wala CVD.
+   - MT5: `CopyTicks` se bid/ask uptick–downtick. Ticks na milein to fallback
+     `Delta = TickVol * ((2*Close - High - Low) / max(High - Low, Point))`.
+   - Pine: `request.security_lower_tf` (1m / 1s), fallback bar ka rang.
+   - `AvgVol = SMA(TotalVol, 20)`, `AvgAbsDelta = SMA(|Delta|, 20)`.
+2. **Trick 1 – Range absorption + pre-breakout:**
+   - **Bullish absorption (`RangeLow`):** `Delta <= -InpAbsDeltaMult * AvgAbsDelta`, `TotalVol >= InpVolSpikeMult` (1.8) x AvgVol,
+     phir bhi `RangeLow` ke neeche close **nahi**. Bearish: `RangeHigh` pe mirror.
+   - **Trigger:** uske baad surge bar `TotalVol >= InpBreakVolMult * AvgVol` aur `Delta >= InpAggDeltaMult * AvgAbsDelta` →
+     breakout se pehle BUY (SELL mirror).
+3. **Trick 2 – Volume Void:** impulse swing A–B pe Fixed-Range Volume Profile (`InpVPBins` 80), 70% Value Area ke **andar** sabse kam
+   volume wala bin = `VoidPrice`. `VoidPrice ± InpVoidTolPts` pe tap + trade direction me close / delta shift → entry.
+4. **Trick 3 – CVD vs price divergence** (pivot 3 / 3):
+   - **Mode A (reversal):** support pe price Equal / Higher Low par CVD Lower Low → agli bullish / positive-delta bar pe BUY.
+     Resistance pe price Equal / Lower High par CVD Higher High → SELL.
+   - **Mode B (trend continuation):** Trick 1 / 3A ke baad trend me pullback bar: delta strong negative par price naya lower low na banaye →
+     turant BUY (SELL mirror).
+5. **SL / TP:** SL absorption extreme (`AbsorptionLow - InpSLBufferPts` / `AbsorptionHigh + ...`) ya void shelf ke peeche.
+   TP opposite range / HVN, ya `InpTargetRR` 2.0R. Optional 50% close 1R pe + break-even. Risk 1.0%, spread filter,
+   ek absorption zone = ek entry.
+6. **Visuals:** CVD sub-window, `ABSORPTION` arrows, Volume Void line, HUD (`BarDelta`, `SessionCVD`, `Absorption State`, `Void Level`).
+
+**Claude ki tippani:**
+- **Gold / forex CFD pe asli order flow nahi milta.** Broker sirf quote ticks deta hai, asli buy / sell trades nahi. Tick direction se bana
+  delta sirf andaza hai aur har broker pe alag hoga. Strategy poori tarah delta pe khadi hai, isliye ye sabse bada risk hai.
+- **Fallback formula absorption nahi pakad sakta:** ye delta candle ke close se banata hai. Range low se rejection (close upar) pe fallback
+  delta **positive** aata hai, jabki rule heavy **negative** maangta hai. Misaal: low 99.8, high 101, close 100.7 → +0.5 x volume.
+  CVD divergence bhi phir price ka hi hisaab ban jata hai. Sujhaav: ticks na hon to Trick 1 aur 3 **OFF**, fallback nahi.
+- **BTC sabse sahi jagah:** Binance klines me asli taker buy volume hota hai, usse asli delta banta hai. TradingView pe bhi BINANCE:BTCUSDT.
+  MT5 Strategy Tester me `WebRequest` nahi chalta, isliye test ke liye data pehle file me lana hoga. Gold ke liye asli data COMEX futures (GC) ka hai.
+- **Partial ke baad asli RR:** 2R target + 50% 1R pe = poori jeet 1.5R, TP1 ke baad break-even 0.5R.
+- **Trick 2** ka volume profile 18j (Module 31) wala engine hi hai; dobara likhne ki zarurat nahi.
+
+**Banate waqt tay karna (prompt me khula hai):**
+- Pehle kis pe: BTC (asli delta) ya Gold (proxy)? Sujhaav: BTC.
+- Teeno tricks alag strategy (apna tag + ON/OFF), ya milke? Sujhaav: alag tag, taaki win / loss alag dikhe.
+- Range kaise pakdein (18f wala accumulation box use kar sakte hain)?
+- Trick 2 ki direction: void pe trade impulse A–B ki direction me hi? (Sujhaav: haan.)
+- Default nahi diye: `InpAbsDeltaMult`, `InpBreakVolMult`, `InpAggDeltaMult`, `InpVoidTolPts`, `InpSLBufferPts`, CVD session reset ka time.
+
+**Status (18n):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
+### 18o. MODULE 36 – LRL vs HRL Liquidity Trap (Near POI vs Extreme POI router)
+Source: Brad Goh / The Trading Geek ("STEAL This EASY Liquidity TRAP Trading Strategy").
+Banana hai: MT5 EA (MQL5) + TradingView (Pine Script v6). Prompt me win rate nahi diya.
+
+1. **3 timeframe:**
+   - **HTF** (`InpHTF`, H1 / H4): direction – HH/HL + bullish BOS, ya LH/LL + bearish BOS.
+   - **MTF** (`InpMTF`: M15 intraday, M5 scalp, H4 swing): POI aur LRL / HRL **sirf yahin** (LTF pe kabhi nahi – noise).
+   - **LTF** (`InpLTF`: M15 → M5, M5 → M1): sirf entry confirmation.
+2. **Do POI (MTF BOS ke baad):**
+   - **Extreme POI** = push ka origin supply / demand (external swing pe); toota to trend badla.
+   - **Near POI** = push leg ke beech chhote pause ka sabse paas wala zone.
+3. **Router (asli naya hissa) – MTF pullback kaisa hai:**
+
+| | LRL (low resistance) | HRL (high resistance) |
+|---|---|---|
+| Pullback ki shuruaat | Tez V-shaped sweep **nahi** | Inducement + tez V-shaped sweep + MTF internal market shift |
+| Shape | Dheere, saaf trendline / channel, `>= 2` kamzor internal swings (peeche stop loss jama) | Strong momentum; sweep ka origin = `HRL_OriginZone` |
+| Trade zone | **Near POI** | Near POI **skip**, sirf **Extreme POI** |
+| TP | Full external MTF swing | `HRL_OriginZone` (optional: 75% wahan + BE, 25% external swing tak) |
+
+   - Optional `InpAllowHRLCounterTrend` (OFF): HRL sweep + shift ke baad Extreme POI tak counter-trend trade.
+4. **LTF entry (chune hue POI ke tap ke baad, dono zaroori):** (a) LTF liquidity sweep POI ke andar / thoda paar,
+   (b) LTF market shift (MSS / CHoCH) ka **close**. Blind limit nahi.
+   - `AGGRESSIVE_SHIFT_CLOSE`: shift candle close pe market.
+   - `CONSERVATIVE_ORIGIN_RETEST`: shift ke origin LTF zone ka retest.
+5. **SL / risk:** SL LTF sweep high / low ke paar (ya Extreme POI ke paar + `InpSLBufferPts`). Set-and-forget: sirf SL, TP ya structure
+   invalidation. `InpRiskPercent` 1.0%, `InpMinRR` 2.0.
+6. **Visuals:** dono POI boxes (active wala highlight), LRL trendline `$$$`, `HRL_OriginZone` box, LTF `SWEEP` + `MSS`,
+   HUD (`HTF Bias`, `MTF Regime`, `Active POI`, `Target Mode`).
+
+**Claude ki tippani:**
+- **Router hi asli edge hai, isliye use hi test karna:** same entry teen tarah chalao – hamesha Near, hamesha Extreme, aur router.
+  Router dono se achha na ho to ye module sirf complexity hai.
+- **Teesri haalat nahi batayi:** pullback na saaf LRL ho na saaf HRL (jaise sirf 1 swing, ya sweep bina market shift). Sujhaav: skip.
+- **"V-shaped" aur "kamzor swing" number me nahi diye.** Code ko chahiye, jaise sweep ke baad N bars me X * ATR(14) ka ulta move.
+  Inhi numbers pe LRL / HRL ka nateeja tikega, isliye overfit ka khatra yahin hai.
+- **Set-and-forget aur 75% partial + break-even aapas me takraate hain.** Ek default chunna hoga.
+- **Purana hissa:** HTF bias, sweep, MSS, OB / POI SMCTrendHedgeEA me pehle se hain (section 1–4). Naya sirf Near / Extreme + LRL / HRL router hai.
+
+**Banate waqt tay karna (prompt me khula hai):**
+- LRL me Near POI pe SL lage to usi leg me Extreme POI pe doosri trade allowed? (Sujhaav: OFF default, ek leg = ek trade.)
+- Regime kab lock ho? (Sujhaav: Near POI ke tap pe, sirf closed MTF candles se – repaint nahi.)
+- RR gate HRL me `HRL_OriginZone` tak naapna (external swing tak nahi). SL default: LTF sweep ya Extreme POI?
+- Kaunsa TF set default: H4 / M15 / M5, ya H1 / M5 / M1?
+
+**Status (18o):** ⏳ sirf note – abhi code nahi bana. User "banao" bole tabhi banana. Rule 2 lagega: pehle Strategy Tester me alag se test.
+
 ## 19. DD recovery ideas (user ne bheje) – alag EA, alag chart
 1. **First-and-Last order offset:** poore basket ke profit ka wait nahi. Sabse naya trade achhe profit me aaye to
    usko aur sabse zyada loss wale trade (ka hissa) ek saath net profit (jaise +$50 / +$100) pe close karo.

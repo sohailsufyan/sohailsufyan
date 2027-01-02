@@ -418,3 +418,58 @@ All use SL + TP, risk % or fixed lot, break-even at 1R and trailing, daily loss 
   safety layer (permissions, sessions, trade mode, retcode cooldowns, margin), partial-fill-safe closes, hedge re-send guard,
   Max DD close loop, max 5 closes per tick in a group close, account switch reset, GV cleanup at start; panel line `Main EA`
 
+
+---
+
+# GoldBreakoutFibEA (`Experts/GoldBreakoutFibEA.mq5`) – H1 swing breakout + Fibonacci
+- H1 candle CLOSE se breakout, H4 trend ke saath, SL Fib 0.786, TP Fib 2.618, ek time par ek trade
+- Y / 6M / 3M / 1M / 1W / 3D / D ke Open-High-Low-Close support/resistance zones chart par
+- Har symbol par chalta hai, sirf 10 inputs, DCA/hedge nahi
+- Presets: `Presets/GoldBreakoutFib/` (Gold: magic 281226, risk 1%; BTC: magic 281227, risk 0.5%)
+- Guide aur test ka sach: `Guides/GoldBreakoutFibEA_Guide.md`
+
+# SwingZoneScalperEA v1.01 – M1 scalper
+
+- SwingZonePullbackEA ki strategy, entry 1 minute par. Alag EA, alag Magic: usi symbol ke doosre chart par saath chal sakti hai (hedging account).
+- **Trend me har 5 minute me kam se kam 3 trades** (`InpMinTrades`), sideways market me koi nayi trade nahi.
+- Fixed SL aur step trail: Gold $5 / $2, BTC $200 / $100. 10 inputs, daily loss limit, kul risk ki hadd.
+- 28 din ka test, spread kaat kar: Gold PF 1.05, BTC PF 1.16. Gold me spread $0.35 ho to loss. Pehle demo.
+- Guide: `Guides/SwingZoneScalperEA_Guide.md` | Presets: `Presets/SwingZoneScalper/`
+
+---
+
+# SmartSwingTrendEA v1.00 (`Experts/SmartSwingTrendEA.mq5`) – D1/H4/H1 structure, M5 – H1 entry
+- **SwingZonePullbackEA v2.09 ka agla version**, naye naam aur magic ke saath (purani EA git history me hai). Naya: tez palatna (H1 ki saaf ulti chaal), palatne ke baad BUY aur SELL saath (hedging), trend khilaf ho to trail step aadha. Naya input nahi. Test me trades badhi, kul profit lagbhag barabar
+- Price action: HH-HL par sirf BUY, LH-LL par sirf SELL
+- **Sideways filter (hamesha ON, input nahi):** H1 EMA 20/50/200 line me na hon to nayi trade nahi; entry timeframe ki EMA 20/50 ka confirmation bhi chahiye
+- 4 setups: breakout (BOS), pullback (Fibonacci, FVG, order block, breaker block), ICT (sweep + MSS + FVG), CRT (H1/H4 candle range)
+- **v2.09:** loss ki sirf ek hadd, Max drawdown % (hadd par EA apni sab trades band karke ruk jaati hai); trail step ab hamesha kaam karta hai (pehle H1 trend me ruk jaata tha); Gold (SL 15/20, trail 30) aur BTC (SL 300/500, trail 500) ki set files alag. Test me 23 Nov ke baad Gold loss me raha
+- **v2.08:** M15 par 3 aur setup: VWAP retest, EMA 20-50 zone (ADX > 25), RSI 2 dip (input nahi, sideways me trade nahi). Test me M15 ki trades lagbhag 50% badhi, PF lagbhag wahi: Gold 1.45 / 1.55, BTC 1.07 / 1.15; drawdown bhi badha
+- **v2.07:** M15 par re-entry sirf Fib 0.382-0.79 zone me aur 7-20 UTC me (input nahi). M5, M30, H1 me kuch nahi badla
+- Kai trades saath (default 20), max drawdown % ki hadd (risk % aur daily loss ki hadd nahi), SL trail (steps, aur H1 HL / LH jab woh behtar ho), tight SL wali re-entry, fixed SL input (entry se $ peeche), Lots aur Legs alag inputs (Legs 2+ = aadhi legs 1 x SL par profit me band, baki breakeven par: win rate zyada, kul fayda kam), 9 inputs, DCA/hedge nahi
+- **M5 par aam din Gold 12, BTC 14 trades (filter se pehle 26 aur 40). Lambe test me PF, trail ke bina: Gold M15 1.29 / 1.61, BTC M15 1.29 / 1.49, Gold M5 1.03 / 1.44, BTC M5 1.08 / 1.24 (purane / naye saal). Sirf demo par shuru karein.**
+- Presets: `Presets/SmartSwingTrend/` (Gold M5 281429, M15 281428; BTC M5 281439, M15 281438)
+- TradingView indicator: `../TradingView/SmartSwingTrend.pine` (chart par sirf BUY / SELL / EXIT, upar right me bias, entry, SL, TP1-3 ka panel; ek time par ek trade)
+- Guide: `Guides/SmartSwingTrendEA_Guide.md`, book: `Guides/SmartSwingTrend_Book_Hinglish.pdf`
+
+---
+
+# PureSwingEA v1.05 (`Experts/PureSwingEA.mq5`) – D1/H4 bias, M15 entry, pure price action
+- D1 aur H4 ka aakhri BOS ek taraf ho aur D1 HH-HL (ya LH-LL) banaye: sirf usi taraf trade. Warna sideways = nayi trade nahi
+- 8 setup: liquidity sweep + BOS + FVG (naya), OTE + FVG, flag break, H4 / D1 breakout retest, trendline + support, Asia sweep, CRT H4, CRT D1. Entry signal ke baad pullback par
+- Ek time par ek trade, usme 4 (max 8) tak entry: loss me DCA, breakeven ke baad pyramid. Lot kabhi nahi badhta
+- Ek common SL, breakeven, H1 HL / LH ke peeche trail, max drawdown %. 8 inputs, 0 = automatic
+- Chart par dashboard box: haal, bias, khuli trade, profit, drawdown, EA kiska intezaar kar rahi hai
+- **Test (TradingView, 2018-2026, purane / naye saal): Gold PF 1.30 / 1.32, BTC 1.54 / 1.54, win rate 23-35%, hafte me lagbhag 1 trade. Gold ki SELL trades loss me rahi (0.56 / 0.75). Swap nahi gina. Pehle demo.**
+- Magic 281500, presets: `Presets/PureSwing/`
+- Guide: `Guides/PureSwingEA_Guide.md`, book: `Guides/PureSwing_Book_Hinglish.pdf`
+
+---
+
+# TrendCatcherEA v1.01 (`Experts/TrendCatcherEA.mq5`) – 4H trend, 4 setup, DCA + pullback
+- Momentum, Keltner, Supertrend, Donchian 150: har setup ki apni BUY aur SELL trade, naya setup turant trade leta hai (purani trade loss me ho tab bhi), spread ki shart nahi
+- Ek trade me 4 entry (input 1-10): DCA (step + increment) ya EMA20 pullback. High probability setup par lot x X
+- **Entry par SL / TP nahi.** Exit: breakeven, trailing (sirf profit me), 4H trend palatne par band (loss me bhi), Max drawdown %
+- Sirf apne chart ke symbol aur apne magic (283000-283079) ki trades; hedging account zaroori; dashboard; 10 inputs, 0 = automatic
+- **Test (TradingView virtual, purane / naye saal): Gold PF 1.16 / 1.45, BTC 2.35 / 1.51. Gold SELL loss me. Girawat badi: 0.01 lot gold par lagbhag $18,000, BTC par $7,700 (default setting). Pehle demo.**
+- Presets: `Presets/TrendCatcher/`, guide: `Guides/TrendCatcherEA_Guide.md`, book: `Guides/TrendCatcher_Book_Hinglish.pdf`

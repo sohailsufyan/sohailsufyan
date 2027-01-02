@@ -1,15 +1,27 @@
-; V.1.1 Dual Quant (DualQuant_V1_1.mq5) - XAUUSD - FINAL Moderate: the 13 main inputs only, everything else is built in
-; Load on a XAUUSD chart. Base lot 10, FAST fixed lot 10 (max 20 FAST trades open, locked ones not counted; FAST Max DD 15%), high probability fixed lot 5 (+ up to 5 extra legs); new trades never stop (hedged/locked baskets are parked) - watch manually
+; V.1.1 Dual Quant (DualQuant_V1_1.mq5) - XAUUSD - FINAL Moderate: the 23 main inputs only, everything else is built in
+; Load on a XAUUSD chart, demo first. All lots 0.01 and Lot Increment 0.01. For bigger lots raise all five lot values together. At Max DD % no engine opens new trades
+; Fixed SL / TP / Breakeven / Trail Start are price distances, 0 = off (works as before). No value was proven better in the long test: gold SL 15 / TP 30 raised the drawdown
+; InpFastMode 0 = FAST off, 1 = FAST without re-entry, 2 = FAST with re-entry. InpRiskPct 0 = the fixed lots, above 0 = lot from risk %. Max Total Risk and Daily Loss are % of the account, 0 = off
 InpTradeMode=0
-InpScalpBaseLot=10.0
-InpSwingBaseLot=10.0
-InpFastLot=10.0
+InpScalpBaseLot=0.01
+InpSwingBaseLot=0.01
+InpFastLot=0.01
 InpFastMaxDDPct=15.0
 InpProfitRetracePct=32.0
+InpFixedSL=0.0
+InpFixedTP=0.0
+InpBreakeven=0.0
+InpTrailStart=0.0
+InpUseDCA=true
+InpUseHedge=true
 InpMartiMaxMult=1.8
 InpDcaStepUsd=5.0
-InpLotIncrement=0.1
+InpLotIncrement=0.01
 InpFreezeTriggerLegs=4
 InpMaxDDPct=25.0
-InpHighProbLot=5.0
+InpMaxDailyDDPct=4.0
+InpMaxTotalRiskPct=6.0
+InpRiskPct=0.0
+InpFastMode=0
+InpHighProbLot=0.01
 InpHighProbLegs=5

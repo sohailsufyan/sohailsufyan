@@ -149,6 +149,21 @@
 //|           of a longer line (ACC DD LOCK, Status, Room, macro) was |
 //|           cut; it is drawn in a second label now. Another symbol  |
 //|           on the same chart starts with its own learning counts.  |
+//|   v18.55: Max DD % now stops EVERY engine: no new scalp / swing    |
+//|           trade, signal add, HP leg, pyramid, hand-over or DCA     |
+//|           while the account loss is at Max DD % (before, only FAST  |
+//|           stopped). Open baskets keep hedge, lock, unwind, trail.   |
+//|           Martingale input now also limits Lot Increment: a DCA leg |
+//|           is never above base lot x this. HP lot default 5 -> 0.01. |
+//|   v18.56: New options, all off = as before: Fixed SL, Fixed TP,    |
+//|           Breakeven, Trail start (price distance), DCA on / off,   |
+//|           Hedge on / off. With a Fixed SL every trade has its own  |
+//|           broker SL and the 1:1 lock is not used.                  |
+//|   v18.57: Risk maths, all off = as before: lot from risk %, limit  |
+//|           for the loss all open trades can still make (with the    |
+//|           1-in-1000 M5 jolt from extreme value theory), daily loss |
+//|           limit, chance of a big drawdown (Monte Carlo on the      |
+//|           account's own hourly results). FAST: off / no re-entry   |
 //|   1. Partial Liquidation / Hedge Harvesting (DD Chipping)        |
 //|   2. Exact Math-Based Hedge Sizing (No Blind Martingale)         |
 //|   3. Anti-Whipsaw Structure Hedge + Choppy Zone Auto-Expansion   |
@@ -166,7 +181,7 @@
 //+------------------------------------------------------------------+
 #property copyright "AI Quant Team"
 #property link      "https://www.mql5.com"
-#property version   "1.10"
+#property version   "1.13"
 #property description "V.1.1 Dual Quant (scalp + swing) - XAUUSD / BTCUSD"
 
 #include <Trade\Trade.mqh>
@@ -186,11 +201,19 @@ enum ENUM_TRADE_MODE
    TM_SWING_ONLY = 2  // Swing only
 };
 
+enum ENUM_FAST_MODE
+{
+   FM_OFF        = 0, // OFF
+   FM_NO_REENTRY = 1, // ON, without re-entry trades
+   FM_ALL        = 2  // ON, with re-entry trades
+};
+
 enum ENUM_RECOVERY_MODE
 {
    REC_HYBRID_DCA_HEDGE = 0,
    REC_HEDGE_ONLY       = 1,
-   REC_DCA_ONLY         = 2
+   REC_DCA_ONLY         = 2,
+   REC_OFF              = 3  // v18.56: no DCA and no hedge
 };
 
 //--- Structs ---
@@ -262,6 +285,9 @@ const ulong              InpMagicSwing           = 182002; // Magic Number: Swin
 input double             InpScalpBaseLot         = 0.01  ; // Scalp Base Lot (0 = Auto Risk)
 input double             InpSwingBaseLot         = 0.01  ; // Swing Base Lot (0 = Auto Risk)
 input double             InpFastLot              = 0.01  ; // FAST Scalp Lot: fixed lot of every FAST trade (0 = same as Scalp Base Lot)
+input ENUM_FAST_MODE     InpFastMode             = FM_ALL; // FAST Scalper: OFF / ON without re-entry / ON with re-entry
+input double             InpRiskPct              = 0.0   ; // Risk % per basket: lot is worked out so that a full losing basket costs this % (0 = the fixed lots above)
+input double             InpMaxTotalRiskPct      = 0.0   ; // Max Total Risk %: no new trade when all open trades together could still lose this % (0 = off)
 const double             InpAutoRiskPct          = 0.50  ; // Auto Lot Risk % (when BaseLot = 0)
 const double             InpMaxSingleLot         = 0.0   ; // FIXED (hidden): Hard Max Lot Per Order (0 = no EA cap: broker max per order, bigger lots split)
 const double             InpMaxBasketLots        = 0.0   ; // FIXED (hidden): Gross-lot cap per engine basket (0 = unlimited)
@@ -280,23 +306,29 @@ const bool               InpTagAutoOff           = true  ; // FIXED (hidden): Sw
 const int                InpTagOffMinTrades      = 30    ; // FIXED (hidden): Weak setup: min trades before judging
 const double             InpTagOffWinPct         = 35.0  ; // FIXED (hidden): Weak setup: win rate % below this = off
 
-const ENUM_RECOVERY_MODE InpRecMode              = REC_HYBRID_DCA_HEDGE; // Recovery Mode
+// v18.56 exits and recovery switches. Distances are price moves from each trade's own entry (gold 15 = $15 move).
+input double             InpFixedSL              = 0.0   ; // Fixed SL: price distance from entry, on every trade (0 = off; on = no 1:1 lock)
+input double             InpFixedTP              = 0.0   ; // Fixed TP: price distance from entry, on every trade (0 = off)
+input double             InpBreakeven            = 0.0   ; // Breakeven: SL moves to entry after this price move in profit (0 = off)
+input double             InpTrailStart           = 0.0   ; // Trail Start: price move in profit that starts the trail (0 = auto ATR, -1 = trail off, needs Fixed TP)
+input bool               InpUseDCA               = true  ; // DCA ON / OFF
+input bool               InpUseHedge             = true  ; // Hedge ON / OFF (OFF without a Fixed SL: the 1:1 lock stays as protection)
 const int                InpScalpStepPts         = 220   ; // Scalp MIN Recovery Step (Points); real step = 0.8 x ATR(M15)
 const int                InpSwingStepPts         = 450   ; // Swing MIN Recovery Step (Points); real step = 1.6 x ATR(M15)
 const double             InpDcaMultiplier        = 1.25  ; // DCA Multiplier (used when Smart Martingale is OFF)
 const bool               InpUseSmartMarti        = true  ; // Smart Martingale: DCA lot multiplier from setup strength
 const double             InpMartiMinMult         = 1.10  ; // Smart Martingale: multiplier on a weak setup
-input double             InpMartiMaxMult         = 1.80  ; // Smart Martingale: multiplier on a strong setup
+input double             InpMartiMaxMult         = 1.80  ; // Martingale limit: max DCA leg = base lot x this (Lot Increment 0: multiplier on a strong setup)
 input double             InpDcaStepUsd           = 0.0   ; // DCA Step ($): price move to the next DCA leg (e.g. BTC 200, Gold 5; 0 = auto ATR)
-input double             InpLotIncrement         = 0.0   ; // Lot Increment: lots added per DCA leg, 1st DCA = base lot (0 = auto multiplier)
+input double             InpLotIncrement         = 0.0   ; // Lot Increment: lots added per DCA leg, 1st DCA = base lot, up to the martingale limit (0 = auto multiplier)
 const int                InpMartiSlowAfterLegs   = 4     ; // Smart Martingale: halve the extra size from this leg on
 const double             InpMartiMaxLegX         = 0.0   ; // FIXED (hidden): Smart Martingale: max one DCA leg = base lot x this (0 = no cap)
 const int                InpMaxDcaCount          = 0     ; // Max legs per basket (0 = unlimited)
 const bool               InpUseFreezeLock        = true  ; // Emergency 1:1 Freeze Lock + Unwind
 input int                InpFreezeTriggerLegs    = 4     ; // Trigger 1:1 Freeze at N Open Legs
-input double             InpMaxDDPct             = 25.0  ; // Max DD %: account loss at this % of balance -> a losing basket locks 1:1, no more DCA (0 = off)
+input double             InpMaxDDPct             = 25.0  ; // Max DD %: account loss at this % of balance -> no new trades or DCA, a losing basket locks 1:1 (0 = off)
 
-const double             InpMaxDailyDDPct        = 0.0   ; // FIXED (hidden): Daily drawdown halt % (0 = off)
+input double             InpMaxDailyDDPct        = 0.0   ; // Daily Loss %: day's loss reaches this % -> no new trade until the next server day (0 = off)
 const double             InpMaxPeakDDPct         = 0.0   ; // FIXED (hidden): Peak-equity drawdown halt % (0 = off)
 const double             InpThrottleDDPct        = 4.0   ; // FIXED (hidden): Drawdown % to Trigger Auto-Throttle
 const bool               InpPeakDDResetDaily     = true  ; // FIXED (hidden): Reset peak equity at each new server day
@@ -477,7 +509,7 @@ const int    InpNewsContWinMin    = 90;    // NEWS_CONT window after the release
 const double InpNewsSpikeAtr      = 1.5;   // News spike: first 15 min move >= this x ATR(M15)
 
 const int    InpHighProbMinSetups  = 3;    // High probability = this many setups agree on one direction
-input double InpHighProbLot        = 5.0;  // High probability: fixed lot of an HP trade (0 = HP off)
+input double InpHighProbLot        = 0.01; // High probability: fixed lot of an HP trade (0 = HP off)
 input int    InpHighProbLegs       = 5;    // High probability: extra legs added while the trade runs in profit (0 = off)
 const double HP_ADD_LOT_FRAC       = 0.50; // v18.45: each extra leg = half the high-probability lot
 const double HP_ADD_STEP_ATR       = 0.50; // next leg only after a fresh 0.5 ATR extension (scalp ATR M5, swing ATR M15)
@@ -1002,6 +1034,18 @@ datetime gPplDcaHold[2];                          // no DCA until this time afte
 datetime gNotifyLastT = 0;
 
 //--- Forward Declarations ---
+double RiskLot();                                 // v18.57 risk maths
+double RiskNowPct();
+bool   RiskCapFull();
+double RiskBaseLot();
+void   RnSimulate();
+bool   LockAllowed(ulong magic);
+double StSL(int dir, double px = 0.0);            // v18.56 fixed SL / TP price of a new order
+double StTP(int dir, double px = 0.0);
+bool   StFlat(BasketState &st);
+bool   StopsOn();
+bool   StTotal(const BasketState &st, double &tot);
+double FstBookedOf(ulong magic, datetime from, bool &ok);
 void   CloseBasketSafe(BasketState &st, string reason);
 void   EqgRecord(double netPL, bool wasLocked);   // v18.43
 int    SesStrength();
@@ -1180,12 +1224,14 @@ double SendSplitMarket(int dir, double lot, string cmt)
    double stepLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
    if(stepLot <= 0.0) stepLot = 0.01;
    double done = 0.0;
+   // v18.56: a hedge leg without a Fixed SL gets no TP either (the hedge logic closes it)
+   bool plain = (StringFind(cmt, "_HDG_") < 0 || InpFixedSL > 0.0);
    for(int part = 0; part < 50 && lot - done >= stepLot * 0.5; part++)
    {
       double chunk = NormalizeLot(MathMin(lot - done, maxOrd), true);
       if(chunk <= 0.0) break;
-      bool sent = (dir > 0) ? trade.Buy(chunk, _Symbol, 0.0, 0.0, 0.0, cmt)
-                            : trade.Sell(chunk, _Symbol, 0.0, 0.0, 0.0, cmt);
+      bool sent = (dir > 0) ? trade.Buy(chunk, _Symbol, 0.0, plain ? StSL(1) : 0.0, plain ? StTP(1) : 0.0, cmt)
+                            : trade.Sell(chunk, _Symbol, 0.0, plain ? StSL(-1) : 0.0, plain ? StTP(-1) : 0.0, cmt);
       if(!(sent && TradeRetcodeSuccessful())) break;
       done += chunk;
    }
@@ -1206,6 +1252,7 @@ double FloorLotToStep(double rawLot)
 
 double CalcBaseLot(bool isScalp)
 {
+   if(InpRiskPct > 0.0) return RiskLot(); // v18.57
    double fixed = isScalp ? InpScalpBaseLot : InpSwingBaseLot;
    if(fixed > 0.0)
    {
@@ -1683,6 +1730,15 @@ double AccDDPct()
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
    double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
    return (bal > 0.0 && eq < bal) ? ((bal - eq) / bal * 100.0) : 0.0;
+}
+
+// v18.55: account loss at Max DD % -> no new risk in any engine (hedges, locks and exits go on)
+bool AccDDStop() { return (InpMaxDDPct > 0.0 && AccDDPct() >= InpMaxDDPct); }
+bool MaxDDStop() { return (AccDDStop() || RiskCapFull()); }
+string StopTxt() // v18.57 which limit stops new trades
+{
+   if(AccDDStop()) return "DD " + DoubleToString(AccDDPct(), 0) + "% >= MAX " + DoubleToString(InpMaxDDPct, 0) + "%";
+   return "TOTAL RISK " + DoubleToString(RiskNowPct(), 1) + "% / MAX " + DoubleToString(InpMaxTotalRiskPct, 1) + "%";
 }
 
 double GetEAOpenLots()
@@ -3395,6 +3451,8 @@ void CloseBasketSafe(BasketState &st, string reason)
    }
 
    double realizedPL = pendingPL;
+   double stTot = 0.0;
+   if(StopsOn() && StTotal(st, stTot)) realizedPL = stTot - (st.isScalp ? gScPartBooked : gSwPartBooked); // v18.56: legs the SL / TP closed earlier count too
    gLastCloseRealized = realizedPL; // v18.43: real booked $ (profit pays loser uses it, no estimate)
    // v18.45: part of every profitable close pays the losers of parked baskets
    if(realizedPL > 0.0 && StringFind(reason, "MANUAL") < 0 && StringFind(reason, "PAYS") < 0 && SlotParkedCount() > (fstBasket ? 1 : 0)) // v18.51: a FAST basket is itself in a slot
@@ -4554,6 +4612,7 @@ void TryOpenCompanionSwing(int dir, string tag)
    if(!SwingOn() || !InpScalpPlusSwingDual || gTradingPaused || gDayProfitLocked || !IsTradeExecutionAllowed()) return;
    if(MxBlocksEntry(dir) || FriEntryBlock()) return; // v18.28 / v18.30, v18.44
    if(!BiasAllows(dir) || !H1H4Ok(dir) || !SideAllowed(dir)) return; // v18.43
+   if(MaxDDStop()) return; // v18.55
    BasketInfo sw;
    GetBasketInfo(gSwing.magic, sw);
    if(sw.totalCount > 0) return;
@@ -4596,7 +4655,7 @@ bool TryPromoHandover(BasketState &st, const BasketInfo &b)
    double lots = (dir > 0) ? b.buyLots : b.sellLots;
    bool promoHp = gScHp; // v18.45: an HP scalp handed to swing keeps the HP exit
    bool promoRcv = gScRcv || gScWasLock; // v18.46: and its recovery history (HP record)
-   if(!SideAllowed(dir) || MxBlocksEntry(dir)) return false;
+   if(!SideAllowed(dir) || MxBlocksEntry(dir) || MaxDDStop()) return false; // v18.55 Max DD
    if(b.netPL < 2.0 * SlipCushionUsd(lots)) return false; // v18.47: market based (was a $ minimum too)
    BasketInfo sw;
    GetBasketInfo(gSwing.magic, sw);
@@ -4708,6 +4767,7 @@ double HpProb(bool sc)
 double HpLot()
 {
    if(InpHighProbLot <= 0.0) return 0.0;
+   if(InpRiskPct > 0.0) return RiskLot(); // v18.57
    return FloorLotToStep(InpHighProbLot);
 }
 bool HpOn() { return (HpLot() > 0.0); }
@@ -4801,7 +4861,7 @@ void HpPbRun(BasketState &st)
    bool hit  = (gPbDir[i] > 0) ? (ask <= gPbPx[i]) : (bid >= gPbPx[i]);
    bool late = (TimeCurrent() >= gPbExp[i]);
    if(!hit && !late) return;
-   if((TimeCurrent() - gLastOrderFailTime) < 10 || gTradingPaused || !IsTradeExecutionAllowed()) return;
+   if((TimeCurrent() - gLastOrderFailTime) < 10 || gTradingPaused || !IsTradeExecutionAllowed() || MaxDDStop()) return; // v18.55 Max DD
    double lot = gPbLot[i];
    ENUM_ORDER_TYPE t = (gPbDir[i] > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    if(!HasEnoughMargin(t, MathMin(lot, MaxOrdLot())) || !CanAddExposure(st.magic, lot)) { NoteBlock("HP REST LEG: MARGIN"); HpPbClear(i); return; }
@@ -4965,6 +5025,12 @@ void HpPriceTrail(BasketState &st, const BasketInfo &b)
       }
    }
 
+   if(InpTrailStart > 0.0) // v18.56: no trail before this price move
+   {
+      double avg = (dir > 0) ? b.avgBuyPrice : b.avgSellPrice;
+      if((best - avg) * dir < InpTrailStart) { st.statusText = "HP: TRAIL START AT " + DoubleToString(avg + dir * InpTrailStart, _Digits); return; }
+   }
+
    // tight only after a high-probability signal the other way (after the newest leg; stays tight)
    datetime oppT = (dir > 0) ? gHpSigTimeS : gHpSigTimeB;
    bool flip = (oppT > 0 && t0 > 0 && oppT >= t0);
@@ -4982,12 +5048,492 @@ void HpPriceTrail(BasketState &st, const BasketInfo &b)
                    (flip ? " OPP HP" : (riding ? " TREND" : ""));
 }
 
+//+------------------------------------------------------------------+
+//| v18.56 FIXED SL / TP, BREAKEVEN, DCA AND HEDGE SWITCHES           |
+//| Every trade has its own SL / TP on the broker's server, measured  |
+//| from its own entry. With a Fixed SL there is no 1:1 lock. Without |
+//| one, a hedged, locked or unwound basket carries no SL / TP: one   |
+//| closed leg would open the hedge again.                            |
+//+------------------------------------------------------------------+
+datetime gStT0    = 0;            // first tick after the start: older trades may be past their SL already
+datetime gStFailT = 0;            // last refused SL / TP change
+datetime gStOpenT[2][SLOT_MAX];   // open time of the basket in each slot, for its result after a broker close
+
+bool HedgeOn() { return (InpUseHedge && gIsHedgingAccount); }
+bool StopsOn() { return (InpFixedSL > 0.0 || InpFixedTP > 0.0 || InpBreakeven > 0.0); }
+
+ENUM_RECOVERY_MODE RecMode()
+{
+   if(InpUseDCA) return HedgeOn() ? REC_HYBRID_DCA_HEDGE : REC_DCA_ONLY;
+   return HedgeOn() ? REC_HEDGE_ONLY : REC_OFF;
+}
+
+// smallest SL / TP distance the broker takes now
+double StMinDist()
+{
+   double sp = SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   return (double)(SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) + 1) * _Point + MathMax(0.0, sp);
+}
+
+double StPx(double px)
+{
+   double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(ts > 0.0) px = MathRound(px / ts) * ts;
+   return NormalizeDouble(px, _Digits);
+}
+
+double StSL(int dir, double px)
+{
+   if(InpFixedSL <= 0.0) return 0.0;
+   if(px <= 0.0) px = SymbolInfoDouble(_Symbol, (dir > 0) ? SYMBOL_ASK : SYMBOL_BID);
+   return StPx(px - dir * MathMax(InpFixedSL, StMinDist()));
+}
+
+double StTP(int dir, double px)
+{
+   if(InpFixedTP <= 0.0) return 0.0;
+   if(px <= 0.0) px = SymbolInfoDouble(_Symbol, (dir > 0) ? SYMBOL_ASK : SYMBOL_BID);
+   return StPx(px + dir * MathMax(InpFixedTP, StMinDist()));
+}
+
+// a trade from before this start that has no SL and is already past it (the SL was switched on with trades
+// open): its basket keeps the lock system instead of closing in loss at once
+bool StLegacy(ulong magic)
+{
+   if(InpFixedSL <= 0.0 || gStT0 <= 0) return false;
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != magic) continue;
+      if(PositionGetDouble(POSITION_SL) > 0.0 || (datetime)PositionGetInteger(POSITION_TIME) >= gStT0) continue;
+      double op = PositionGetDouble(POSITION_PRICE_OPEN);
+      bool   by = ((int)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      if(by ? (bid <= op - InpFixedSL) : (ask >= op + InpFixedSL)) return true;
+   }
+   return false;
+}
+
+bool LockAllowed(ulong magic)
+{
+   return (InpUseFreezeLock && gIsHedgingAccount && (InpFixedSL <= 0.0 || StLegacy(magic)));
+}
+
+// baskets the hedge / lock system closes: no SL / TP on their trades
+bool StNoStops(const BasketState &st, const BasketInfo &b)
+{
+   if(IsBasketFreezeLocked(st) || GetBasketRelockPrice(st) > 0.0 || StLegacy(st.magic)) return true;
+   return (InpFixedSL <= 0.0 && b.buyLots > 0.0 && b.sellLots > 0.0);
+}
+
+// trail off: trades leave only at the SL, breakeven or TP
+bool TrailOff(const BasketState &st, const BasketInfo &b)
+{
+   return (InpTrailStart < 0.0 && InpFixedTP > 0.0 && !StNoStops(st, b));
+}
+
+// every tick per basket: missing SL / TP, breakeven. true = a trade was closed here
+bool StopsRun(BasketState &st, const BasketInfo &b)
+{
+   if(!StopsOn()) return false;
+   if(gStT0 == 0) gStT0 = TimeCurrent();
+   bool sc = false;
+   int  k  = MagicSlot(st.magic, sc);
+   if(k >= 0 && b.firstOpenTime > 0) gStOpenT[sc ? 0 : 1][k] = b.firstOpenTime;
+   if(TimeCurrent() - gStFailT < 5 || !IsTerminalTradeAllowed()) return false;
+
+   bool   none = StNoStops(st, b);
+   // the first seconds after a start (changed inputs) and on netting the levels follow the inputs exactly
+   bool   sync = (TimeCurrent() - gStT0 < 10 || !gIsHedgingAccount);
+   double bid  = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double minD = StMinDist() - (ask - bid);
+   if(bid <= 0.0 || ask <= 0.0) return false;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != st.magic) continue;
+      int    d   = ((int)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? 1 : -1;
+      double op  = PositionGetDouble(POSITION_PRICE_OPEN);
+      double sl0 = PositionGetDouble(POSITION_SL), tp0 = PositionGetDouble(POSITION_TP);
+      double cur = (d > 0) ? bid : ask;
+      double sl  = sl0, tp = tp0;
+      if(none) { sl = 0.0; tp = 0.0; }
+      else
+      {
+         bool beSet = (sl0 > 0.0 && (sl0 - op) * d >= 0.0); // already at breakeven: never back
+         if(!beSet && (sl0 <= 0.0 || sync)) sl = (InpFixedSL > 0.0) ? StPx(op - d * MathMax(InpFixedSL, StMinDist())) : 0.0;
+         if(tp0 <= 0.0 || sync)             tp = (InpFixedTP > 0.0) ? StPx(op + d * MathMax(InpFixedTP, StMinDist())) : 0.0;
+         if(InpBreakeven > 0.0 && !beSet && (cur - op) * d >= InpBreakeven)
+         {
+            double be = StPx(op + d * MathMin(ask - bid, InpBreakeven * 0.5)); // one spread in profit
+            if((cur - be) * d >= minD) sl = be;
+         }
+         // the level is already passed and the broker has no order for it: close now
+         if((sl > 0.0 && sl0 <= 0.0 && (cur - sl) * d <= 0.0) || (tp > 0.0 && tp0 <= 0.0 && (cur - tp) * d >= 0.0))
+         {
+            trade.SetExpertMagicNumber(st.magic);
+            SetAutoFilling(_Symbol);
+            bool cl = trade.PositionClose(tk) && TradeRetcodeSuccessful();
+            if(!cl) gStFailT = TimeCurrent();
+            gBasketCacheValid = false;
+            RefreshBasketCache();
+            return true;
+         }
+         // too close to the price for the broker: keep that level for now
+         if(sl > 0.0 && sl != sl0 && (cur - sl) * d < minD) sl = sl0;
+         if(tp > 0.0 && tp != tp0 && (tp - cur) * d < minD) tp = tp0;
+      }
+      if(MathAbs(sl - sl0) < _Point * 0.5 && MathAbs(tp - tp0) < _Point * 0.5) continue;
+      if(!trade.PositionModify(tk, sl, tp) || !TradeRetcodeSuccessful())
+      {
+         gStFailT = TimeCurrent();
+         Print("SL / TP change refused, ticket ", IntegerToString((long)tk), " retcode ", IntegerToString((long)trade.ResultRetcode()));
+         return false;
+      }
+   }
+   return false;
+}
+
+// result of the whole basket from the deal history, legs closed by the broker included
+bool StTotal(const BasketState &st, double &tot)
+{
+   bool sc = false, ok = false;
+   int  k  = MagicSlot(st.magic, sc);
+   datetime from = (k >= 0) ? gStOpenT[sc ? 0 : 1][k] : 0;
+   if(from <= 0) from = st.lastEntryTime;
+   tot = FstBookedOf(st.magic, from, ok);
+   return ok;
+}
+
+// the broker closed the last trade of a basket (SL / TP): book the result like any other close, so learning,
+// equity guard, journal and FAST statistics count it
+bool StFlat(BasketState &st)
+{
+   if(!StopsOn() || st.entryTag == "" || st.entryTag == "NONE") return false;
+   double tot = 0.0;
+   if(!StTotal(st, tot)) return false;
+   double pend = tot - (st.isScalp ? gScPartBooked : gSwPartBooked);
+   if(MathAbs(pend) < 0.00001) pend = 0.00001;
+   if(st.isScalp) gPendingClosePLScalp = pend; else gPendingClosePLSwing = pend;
+   CloseBasketSafe(st, (tot > 0.0) ? "TP / BREAKEVEN HIT" : "STOP LOSS HIT");
+   bool sc = false;
+   int  k  = MagicSlot(st.magic, sc);
+   if(k >= 0) gStOpenT[sc ? 0 : 1][k] = 0;
+   return true;
+}
+
+//+------------------------------------------------------------------+
+//| v18.57 RISK MATHS                                                 |
+//| Jolt: size of the 1-in-1000 M5 move (generalized Pareto tail of   |
+//| the last M5 candles). Total risk: what the open trades can still  |
+//| lose. Big drawdown chance: Monte Carlo on the account's own       |
+//| hourly results. None of this makes a losing setup profitable.     |
+//+------------------------------------------------------------------+
+#define RN_HOURS 720   // hours kept
+#define RN_MIN   120   // hours needed before the chance is shown
+#define RN_BLOCK 12    // hours drawn together, so that losing streaks stay together
+#define RN_PATHS 1000
+#define RN_LEN   504   // about one month of trading hours
+double   gJolt = 0.0;
+datetime gJoltT = 0;
+double   gRnR[RN_HOURS];            // equity change of each hour, as a fraction
+int      gRnN = 0, gRnHead = 0;
+double   gRnEq = 0.0;               // equity at the last full hour
+datetime gRnT = 0;                  // that hour
+datetime gRnSnap = 0;               // the exact time of that equity, deposits after it are taken out
+double   gRnProb = -1.0;            // chance (0-1), -1 = not enough hours
+double   gRiskNow = 0.0;            // % the open trades can still lose
+datetime gRiskT = 0;
+int      gRiskCnt = -1;
+
+double JoltPx()
+{
+   datetime h = iTime(_Symbol, PERIOD_H1, 0);
+   if(gJolt > 0.0 && h == gJoltT) return gJolt;
+   int n = MathMin(2000, iBars(_Symbol, PERIOD_M5) - 2);
+   double fb = 3.0 * CalcFastAtr(PERIOD_M15, 14); // too few candles
+   if(n < 400) return MathMax(gJolt, fb);
+   double z[];
+   ArrayResize(z, n);
+   for(int i = 0; i < n; i++)
+   {
+      double o = iOpen(_Symbol, PERIOD_M5, i + 1);
+      z[i] = MathMax(iHigh(_Symbol, PERIOD_M5, i + 1) - o, o - iLow(_Symbol, PERIOD_M5, i + 1));
+   }
+   ArraySort(z);
+   int    k  = n / 20;                 // the largest 5 %
+   double u  = z[n - k - 1];
+   double a0 = 0.0, a1 = 0.0;          // probability weighted moments
+   for(int i = 0; i < k; i++)
+   {
+      double ex = z[n - k + i] - u;
+      a0 += ex;
+      a1 += ex * (1.0 - ((double)i + 0.65) / (double)k);
+   }
+   a0 /= (double)k;
+   a1 /= (double)k;
+   double q = u + 3.9 * a0;            // exponential tail
+   if(a0 - 2.0 * a1 > 0.0)
+   {
+      double xi = 2.0 - a0 / (a0 - 2.0 * a1);
+      if(xi > 0.02)
+      {
+         xi = MathMin(0.5, xi);
+         double sg = a0 * (1.0 - xi);
+         q = u + sg / xi * (MathPow(50.0, xi) - 1.0); // 5 % -> 0.1 %
+      }
+   }
+   gJolt  = q;
+   gJoltT = h;
+   return gJolt;
+}
+
+// $ a full losing basket costs per 1.00 base lot: all legs at the SL, or all legs up to the 1:1 lock
+double BasketPlanUsd()
+{
+   int    legs = (RecMode() == REC_OFF) ? 1 : MathMax(1, InpFreezeTriggerLegs);
+   double mm   = InpUseDCA ? MathMax(1.0, InpMartiMaxMult) : 1.0;
+   double dist = 0.0;
+   if(InpFixedSL > 0.0) dist = InpFixedSL * (1.0 + (legs - 1) * mm);
+   else
+   {
+      double stp = MathMax(GetRecoveryStepDist(true), GetRecoveryStepDist(false));
+      double all = NormalLockDist(stp), d = 0.0;
+      dist = all;
+      if(legs > 1)
+         for(int k = 1; k < InpFreezeTriggerLegs; k++)
+         {
+            d += stp * (1.0 + STEP_GROW_LIN * (k - 1) + STEP_GROW_QUAD * (k - 1) * (k - 2));
+            dist += mm * MathMax(0.0, all - d);
+         }
+   }
+   return dist * MoneyPerPriceUnit(1.0);
+}
+
+// less lot while the account is down or while a big drawdown is likely
+double RiskScale()
+{
+   double lim = (InpMaxDDPct > 0.0) ? InpMaxDDPct : 25.0;
+   double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
+   double day = (gDayStartEquity > 0.0) ? (gDayStartEquity - eq) / gDayStartEquity * 100.0 : 0.0;
+   double m   = MathMax(0.25, 1.0 - MathMax(AccDDPct(), day) / lim);
+   if(gRnProb > 0.30)      m *= 0.25;
+   else if(gRnProb > 0.10) m *= 0.50;
+   return m;
+}
+
+double RiskLot()
+{
+   double per = BasketPlanUsd();
+   double bal = MathMin(AccountInfoDouble(ACCOUNT_BALANCE), AccountInfoDouble(ACCOUNT_EQUITY));
+   if(per <= 0.0 || bal <= 0.0) return 0.0;
+   double raw = bal * InpRiskPct / 100.0 * RiskScale() / per;
+   double mn  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   static bool told = false;
+   if(raw < mn && !told)
+   {
+      told = true;
+      Print("RISK LOT: ", DoubleToString(InpRiskPct, 2), "% needs less than the smallest lot. The smallest lot is used; a full basket can cost $", DoubleToString(per * mn, 2));
+   }
+   return NormalizeLot(raw, false);
+}
+
+// % of the balance the open trades of this EA on this symbol can still lose from here
+double RiskNowPct()
+{
+   datetime now = TimeCurrent();
+   int cnt = PositionsTotal();
+   if(now == gRiskT && cnt == gRiskCnt) return gRiskNow;
+   gRiskT = now;
+   gRiskCnt = cnt;
+   double jolt = JoltPx(), plan = BasketPlanUsd();
+   double side[2];
+   side[0] = 0.0; side[1] = 0.0;
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   ulong  mg[];
+   double nb[], ns[];
+   int    m = 0;
+   for(int i = 0; i < cnt; i++)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      ulong mgc = (ulong)PositionGetInteger(POSITION_MAGIC);
+      bool  sc  = false;
+      if(MagicSlot(mgc, sc) < 0) continue;
+      bool   by  = ((int)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      double vol = PositionGetDouble(POSITION_VOLUME), sl = PositionGetDouble(POSITION_SL);
+      if(sl > 0.0)
+      {
+         // a jolt can jump over the SL
+         double d = MathMax(jolt, by ? bid - sl : sl - ask);
+         side[by ? 0 : 1] += d * MoneyPerPriceUnit(vol);
+         continue;
+      }
+      int j = 0;
+      while(j < m && mg[j] != mgc) j++;
+      if(j == m)
+      {
+         m++;
+         ArrayResize(mg, m); ArrayResize(nb, m); ArrayResize(ns, m);
+         mg[j] = mgc; nb[j] = 0.0; ns[j] = 0.0;
+      }
+      if(by) nb[j] += vol; else ns[j] += vol;
+   }
+   for(int j = 0; j < m; j++) // no SL: only the unlocked part can lose more, the lock plan or a jolt
+   {
+      double net = nb[j] - ns[j];
+      if(MathAbs(net) < 1e-9) continue;
+      side[net > 0.0 ? 0 : 1] += MathMax(jolt * MoneyPerPriceUnit(MathAbs(net)), MathMin(plan * MathAbs(net), plan * RiskBaseLot()));
+   }
+   double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+   gRiskNow = (bal > 0.0) ? MathMax(side[0], side[1]) / bal * 100.0 : 0.0;
+   return gRiskNow;
+}
+
+double RiskBaseLot() // lot of the next trade
+{
+   double l = MathMax(CalcBaseLot(true), CalcBaseLot(false));
+   return (l > 0.0) ? l : SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+}
+
+bool RiskCapFull()
+{
+   if(InpMaxTotalRiskPct <= 0.0) return false;
+   double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+   if(bal <= 0.0) return true;
+   double next = MathMax(JoltPx(), InpFixedSL) * MoneyPerPriceUnit(RiskBaseLot()) / bal * 100.0;
+   double now  = RiskNowPct();
+   return (now > 0.0 && now + next > InpMaxTotalRiskPct); // the first trade is always allowed
+}
+
+string RnFile() { return "DualQuant_hours_" + _Symbol + ".bin"; }
+
+double RnFlow(datetime from) // deposits and withdrawals since then
+{
+   if(!HistorySelect(from, TimeCurrent() + 86400)) return 0.0;
+   double sum = 0.0;
+   for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
+   {
+      ulong d = HistoryDealGetTicket(i);
+      if(d == 0) continue;
+      long ty = HistoryDealGetInteger(d, DEAL_TYPE);
+      if(ty != DEAL_TYPE_BALANCE && ty != DEAL_TYPE_CREDIT && ty != DEAL_TYPE_BONUS) continue;
+      if((datetime)HistoryDealGetInteger(d, DEAL_TIME) > from) sum += HistoryDealGetDouble(d, DEAL_PROFIT);
+   }
+   return sum;
+}
+
+void RnSave()
+{
+   if(MQLInfoInteger(MQL_TESTER)) return;
+   int h = FileOpen(RnFile(), FILE_WRITE | FILE_BIN);
+   if(h == INVALID_HANDLE) return;
+   FileWriteDouble(h, (double)AccountInfoInteger(ACCOUNT_LOGIN));
+   FileWriteDouble(h, (double)gRnT);
+   FileWriteDouble(h, (double)gRnSnap);
+   FileWriteDouble(h, gRnEq);
+   FileWriteDouble(h, (double)gRnN);
+   for(int i = 0; i < gRnN; i++) FileWriteDouble(h, gRnR[(gRnHead - gRnN + i + RN_HOURS) % RN_HOURS]);
+   FileClose(h);
+}
+
+void RnLoad()
+{
+   gRnN = 0; gRnHead = 0; gRnEq = 0.0; gRnT = 0; gRnSnap = 0; gRnProb = -1.0;
+   if(MQLInfoInteger(MQL_TESTER) || !FileIsExist(RnFile())) return;
+   int h = FileOpen(RnFile(), FILE_READ | FILE_BIN);
+   if(h == INVALID_HANDLE) return;
+   if(FileSize(h) >= 40 && FileReadDouble(h) == (double)AccountInfoInteger(ACCOUNT_LOGIN)) // another account: start again
+   {
+      datetime t = (datetime)(long)FileReadDouble(h);
+      datetime sn = (datetime)(long)FileReadDouble(h);
+      double   e = FileReadDouble(h);
+      int      n = (int)FileReadDouble(h);
+      if(n >= 0 && n <= RN_HOURS && e > 0.0 && t > 0 && t <= TimeCurrent() && FileSize(h) >= (ulong)(40 + 8 * n) && sn >= t && sn <= TimeCurrent())
+      {
+         for(int i = 0; i < n; i++)
+         {
+            double v = FileReadDouble(h);
+            gRnR[i] = MathIsValidNumber(v) ? MathMax(-0.95, MathMin(5.0, v)) : 0.0;
+         }
+         gRnN = n; gRnHead = n % RN_HOURS; gRnEq = e; gRnT = t; gRnSnap = sn;
+         RnSimulate();
+      }
+   }
+   FileClose(h);
+}
+
+// Monte Carlo: chance that the account falls Max DD % below its peak within about a month
+void RnSimulate()
+{
+   if(gRnN < RN_MIN) { gRnProb = -1.0; return; }
+   if(MQLInfoInteger(MQL_TESTER) && InpRiskPct <= 0.0) return; // saves tester time: only the risk lot uses it
+   double lim = ((InpMaxDDPct > 0.0) ? InpMaxDDPct : 25.0) / 100.0;
+   uint   s   = 2463534242;            // own generator: the same history gives the same answer
+   int    hit = 0;
+   for(int p = 0; p < RN_PATHS; p++)
+   {
+      double e = 1.0, pk = 1.0;
+      bool   bad = false;
+      for(int i = 0; i < RN_LEN && !bad; i += RN_BLOCK)
+      {
+         s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+         int a = (int)(s % (uint)(gRnN - RN_BLOCK + 1));
+         for(int k = 0; k < RN_BLOCK; k++)
+         {
+            e *= 1.0 + gRnR[(gRnHead - gRnN + a + k + RN_HOURS) % RN_HOURS];
+            if(e > pk) pk = e;
+            if(e <= pk * (1.0 - lim)) { bad = true; break; }
+         }
+      }
+      if(bad) hit++;
+   }
+   double old = gRnProb;
+   gRnProb = (double)hit / (double)RN_PATHS;
+   if(gRnProb > 0.30 && old <= 0.30)
+      EaNotify("RISK: " + DoubleToString(gRnProb * 100.0, 0) + "% chance of a " + DoubleToString(lim * 100.0, 0) + "% drawdown within a month at this pace. Use smaller lots.");
+}
+
+void RnUpdate() // once per new H1 candle
+{
+   datetime h = iTime(_Symbol, PERIOD_H1, 0);
+   if(h <= 0 || h == gRnT) return;
+   double eq = AccountInfoDouble(ACCOUNT_EQUITY);
+   if(eq <= 0.0) return;
+   if(gRnEq > 0.0 && gRnT > 0 && h > gRnT)
+   {
+      double base = gRnEq + RnFlow(gRnSnap);
+      if(base > 0.0)
+      {
+         gRnR[gRnHead] = MathMax(-0.95, MathMin(5.0, eq / base - 1.0));
+         gRnHead = (gRnHead + 1) % RN_HOURS;
+         if(gRnN < RN_HOURS) gRnN++;
+      }
+   }
+   gRnEq = eq;
+   gRnT  = h;
+   gRnSnap = TimeCurrent();
+   RnSimulate();
+   RnSave();
+}
+
+string RiskPanelTxt()
+{
+   return "RISK open " + DoubleToString(RiskNowPct(), 1) + "%" + (InpMaxTotalRiskPct > 0.0 ? "/" + DoubleToString(InpMaxTotalRiskPct, 1) : "") +
+          " | jolt " + DoubleToString(JoltPx(), (_Digits > 3) ? _Digits : 1) + " | big DD " +
+          (gRnProb < 0.0 ? IntegerToString(gRnN) + "/" + IntegerToString(RN_MIN) + "h" : DoubleToString(gRnProb * 100.0, 0) + "%") +
+          (InpRiskPct > 0.0 ? " | lot " + DoubleToString(RiskLot(), 2) : "");
+}
+
 void ManageUnlimitedTrendExit(BasketState &st)
 {
    BasketInfo b;
    GetBasketInfo(st.magic, b);
    if(b.totalCount == 0)
    {
+      if(StFlat(st)) return; // v18.56 closed by the broker SL / TP
       if(IsBasketFreezeLocked(st) || GetBasketRelockPrice(st) > 0.0)
          SetBasketFreezeLock(st, false, 0.0, 0);
       if(st.trailArmed || st.zoneUpper > 0.0) { ResetZoneState(st); ResetTrailPeaks(st); ResetPruneState(st); }
@@ -4996,9 +5542,12 @@ void ManageUnlimitedTrendExit(BasketState &st)
       return;
    }
 
+   if(StopsRun(st, b)) return;       // v18.56 fixed SL / TP, breakeven
+   bool trailOff = TrailOff(st, b);  // v18.56
+
    // v18.51 third engine: the whole basket closes the moment it is in profit after costs
    bool isFast = FstIs(st);
-   if(isFast && FstQuickClose(st, b)) return;
+   if(isFast && !trailOff && FstQuickClose(st, b)) return;
 
    // v18.23 Upgrade 5: Scalp-to-Swing Cross-Rescue
    if(!st.isScalp && InpUseCrossRescue && b.netPL < 0.0 && gScalpRescueBank >= InpCrossRescueMinUsd)
@@ -5023,6 +5572,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
    }
 
    if(isFast) return; // v18.51: no promotion, pyramid or trail
+   if(trailOff) { st.statusText = "TRAIL OFF: SL / TP ONLY"; return; } // v18.56: no extra legs, partials or trail
 
    // Prevent stale trailing peak after drawdown dip
    if(b.netPL < -0.50 && st.trailArmed) ResetTrailPeaks(st);
@@ -5074,7 +5624,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
                        (stAtr > 0.0 && stRef > 0.0 &&
                         ((domDir > 0 && stPx >= stRef + InpPyrStepAtr * stAtr) ||
                          (domDir < 0 && stPx <= stRef - InpPyrStepAtr * stAtr)));
-      if(strongDir && pyrStepOk && BolPyrOk(1, domDir) && BiasAllows(domDir) && SideAllowed(domDir) && !RoomBlocksEntry(domDir) && !gTradingPaused && !gDayProfitLocked && !FriEntryBlock() && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
+      if(strongDir && pyrStepOk && !MaxDDStop() && BolPyrOk(1, domDir) && BiasAllows(domDir) && SideAllowed(domDir) && !RoomBlocksEntry(domDir) && !gTradingPaused && !gDayProfitLocked && !FriEntryBlock() && !MxBlocksEntry(domDir) && IsTradeExecutionAllowed() && IsSpreadAcceptable())
       {
          double pyrLot = NormalizeLot(CalcBaseLot(st.isScalp) * 0.50, false);
          ENUM_ORDER_TYPE oType = (domDir > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
@@ -5082,8 +5632,8 @@ void ManageUnlimitedTrendExit(BasketState &st)
          {
             trade.SetExpertMagicNumber(st.magic);
             SetAutoFilling(_Symbol);
-            bool ok = (domDir > 0) ? trade.Buy(pyrLot, _Symbol, 0.0, 0.0, 0.0, st.tag + "_PYR_B")
-                                   : trade.Sell(pyrLot, _Symbol, 0.0, 0.0, 0.0, st.tag + "_PYR_S");
+            bool ok = (domDir > 0) ? trade.Buy(pyrLot, _Symbol, 0.0, StSL(1), StTP(1), st.tag + "_PYR_B")
+                                   : trade.Sell(pyrLot, _Symbol, 0.0, StSL(-1), StTP(-1), st.tag + "_PYR_S");
             if(ok && TradeRetcodeSuccessful()) { gBasketCacheValid = false; st.lastPyramidTime = TimeCurrent(); st.statusText = "PYRAMID +"; }
             else gLastOrderFailTime = TimeCurrent();
          }
@@ -5103,7 +5653,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
       bool stepOk = (atrP > 0.0 && b.lastOpenPrice > 0.0 &&
                      ((pd > 0 && pPx >= b.lastOpenPrice + SW_PYR_STEP_ATR * atrP) ||
                       (pd < 0 && pPx <= b.lastOpenPrice - SW_PYR_STEP_ATR * atrP)));
-      if(stepOk && StrongTrendDir() == pd && BolPyrOk(1, pd) && !MxBlocksEntry(pd) && BiasAllows(pd) && SideAllowed(pd) && !RoomBlocksEntry(pd)) // v18.43, v18.50 Bollinger
+      if(stepOk && !MaxDDStop() && StrongTrendDir() == pd && BolPyrOk(1, pd) && !MxBlocksEntry(pd) && BiasAllows(pd) && SideAllowed(pd) && !RoomBlocksEntry(pd)) // v18.43, v18.50 Bollinger
       {
          double pyrLot  = NormalizeLot(CalcBaseLot(false) * SW_PYR_LOT_FRAC, false);
          double curLots = (pd > 0) ? b.buyLots : b.sellLots;
@@ -5116,8 +5666,8 @@ void ManageUnlimitedTrendExit(BasketState &st)
          {
             trade.SetExpertMagicNumber(st.magic);
             SetAutoFilling(_Symbol);
-            bool okP = (pd > 0) ? trade.Buy(pyrLot, _Symbol, 0.0, 0.0, 0.0, st.tag + "_RPYR_B")
-                                : trade.Sell(pyrLot, _Symbol, 0.0, 0.0, 0.0, st.tag + "_RPYR_S");
+            bool okP = (pd > 0) ? trade.Buy(pyrLot, _Symbol, 0.0, StSL(1), StTP(1), st.tag + "_RPYR_B")
+                                : trade.Sell(pyrLot, _Symbol, 0.0, StSL(-1), StTP(-1), st.tag + "_RPYR_S");
             if(okP && TradeRetcodeSuccessful())
             {
                gBasketCacheValid  = false;
@@ -5146,7 +5696,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
       double hRef   = (hd > 0) ? b.lastBuyPx : b.lastSellPx;
       bool   hStep  = (hAtr > 0.0 && hRef > 0.0 &&
                        ((hd > 0 && hPx >= hRef + HP_ADD_STEP_ATR * hAtr) || (hd < 0 && hPx <= hRef - HP_ADD_STEP_ATR * hAtr)));
-      if(adds < InpHighProbLegs && addLot > 0.0 && hStep && SideAllowed(hd))
+      if(adds < InpHighProbLegs && addLot > 0.0 && hStep && SideAllowed(hd) && !MaxDDStop())
       {
          ENUM_ORDER_TYPE hType = (hd > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
          if(HasEnoughMargin(hType, MathMin(addLot, MaxOrdLot())) && CanAddExposure(st.magic, addLot))
@@ -5177,6 +5727,7 @@ void ManageUnlimitedTrendExit(BasketState &st)
    if(armLots <= 0.0) armLots = MathMax(b.buyLots, b.sellLots);
    double minArm = ArmUsd(actAsSwing, armLots); // v18.47: market based only (ATR x lots, min 2x spread)
    if(b.totalCount > 1) minArm = MathMax(2.0, minArm * 0.55); // Faster breakeven+ exit on recovery baskets
+   if(InpTrailStart > 0.0) minArm = InpTrailStart * MoneyPerPriceUnit(armLots); // v18.56 input
 
    // v18.34: once armed the trail keeps running below minArm (before, the floor was
    // below minArm and the trail could never fire). Still closes only in profit.
@@ -5525,7 +6076,8 @@ void ManageSmartRecovery(BasketState &st)
    // must not re-freeze it at once, and no new recovery legs are added meanwhile.
    bool relockGuard = (GetBasketRelockPrice(st) > 0.0);
    bool isFrc = (st.entryTag == "FRC" || BasketHasTag(st.magic, "_FRC_")); // v18.47 fast-recovery trade: no DCA, locks at 1 step
-   if(InpUseFreezeLock && gIsHedgingAccount)
+   bool lockOn = LockAllowed(st.magic); // v18.56: a Fixed SL replaces the lock
+   if(lockOn)
    {
       double eq = AccountInfoDouble(ACCOUNT_EQUITY);
       double basketDDPct = (eq > 0.0) ? ((-b.netPL / eq) * 100.0) : 0.0;
@@ -5549,7 +6101,7 @@ void ManageSmartRecovery(BasketState &st)
       // normal grid's last leg would fire it) - with fewer lots open, so a smaller locked loss
       bool volLock = false;
       int  vd0 = (b.buyLots > b.sellLots) ? 1 : -1;
-      bool dcaSlowed = (gVolStepMult > 1.0 + 1e-9 || gMxBlock || IsFridayGuardWindow() || DcaTrendHold(b, vd0) ||
+      bool dcaSlowed = (!InpUseDCA || gVolStepMult > 1.0 + 1e-9 || gMxBlock || IsFridayGuardWindow() || DcaTrendHold(b, vd0) ||
                         TimeCurrent() < gPplDcaHold[st.isScalp ? 0 : 1] ||
                         (FstIs(st) && !FstLegRoom(FstLot()))); // v18.52: FAST trade limit reached
       if(!relockGuard && !isFrc && dcaSlowed && InpFreezeTriggerLegs > 1 && b.buyLots != b.sellLots)
@@ -5583,6 +6135,9 @@ void ManageSmartRecovery(BasketState &st)
    }
    if(isFrc) { st.statusText = "FAST RECOVERY: NO DCA, LOCK AT 1 STEP"; return; } // v18.47
 
+   if(RecMode() == REC_OFF) { st.statusText = lockOn ? "DCA + HEDGE OFF: LOCK ONLY" : "DCA + HEDGE OFF: FIXED SL"; return; } // v18.56
+   if(!lockOn && InpFixedSL > 0.0 && RecLegCount(st.magic) >= InpFreezeTriggerLegs) { st.statusText = "MAX LEGS: FIXED SL"; return; } // v18.56: no lock, so no more legs
+
    // Pause blocks strategy recovery/DCA orders, but not emergency freeze protection above.
    if(gTradingPaused) return;
    if(InpMaxDcaCount > 0 && RecLegCount(st.magic) >= InpMaxDcaCount) return; // 0 = unlimited legs (v18.46: recovery legs)
@@ -5606,7 +6161,7 @@ void ManageSmartRecovery(BasketState &st)
       double cm1 = iClose(_Symbol, PERIOD_M1, 1);
       failedBrk = (gScalpBrkDir > 0) ? (cm1 < gScalpBrkLevel) : (cm1 > gScalpBrkLevel);
    }
-   if(failedBrk && (InpRecMode == REC_DCA_ONLY || !gIsHedgingAccount))
+   if(failedBrk && !HedgeOn())
    {
       st.statusText = "BRK FAILED: NO DCA";
       return;
@@ -5619,13 +6174,13 @@ void ManageSmartRecovery(BasketState &st)
    int  wantDir = 0;
    bool isHedge = false;
 
-   if(InpRecMode == REC_DCA_ONLY || !gIsHedgingAccount)
+   if(RecMode() == REC_DCA_ONLY)
    {
       int domDir = (b.buyLots >= b.sellLots) ? 1 : -1;
       if(domDir > 0 && ask <= b.lastOpenPrice - stepDist)      { wantDir = 1;  isHedge = false; }
       else if(domDir < 0 && bid >= b.lastOpenPrice + stepDist) { wantDir = -1; isHedge = false; }
    }
-   else if(InpRecMode == REC_HEDGE_ONLY)
+   else if(RecMode() == REC_HEDGE_ONLY)
    {
       if(b.buyLots >= b.sellLots && bid <= st.zoneLower)      { wantDir = -1; isHedge = true; }
       else if(b.sellLots > b.buyLots && ask >= st.zoneUpper)  { wantDir = 1;  isHedge = true; }
@@ -5661,19 +6216,19 @@ void ManageSmartRecovery(BasketState &st)
    // v18.43: basket against the D1/3D/W1 bias -> no DCA; hedge instead where hedging is possible
    if(!isHedge && InpBiasNoDcaAgainst && ActiveBias() != 0 && wantDir == -ActiveBias())
    {
-      if(InpRecMode != REC_DCA_ONLY && gIsHedgingAccount) { wantDir = -wantDir; isHedge = true; }
+      if(HedgeOn()) { wantDir = -wantDir; isHedge = true; }
       else { st.statusText = "DCA OFF: AGAINST HTF BIAS"; return; }
    }
    // v18.43 panel side switch: a basket on the switched-off side gets no DCA; hedge / lock instead
    if(!isHedge && gSideMode != 0 && wantDir == -gSideMode)
    {
-      if(InpRecMode != REC_DCA_ONLY && gIsHedgingAccount) { wantDir = -wantDir; isHedge = true; }
+      if(HedgeOn()) { wantDir = -wantDir; isHedge = true; }
       else { st.statusText = "DCA OFF: " + SideName(); return; }
    }
    // v18.49 DCA trend rule in every recovery mode: DCA against a confirmed turn -> hedge where possible
    if(!isHedge && DcaTrendHold(b, wantDir))
    {
-      if(InpRecMode != REC_DCA_ONLY && gIsHedgingAccount) { wantDir = -wantDir; isHedge = true; }
+      if(HedgeOn()) { wantDir = -wantDir; isHedge = true; }
       else { st.statusText = "DCA HOLD: TREND AGAINST"; return; }
    }
    if(!isHedge && TimeCurrent() < gPplDcaHold[st.isScalp ? 0 : 1]) { st.statusText = "DCA WAIT: AFTER PROFIT PAYS LOSER"; return; } // v18.43
@@ -5682,6 +6237,8 @@ void ManageSmartRecovery(BasketState &st)
    int nwDir = NewsLiveDir();
    if(!isHedge && gMxBlock && !(nwDir != 0 && wantDir == nwDir)) { st.statusText = "DCA PAUSED: NEWS"; return; } // v18.28: hedges/locks still allowed
    if(!isHedge && IsFridayGuardWindow()) { st.statusText = "DCA PAUSED: FRIDAY"; return; } // v18.30
+   if(isHedge && !LockAllowed(st.magic) && RiskCapFull()) { st.statusText = "HEDGE OFF: TOTAL RISK"; return; } // v18.57: with a Fixed SL a hedge leg is new risk
+   if(!isHedge && MaxDDStop()) { st.statusText = (AccDDStop() ? "DCA OFF: MAX DD" : "DCA OFF: TOTAL RISK"); return; } // v18.55
    if(!isHedge)
    {
       // v18.32: wait for exhaustion unless price is already 2 x step past the last leg
@@ -5753,7 +6310,9 @@ void ManageSmartRecovery(BasketState &st)
       // v18.49 Lot Increment input: fixed lots per DCA leg (1st DCA = base lot, then + increment each leg)
       double lpx  = 0.0;
       int    nDca = TagLegCount(st.magic, "_DCA_" + (wantDir > 0 ? "B" : "S"), lpx);
-      nextLot  = NormalizeLot(CalcBaseLot(st.isScalp) + nDca * InpLotIncrement, false);
+      double base = CalcBaseLot(st.isScalp);
+      // v18.55: never above base lot x martingale limit (0.01 base + 0.1 increment gave 0.11, 0.21 ...)
+      nextLot  = NormalizeLot(MathMin(base + nDca * InpLotIncrement, base * MathMax(1.0, InpMartiMaxMult)), false);
       martiTag = " +" + DoubleToString(InpLotIncrement, 2) + "L/leg";
    }
    else
@@ -5797,8 +6356,8 @@ void ManageSmartRecovery(BasketState &st)
       if(ok) nextLot = filled;
    }
    else
-      ok = ((wantDir > 0) ? trade.Buy(nextLot, _Symbol, 0.0, 0.0, 0.0, cmt)
-                          : trade.Sell(nextLot, _Symbol, 0.0, 0.0, 0.0, cmt)) && TradeRetcodeSuccessful();
+      ok = ((wantDir > 0) ? trade.Buy(nextLot, _Symbol, 0.0, StSL(1), StTP(1), cmt)
+                          : trade.Sell(nextLot, _Symbol, 0.0, StSL(-1), StTP(-1), cmt)) && TradeRetcodeSuccessful();
    if(ok)
    {
       gBasketCacheValid   = false;
@@ -8061,6 +8620,7 @@ void ExecuteScalpEntry()
       if(dir < 0 && gOfBidWallPx > 0.0 && bid - gOfBidWallPx < atrOf * 0.30) { NoteBlock("SCALP BOOK WALL"); return; } // big buy wall just below
    }
 
+   if(MaxDDStop()) { if(!addMode) gScalp.statusText = "NO NEW TRADE: " + StopTxt(); NoteBlock("SCALP MAX DD"); return; } // v18.55
    if(addMode) // v18.43 signal add: same side only, base lot (no 5x)
    {
       bool oneSd = (b.buyLots <= 0.0 || b.sellLots <= 0.0);
@@ -8225,6 +8785,7 @@ void ExecuteSwingEntry()
    if(RoomBlocksEntry(dir)) { gSwing.statusText = "ADR " + DoubleToString(gAdrUsedPct, 0) + "% NO CHASE"; NoteBlock("ADR USED / NO CHASE"); return; }
    if(MxBlocksEntry(dir)) { gSwing.statusText = "NEWS/MACRO BLOCK"; NoteBlock("NEWS/MACRO"); return; } // v18.28
 
+   if(MaxDDStop()) { if(!addMode) gSwing.statusText = "NO NEW TRADE: " + StopTxt(); NoteBlock("SWING MAX DD"); return; } // v18.55
    if(addMode) // v18.43 signal add: same side only, base lot (no 5x)
    {
       bool oneSd = (b.buyLots <= 0.0 || b.sellLots <= 0.0);
@@ -8299,7 +8860,7 @@ void ExecuteSwingEntry()
 //+------------------------------------------------------------------+
 void HaltLockBasket(BasketState &st)
 {
-   if(!InpUseFreezeLock || !gIsHedgingAccount || IsBasketFreezeLocked(st)) return;
+   if(!LockAllowed(st.magic) || IsBasketFreezeLocked(st)) return; // v18.57: with a Fixed SL the SL is the exit
    BasketInfo b;
    GetBasketInfo(st.magic, b);
    if(b.totalCount == 0 || b.netPL >= 0.0) return;
@@ -8399,7 +8960,7 @@ void ManageAccountGuards()
       {
          gDailyHalted = true;
          gStatusText = "HALTED: Risk DD limit reached";
-         EaNotify("HALT: DD limit reached, losing baskets lock 1:1 (nothing closed in loss)"); // v18.43
+         EaNotify((InpFixedSL > 0.0 ? "HALT: daily loss limit reached, no new trades today (open trades keep their SL)" : "HALT: daily loss limit reached, losing baskets lock 1:1 (nothing closed in loss)")); // v18.43
          SaveCoreStateGV();
       }
    }
@@ -8505,7 +9066,7 @@ void UpdatePanel(bool force = false)
    GetBasketInfo(gScalp.magic, sc);
    GetBasketInfo(gSwing.magic, sw);
 
-   int x = 12, y = 18, w = 445, h = 480; // v18.51: + 4 lines, v18.54: + 1 line
+   int x = 12, y = 18, w = 445, h = 498; // v18.51: + 4 lines, v18.54: + 1 line
    static int panW = 445;                // v18.54: as wide as the longest line was a second ago
    CreateRect(gPrefix + "BG", x, y, panW, h, C'16,20,28', C'55,80,120');
    gPanRight = x + w;
@@ -8614,25 +9175,26 @@ void UpdatePanel(bool force = false)
    CreateLabel(gPrefix + "L18", x + 10, y + 338, "TAG% ALL:" + LxPct(LX_ALL) + " " + LxPanelTxt(0, 6), C'160,230,220', 8);
    CreateLabel(gPrefix + "L19", x + 10, y + 356, "TAG% " + LxPanelTxt(7, LX_EMA - 1), C'160,230,220', 8);
    CreateLabel(gPrefix + "L20", x + 10, y + 374, "TAG% " + LxEmaTxt(), C'160,230,220', 8); // v18.54
+   CreateLabel(gPrefix + "L21", x + 10, y + 392, RiskPanelTxt(), (gRnProb > 0.30) ? C'255,130,110' : C'255,225,150', 8); // v18.57
    panW = PanSteps(gPanRight - x, w);
    ObjectSetInteger(0, gPrefix + "BG", OBJPROP_XSIZE, panW);
 
    // One-Click Live Control Buttons
-   CreateButton(gPrefix + "BTN_PAUSE", x + 10,  y + 396, 135, 32,
+   CreateButton(gPrefix + "BTN_PAUSE", x + 10,  y + 414, 135, 32,
                 gTradingPaused ? "RESUME ENTRIES" : "PAUSE ENTRIES",
                 gTradingPaused ? C'40,140,70' : C'170,120,25', clrWhite);
-   CreateButton(gPrefix + "BTN_CLOSE", x + 155, y + 396, 135, 32,
+   CreateButton(gPrefix + "BTN_CLOSE", x + 155, y + 414, 135, 32,
                 "CLOSE ALL", C'185,45,45', clrWhite);
-   CreateButton(gPrefix + "BTN_RESET", x + 300, y + 396, 135, 32,
+   CreateButton(gPrefix + "BTN_RESET", x + 300, y + 414, 135, 32,
                 "RESET HALT", gDailyHalted ? C'60,90,170' : C'60,65,80', clrWhite);
    // v18.43 side switch: new trades only on the chosen side (open baskets keep DCA / hedge / lock)
-   CreateButton(gPrefix + "BTN_BUYONLY",  x + 10,  y + 436, 102, 32, (gSideMode > 0)  ? "[ON] BUY ONLY"  : "BUY ONLY",
+   CreateButton(gPrefix + "BTN_BUYONLY",  x + 10,  y + 454, 102, 32, (gSideMode > 0)  ? "[ON] BUY ONLY"  : "BUY ONLY",
                 (gSideMode > 0)  ? C'30,150,80' : C'60,65,80', clrWhite);
-   CreateButton(gPrefix + "BTN_SELLONLY", x + 118, y + 436, 102, 32, (gSideMode < 0)  ? "[ON] SELL ONLY" : "SELL ONLY",
+   CreateButton(gPrefix + "BTN_SELLONLY", x + 118, y + 454, 102, 32, (gSideMode < 0)  ? "[ON] SELL ONLY" : "SELL ONLY",
                 (gSideMode < 0)  ? C'190,60,60' : C'60,65,80', clrWhite);
-   CreateButton(gPrefix + "BTN_BOTH",     x + 226, y + 436, 102, 32, (gSideMode == 0) ? "[ON] BOTH"      : "BOTH",
+   CreateButton(gPrefix + "BTN_BOTH",     x + 226, y + 454, 102, 32, (gSideMode == 0) ? "[ON] BOTH"      : "BOTH",
                 (gSideMode == 0) ? C'60,110,190' : C'60,65,80', clrWhite);
-   CreateButton(gPrefix + "BTN_FAST",     x + 334, y + 436, 101, 32, gFastOn ? "[ON] FAST" : "FAST OFF", // v18.51
+   CreateButton(gPrefix + "BTN_FAST",     x + 334, y + 454, 101, 32, gFastOn ? "[ON] FAST" : "FAST OFF", // v18.51
                 gFastOn ? C'170,130,20' : C'60,65,80', clrWhite);
 }
 
@@ -9862,7 +10424,7 @@ void MxOnTimer(int sec)
 void MxDrawPanel()
 {
    if(!InpShowHUD || (!InpUseNewsFilter && !InpUseMacroBias)) return;
-   int x = 12, y = 504, w = 560, lh = 15; // below the main HUD (18 + 480 + gap)
+   int x = 12, y = 522, w = 560, lh = 15; // below the main HUD (18 + 498 + gap)
    int lines = 6 + MathMin(gMxUpN, 4) + MathMin(gMxRelN, 3);
    CreateRect(gPrefix + "MX_BG", x, y, w, 14 + lines * lh, C'14,18,26', C'90,70,140');
    int k = 0;
@@ -10359,7 +10921,7 @@ void SlotPayLosers()
 int OnInit()
 {
    CalibrateAssetProfile();
-   if(InpUseFreezeLock && !gIsHedgingAccount && InpRecMode != REC_DCA_ONLY)
+   if(InpUseFreezeLock && !gIsHedgingAccount && InpUseHedge)
       Print("WARNING: Netting account detected. Freeze-lock/independent hedge legs are unavailable; recovery must operate without position hedging.");
    if(InpMagicScalp == InpMagicSwing || (((long)InpMagicSwing - (long)InpMagicScalp) % 2) == 0 || InpMaxSingleLot < 0.0 ||
       InpMaxBasketLots < 0.0 || InpMaxCombinedLots < 0.0 ||
@@ -10370,6 +10932,24 @@ int OnInit()
       Print("INIT FAILED: Invalid magic numbers or risk/recovery inputs.");
       return INIT_PARAMETERS_INCORRECT;
    }
+   // v18.56 SL / TP / breakeven / trail start
+   if(InpFixedSL < 0.0 || InpFixedTP < 0.0 || InpBreakeven < 0.0)
+   {
+      Print("INIT FAILED: Fixed SL, Fixed TP and Breakeven must be 0 (off) or more.");
+      return INIT_PARAMETERS_INCORRECT;
+   }
+   gStT0 = 0;
+   // v18.57 risk maths
+   if(InpRiskPct < 0.0 || InpRiskPct > 20.0 || InpMaxTotalRiskPct < 0.0)
+   {
+      Print("INIT FAILED: Risk % must be 0 to 20 and Max Total Risk % 0 (off) or more.");
+      return INIT_PARAMETERS_INCORRECT;
+   }
+   gJolt = 0.0; gJoltT = 0; gRiskT = 0; gRiskCnt = -1;
+   RnLoad();
+   if(InpTrailStart < 0.0 && InpFixedTP <= 0.0) Print("NOTE: Trail Start -1 (off) needs a Fixed TP. The auto trail stays on.");
+   if(!InpUseHedge && InpFixedSL <= 0.0) Print("NOTE: Hedge is OFF without a Fixed SL: the 1:1 lock stays on as protection.");
+   if(InpFixedSL > 0.0 && InpUseDCA && InpDcaStepUsd >= InpFixedSL) Print("NOTE: the DCA step is not smaller than the Fixed SL: the SL comes first, no DCA.");
    // v18.41: sanity check for the former fixed settings (now inputs)
    if(MISS_BARS < 2 || MISS_MOVE_ATR <= 0.0 || BB_RANGE_BARS < 4 || BB_EXPIRY_BARS < 1 || BB_PULLBACK <= 0.0 || BB_PULLBACK >= 1.0 ||
       SW_STRONG_MTF < 1 || SW_STRONG_MTF > 10 || MISS_MIN_MTF < 1 || MISS_MIN_MTF > 10 || SCALP_CUT_FLIP_COUNT < 1 ||
@@ -10639,7 +11219,7 @@ void FastRecoveryEntry()
    bool sc = !SwingOn(); // swing engine (looser trail); scalp only when swing is off
    if(sc && !ScalpOn()) return;
    if((TimeCurrent() - gLastOrderFailTime) < 10 || (TimeCurrent() - gFrcTryT) < 30) return;
-   if(InpMaxDDPct > 0.0 && AccDDPct() >= InpMaxDDPct) return; // DD guard: no new risk at Max DD
+   if(MaxDDStop()) return; // DD guard: no new risk at Max DD
    if(gMxBlock || IsFridayGuardWindow()) return;              // DD guard: not into news / the weekend
    if(!AnyBasketLocked() || FrcOpen()) return;
    if(!IsTradeExecutionAllowed() || !IsSpreadAcceptable()) return;
@@ -11094,7 +11674,8 @@ void FstBurst()
 bool FstAllowed()
 {
    string why = "";
-   if(!gFastOn)                                              why = "OFF (button)";
+   if(InpFastMode == FM_OFF)                                 why = "OFF (input)"; // v18.57
+   else if(!gFastOn)                                         why = "OFF (button)";
    else if(!ScalpOn())                                       why = "OFF: SWING ONLY MODE";
    else if(!gIsHedgingAccount)                               why = "OFF: NEEDS HEDGING ACCOUNT";
    else if(gTradingPaused)                                   why = "PAUSED";
@@ -11102,7 +11683,7 @@ bool FstAllowed()
    else if(gDayProfitLocked)                                 why = "DAY PROFIT LOCK";
    else if(FriEntryBlock())                                  why = "FRIDAY GUARD";
    else if(!IsSpreadAcceptable())                            why = "SPREAD LIMIT";
-   else if(InpMaxDDPct > 0.0 && AccDDPct() >= InpMaxDDPct)   why = "WAIT: DD " + DoubleToString(AccDDPct(), 0) + "% >= MAX " + DoubleToString(InpMaxDDPct, 0) + "%";
+   else if(MaxDDStop())                                      why = "WAIT: " + StopTxt(); // v18.57 total risk too
    else if(FstDDHit())                                       why = "WAIT: FAST DD " + DoubleToString(FstDDPct(), 0) + "% >= " + DoubleToString(InpFastMaxDDPct, 0) + "%";
    if(why == "") return true;
    gFsTxt = why;
@@ -11112,6 +11693,7 @@ bool FstAllowed()
 // v18.52: fixed lot for every FAST trade (no session, equity guard or martingale change)
 double FstLot()
 {
+   if(InpRiskPct > 0.0) return RiskLot(); // v18.57
    double lot = (InpFastLot > 0.0) ? InpFastLot : InpScalpBaseLot;
    return FloorLotToStep((lot > 0.0) ? lot : CalcBaseLot(true)); // both 0 = auto risk lot
 }
@@ -11162,8 +11744,8 @@ void FstLevelOrder()
    {
       double chunk = NormalizeLot(MathMin(lot - placed, maxOrd), true);
       if(chunk <= 0.0) break;
-      bool ok = (d > 0) ? trade.BuyStop(chunk, px, _Symbol, 0.0, 0.0, tt, expT, cmt)
-                        : trade.SellStop(chunk, px, _Symbol, 0.0, 0.0, tt, expT, cmt);
+      bool ok = (d > 0) ? trade.BuyStop(chunk, px, _Symbol, StSL(1, px), StTP(1, px), tt, expT, cmt)
+                        : trade.SellStop(chunk, px, _Symbol, StSL(-1, px), StTP(-1, px), tt, expT, cmt);
       uint rc = trade.ResultRetcode();
       if(!ok || (rc != TRADE_RETCODE_PLACED && rc != TRADE_RETCODE_DONE))
       {
@@ -11228,6 +11810,7 @@ void FstRun()
       gFsTxt = (live > 0) ? "TRADE OPEN" : "MAX " + IntegerToString(FS_MAX_TRADES) + " TRADES: WAIT";
       return;
    }
+   if(InpFastMode == FM_NO_REENTRY) gFsWinDir = 0; // v18.57
    if(gFsWinDir != 0)
    {
       if(TimeCurrent() - gFsWinT > FS_RE_SEC) gFsWinDir = 0;
@@ -11306,6 +11889,7 @@ void OnTick()
    }
 
    ManageAccountGuards();
+   RnUpdate();       // v18.57 hourly result, drawdown chance
    SideDailyReset(); // v18.43 side button back to BOTH after the daily close
 
    // 1) Manage Open Baskets (Cross-Rescue, Freeze Lock/Unwind, Harvest, Trail, Prune, Recovery)

@@ -1,0 +1,10 @@
+; SmartSwingTrendEA v1.00 - XAUUSD, D1/H4/H1 structure, M15 entry
+InpMagic=281428
+InpEntryTF=15
+InpTrendRule=0
+InpMaxTrades=10
+InpLots=0.01
+InpLegs=1
+InpMaxDDPct=20.0
+InpFixedSL=20.0
+InpTrailStep=30.0
