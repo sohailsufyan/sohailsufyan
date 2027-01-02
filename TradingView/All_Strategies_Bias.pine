@@ -10,8 +10,12 @@ indicator("All Strategies Bias (66 ideas)", "66 Bias", overlay = true, max_label
 
 int   needPct     = input.int(25, "Bias strength needed (%)", minval = 5, maxval = 80, tooltip = "Higher = fewer, stronger bias changes.")
 int   patternHold = input.int(10, "Pattern vote lasts (candles)", minval = 1, maxval = 100)
-bool  showLabels  = input.bool(true, "Show BUY / SELL labels")
-bool  showLine    = input.bool(true, "Show bias line")
+float trailAtr    = input.float(3.0, "Trailing distance (ATR)", minval = 0.5, step = 0.5)
+float tp1R        = input.float(1.0, "TP1 (x starting risk)", minval = 0.2, step = 0.1)
+float gapAtr      = input.float(2.0, "Gap between symbols (ATR)", minval = 0.5, step = 0.5, tooltip = "Raise this if symbols touch when zoomed out.")
+bool  showLabels  = input.bool(true, "Show 🔼 🔽 💎 symbols")
+bool  showTrail   = input.bool(true, "Show trailing line")
+bool  showLine    = input.bool(false, "Show bias line (EMA 34)")
 color upCol       = input.color(#089981, "Bullish")
 color dnCol       = input.color(#f23645, "Bearish")
 color flatCol     = input.color(color.gray, "Neutral")
@@ -385,11 +389,68 @@ bool sellSig = bias == -1 and lastSide != -1
 if bias != 0
     lastSide := bias
 
+// ───────── Trailing line and TP1
+// The line starts at the signal close and only moves in the trade's favour.
+// It ends when price touches it or the opposite signal comes.
+var int   pos = 0
+var float trail = na
+var float tp1 = na
+var bool  tpDone = false
+bool tpHit = false
+bool trailHit = false
+bool tpUp = false
+if barstate.isconfirmed
+    if pos != 0
+        trailHit := pos == 1 ? low <= trail : high >= trail
+        if not trailHit and not tpDone
+            tpHit := pos == 1 ? high >= tp1 : low <= tp1
+            tpDone := tpHit
+            tpUp := pos == 1
+        if trailHit
+            pos := 0
+            trail := na
+        else
+            trail := pos == 1 ? math.max(trail, close - trailAtr * atr) : math.min(trail, close + trailAtr * atr)
+    if buySig or sellSig
+        pos := buySig ? 1 : -1
+        trail := close - pos * trailAtr * atr
+        tp1 := close + pos * trailAtr * atr * tp1R
+        tpDone := false
+
+// ───────── Symbols
+// A symbol close to an earlier one on the same side is moved further out.
+var array<int>   upBars = array.new<int>()
+var array<float> upYs   = array.new<float>()
+var array<int>   dnBars = array.new<int>()
+var array<float> dnYs   = array.new<float>()
+const int NEAR_BARS = 12
+freeY(bool above) =>
+    array<int>   bs = above ? upBars : dnBars
+    array<float> ys = above ? upYs : dnYs
+    int side = above ? 1 : -1
+    float y = above ? high + 0.5 * atr : low - 0.5 * atr
+    while bs.size() > 0 and bar_index - bs.first() > NEAR_BARS
+        bs.shift()
+        ys.shift()
+    if bs.size() > 0
+        float edge = above ? ys.max() : ys.min()
+        if (y - edge) * side < gapAtr * atr
+            y := edge + side * gapAtr * atr
+    bs.push(bar_index)
+    ys.push(y)
+    y
+
+// 💎 TP1 goes on the profit side, 🔼 BUY / 🔽 SELL on the other side
+if showLabels and tpHit
+    label.new(bar_index, freeY(tpUp), "💎", style = label.style_none, textcolor = color.aqua, size = size.small, tooltip = "TP1")
+if showLabels and (buySig or sellSig)
+    label.new(bar_index, freeY(sellSig), buySig ? "🔼" : "🔽", style = label.style_none, size = size.normal, tooltip = buySig ? "BUY" : "SELL")
+
 // ───────── Display
 color biasCol = bias == 1 ? upCol : bias == -1 ? dnCol : flatCol
-plot(showLine ? ema34 : na, "Bias line", biasCol, 2)
-plotshape(showLabels and buySig, "BUY", shape.labelup, location.belowbar, upCol, text = "BUY", textcolor = color.white, size = size.tiny)
-plotshape(showLabels and sellSig, "SELL", shape.labeldown, location.abovebar, dnCol, text = "SELL", textcolor = color.white, size = size.tiny)
+plot(showLine ? ema34 : na, "Bias line", biasCol, 1)
+plot(showTrail and pos == 1 ? trail : na, "Trailing (BUY)", upCol, 1, plot.style_linebr)
+plot(showTrail and pos == -1 ? trail : na, "Trailing (SELL)", dnCol, 1, plot.style_linebr)
 plot(score, "Score %", display = display.data_window)
 plot(bias, "Bias", display = display.data_window)
 
@@ -400,3 +461,5 @@ if barstate.islast
 
 alertcondition(buySig, "Bias turned bullish", "66 Bias: BULLISH {{ticker}} {{interval}} @ {{close}}")
 alertcondition(sellSig, "Bias turned bearish", "66 Bias: BEARISH {{ticker}} {{interval}} @ {{close}}")
+alertcondition(tpHit, "TP1 reached", "66 Bias: TP1 {{ticker}} {{interval}} @ {{close}}")
+alertcondition(trailHit, "Trailing line hit", "66 Bias: trailing hit {{ticker}} {{interval}} @ {{close}}")
