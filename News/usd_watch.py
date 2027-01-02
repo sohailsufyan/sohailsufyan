@@ -108,6 +108,12 @@ def myfxbook(state, now):
     return out
 
 
+def unbroken(bars):
+    """Bars after the last hole. BTC never closes, so a hole is missing data (Yahoo after 00:00 UTC), not a price gap."""
+    start = max((i for i in range(1, len(bars)) if bars[i][0] - bars[i - 1][0] > 1200), default=0)
+    return bars[start:]
+
+
 def prices():
     """Price bars of each market. A closed market or a dead source is left out; BTC trades all week, so its failure is real."""
     out = {}
@@ -120,6 +126,7 @@ def prices():
                 pass
     if "BTC" not in out:
         raise RuntimeError("no BTC price")
+    out["BTC"] = unbroken(out["BTC"])
     return out
 
 
